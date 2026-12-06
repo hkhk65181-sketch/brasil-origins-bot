@@ -587,14 +587,32 @@ async def _responder_meme_ia(canal_id, pergunta, autor, guild):
     devolve 'legenda + URL da imagem' ou None."""
     if not config.get("ia_memes", True):
         return None
+    canal = guild.get_channel(canal_id) if guild is not None else None
+    pode, midia = _pode_mandar_midia(canal, guild)
+    if not pode:
+        return f"Os memes e GIFs só vão no {midia.mention} 📺 — manda lá!"
     achado = _termo_meme(pergunta)
     if not achado:
         return None
     eh_gif, termo = achado
     if eh_gif:
-        url = await asyncio.to_thread(_buscar_imagem, termo, True)
-        if not url:
-            url = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
+        # GIF com som: vídeo do YouTube (som + imagem) + GIF (imagem)
+        video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
+        gif = await asyncio.to_thread(_buscar_imagem, termo, True)
+        if not video and not gif:
+            return None
+        partes = []
+        if video:
+            partes.append(f"🎬 Com som: {video}")
+        if gif:
+            partes.append(gif)
+        legenda = await responder_com_ia(
+            canal_id,
+            f"[A pessoa pediu um GIF sobre '{termo}'. "
+            "Responde só com UMA frase curta e engraçada como legenda, sem descrever a imagem.]",
+            autor, guild,
+        )
+        return f"{legenda}\n" + "\n".join(partes)
     else:
         # Meme: metade das vezes vídeo do YouTube, metade imagem da web
         url = None
@@ -1492,6 +1510,7 @@ def texto_ajuda():
         "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "\n**😂 Memes e pesquisa:**\n"
         "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF | `!google <termo>` — pesquisa na web\n"
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
+        "📺 Memes e GIFs só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia)\n"
         "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -2124,6 +2143,27 @@ def _auditar(evento):
     import datetime
     auditoria.append({"quando": datetime.datetime.now().strftime("%d/%m %H:%M"), "evento": evento})
     salvar_json(ARQUIVO_AUDITORIA, auditoria[-200:])
+
+
+@bot.command(name="canal_midia")
+@commands.has_permissions(manage_guild=True)
+async def canal_midia_cmd(ctx, canal: discord.TextChannel = None, *, resto: str = ""):
+    """!canal_midia #canal — memes/GIFs só vão nesse canal. !canal_midia off volta ao automático."""
+    if resto.strip().lower() == "off" or (canal is None and resto.strip().lower() == "off"):
+        config["canal_midia_id"] = None
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("Chat de mídia no automático — vou procurar um canal chamado mídia/media/memes 🙂")
+        return
+    if canal is None:
+        atual = _achar_canal_midia(ctx.guild)
+        if atual:
+            await ctx.send(f"Chat de mídia atual: {atual.mention} — muda com `!canal_midia #canal`")
+        else:
+            await ctx.send("Não achei nenhum chat de mídia — cria um canal chamado mídia ou usa `!canal_midia #canal`")
+        return
+    config["canal_midia_id"] = canal.id
+    salvar_json(ARQUIVO_CONFIG, config)
+    await ctx.send(f"📺 Memes e GIFs agora só vão no {canal.mention}!")
 
 
 @bot.command(name="memes_ia")
@@ -3341,6 +3381,31 @@ def _buscar_youtube(termo):
     return None
 
 
+def _achar_canal_midia(guild):
+    """Devolve o canal de mídia (onde memes/GIFs podem ser mandados) ou None."""
+    if guild is None:
+        return None
+    cid = config.get("canal_midia_id")
+    if cid:
+        canal = guild.get_channel(cid)
+        if canal is not None:
+            return canal
+    for canal in guild.text_channels:
+        nome = canal.name.lower()
+        if any(p in nome for p in ("midia", "mídia", "media", "memes", "meme", "gif")):
+            return canal
+    return None
+
+
+def _pode_mandar_midia(channel, guild):
+    """True se pode mandar meme/GIF neste canal. Se existe chat de mídia,
+    só pode ser lá."""
+    midia = _achar_canal_midia(guild)
+    if midia is None:
+        return True, None
+    return (channel is not None and channel.id == midia.id), midia
+
+
 def _buscar_na_web(termo):
     """Busca no Google/Bing e devolve os 3 primeiros resultados (título + link)."""
     import urllib.request, urllib.parse, re, html as html_lib
@@ -3363,6 +3428,10 @@ def _buscar_na_web(termo):
 @bot.command(name="meme")
 async def meme_cmd(ctx, *, termo: str = ""):
     """!meme [termo] — manda um meme (pesquisa na web)."""
+    pode, midia = _pode_mandar_midia(ctx.channel, ctx.guild)
+    if not pode:
+        await ctx.send(f"Os memes só vão no {midia.mention} 📺 — manda lá!")
+        return
     busca = f"meme {termo.strip()}" if termo.strip() else "meme engraçado"
     async with ctx.typing():
         url = None
@@ -3385,12 +3454,21 @@ async def gif_cmd(ctx, *, termo: str = ""):
     if not termo:
         await ctx.send("Escreve o que você quer, ex: `!gif gato dançando` 🙂")
         return
+    pode, midia = _pode_mandar_midia(ctx.channel, ctx.guild)
+    if not pode:
+        await ctx.send(f"Os GIFs só vão no {midia.mention} 📺 — manda lá!")
+        return
     async with ctx.typing():
-        url = await asyncio.to_thread(_buscar_imagem, termo, True)
-        if not url:
-            url = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
-    if url:
-        await ctx.send(url)
+        # GIF com som: vídeo do YouTube (som + imagem) + GIF (imagem)
+        video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
+        gif = await asyncio.to_thread(_buscar_imagem, termo, True)
+    if video or gif:
+        partes = []
+        if video:
+            partes.append(f"🎬 Com som: {video}")
+        if gif:
+            partes.append(gif)
+        await ctx.send("\n".join(partes))
     else:
         await ctx.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
 
@@ -3413,6 +3491,12 @@ async def google_cmd(ctx, *, termo: str = ""):
 
 @bot.tree.command(name="meme", description="Manda um meme (pesquisa na web)")
 async def slash_meme(interaction: discord.Interaction, termo: str = ""):
+    pode, midia = _pode_mandar_midia(interaction.channel, interaction.guild)
+    if not pode:
+        await interaction.response.send_message(
+            f"Os memes só vão no {midia.mention} 📺 — manda lá!", ephemeral=True
+        )
+        return
     busca = f"meme {termo.strip()}" if termo.strip() else "meme engraçado"
     await interaction.response.defer()
     url = await asyncio.to_thread(_buscar_imagem, busca)
@@ -3424,10 +3508,22 @@ async def slash_meme(interaction: discord.Interaction, termo: str = ""):
 
 @bot.tree.command(name="gif", description="Manda um GIF (pesquisa na web)")
 async def slash_gif(interaction: discord.Interaction, termo: str):
+    pode, midia = _pode_mandar_midia(interaction.channel, interaction.guild)
+    if not pode:
+        await interaction.response.send_message(
+            f"Os GIFs só vão no {midia.mention} 📺 — manda lá!", ephemeral=True
+        )
+        return
     await interaction.response.defer()
-    url = await asyncio.to_thread(_buscar_imagem, termo, True)
-    if url:
-        await interaction.followup.send(url)
+    video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
+    gif = await asyncio.to_thread(_buscar_imagem, termo, True)
+    if video or gif:
+        partes = []
+        if video:
+            partes.append(f"🎬 Com som: {video}")
+        if gif:
+            partes.append(gif)
+        await interaction.followup.send("\n".join(partes))
     else:
         await interaction.followup.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
 
