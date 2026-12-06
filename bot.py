@@ -1266,9 +1266,17 @@ async def on_ready():
     await bot.change_presence(
         activity=discord.Game(name="Brasil Origins | !ajuda")
     )
+    # Sincroniza os comandos slash direto no servidor (aparece na hora)
+    # e também globalmente (pode demorar até 1h para aparecer em outros lugares).
+    try:
+        guild = discord.Object(id=1532107539280564335)
+        sincronizados = await bot.tree.sync(guild=guild)
+        print(f"Comandos slash sincronizados no servidor: {len(sincronizados)}")
+    except Exception as erro:
+        print("Não consegui sincronizar os comandos slash no servidor:", erro)
     try:
         sincronizados = await bot.tree.sync()
-        print(f"Comandos slash sincronizados: {len(sincronizados)}")
+        print(f"Comandos slash sincronizados (global): {len(sincronizados)}")
     except Exception as erro:
         print("Não consegui sincronizar os comandos slash:", erro)
 
