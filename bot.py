@@ -1311,6 +1311,7 @@ ARQUIVO_AVISOS = os.path.join(PASTA_DADOS, "avisos.json")
 xp_dados = carregar_json(ARQUIVO_NIVEIS, {})
 avisos_dados = carregar_json(ARQUIVO_AVISOS, {})
 ultimo_xp = defaultdict(float)
+import random
 import random as _random
 
 
@@ -1425,7 +1426,9 @@ def texto_ajuda():
         "\n**⚙️ Configuração:**\n"
         "`!autorole @cargo` — cargo automático | `!boasvindas #canal [msg]` — boas-vindas\n"
         "\n**🔧 Utilidades:**\n"
-        "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
+        "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "\n**😂 Memes e pesquisa:**\n"
+        "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF | `!google <termo>` — pesquisa na web\n"
+        "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
         "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
@@ -3178,6 +3181,138 @@ async def slash_topico(interaction: discord.Interaction, titulo: str):
     except Exception as erro:
         await interaction.response.send_message(f"Não consegui criar o tópico: {erro}", ephemeral=True)
 
+
+
+# --- Pesquisa na web: memes e GIFs ---------------------------------------------
+def _buscar_imagem(termo, gif=False):
+    """Busca uma imagem (ou GIF) na web e devolve a URL. Usa Bing Images + fallback."""
+    import urllib.request, urllib.parse, re, random
+    q = urllib.parse.quote(termo + (" gif" if gif else ""))
+    cabecalho = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+    try:
+        req = urllib.request.Request(f"https://www.bing.com/images/search?q={q}", headers=cabecalho)
+        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+        urls = re.findall(r'"murl":"(https?://[^"]+)"', html)
+        urls = [u.replace("\\/", "/") for u in urls]
+        if gif:
+            urls = [u for u in urls if u.lower().endswith(".gif") or "tenor" in u.lower() or "giphy" in u.lower()]
+        if urls:
+            return random.choice(urls[:20])
+    except Exception:
+        pass
+    # Fallback: DuckDuckGo imagens
+    try:
+        req = urllib.request.Request(f"https://duckduckgo.com/?q={q}&iax=images&ia=images", headers=cabecalho)
+        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+        m = re.search(r"vqd='([\d-]+)'", html)
+        if m:
+            req = urllib.request.Request(
+                f"https://duckduckgo.com/i.js?l=us-en&o=json&q={q}&vqd={m.group(1)}&f=,,,,,&p=1",
+                headers=cabecalho,
+            )
+            dados = json.loads(urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore"))
+            urls = [r.get("image") for r in dados.get("results", []) if r.get("image")]
+            if gif:
+                urls = [u for u in urls if u.lower().endswith(".gif") or "tenor" in u.lower() or "giphy" in u.lower()]
+            if urls:
+                return random.choice(urls[:20])
+    except Exception:
+        pass
+    return None
+
+
+def _buscar_na_web(termo):
+    """Busca no Google/Bing e devolve os 3 primeiros resultados (título + link)."""
+    import urllib.request, urllib.parse, re, html as html_lib
+    q = urllib.parse.quote(termo)
+    cabecalho = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+    try:
+        req = urllib.request.Request(f"https://www.bing.com/search?q={q}", headers=cabecalho)
+        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+        achados = re.findall(r'<h2><a href="(https?://[^"]+)"[^>]*>(.*?)</a></h2>', html)
+        resultados = []
+        for link, titulo in achados[:3]:
+            titulo = html_lib.unescape(re.sub(r"<[^>]+>", "", titulo)).strip()
+            if titulo:
+                resultados.append((titulo, link))
+        return resultados
+    except Exception:
+        return []
+
+
+@bot.command(name="meme")
+async def meme_cmd(ctx, *, termo: str = ""):
+    """!meme [termo] — manda um meme (pesquisa na web)."""
+    busca = f"meme {termo.strip()}" if termo.strip() else "meme engraçado"
+    async with ctx.typing():
+        url = await asyncio.to_thread(_buscar_imagem, busca)
+    if url:
+        await ctx.send(url)
+    else:
+        await ctx.send("Não achei meme agora 🙂 Tenta de novo com outra palavra!")
+
+
+@bot.command(name="gif")
+async def gif_cmd(ctx, *, termo: str = ""):
+    """!gif <termo> — manda um GIF (pesquisa na web)."""
+    termo = termo.strip()
+    if not termo:
+        await ctx.send("Escreve o que você quer, ex: `!gif gato dançando` 🙂")
+        return
+    async with ctx.typing():
+        url = await asyncio.to_thread(_buscar_imagem, termo, True)
+    if url:
+        await ctx.send(url)
+    else:
+        await ctx.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
+
+
+@bot.command(name="google")
+async def google_cmd(ctx, *, termo: str = ""):
+    """!google <termo> — pesquisa na web e manda os 3 primeiros resultados."""
+    termo = termo.strip()
+    if not termo:
+        await ctx.send("Escreve o que você quer pesquisar, ex: `!google como entrar no servidor` 🙂")
+        return
+    async with ctx.typing():
+        resultados = await asyncio.to_thread(_buscar_na_web, termo)
+    if not resultados:
+        await ctx.send("Não achei nada pra isso agora 🙂")
+        return
+    linhas = [f"**{i}. {titulo}**\n{link}" for i, (titulo, link) in enumerate(resultados, 1)]
+    await ctx.send(f"🔎 **Resultados para _{termo}_:**\n\n" + "\n\n".join(linhas))
+
+
+@bot.tree.command(name="meme", description="Manda um meme (pesquisa na web)")
+async def slash_meme(interaction: discord.Interaction, termo: str = ""):
+    busca = f"meme {termo.strip()}" if termo.strip() else "meme engraçado"
+    await interaction.response.defer()
+    url = await asyncio.to_thread(_buscar_imagem, busca)
+    if url:
+        await interaction.followup.send(url)
+    else:
+        await interaction.followup.send("Não achei meme agora 🙂 Tenta de novo com outra palavra!")
+
+
+@bot.tree.command(name="gif", description="Manda um GIF (pesquisa na web)")
+async def slash_gif(interaction: discord.Interaction, termo: str):
+    await interaction.response.defer()
+    url = await asyncio.to_thread(_buscar_imagem, termo, True)
+    if url:
+        await interaction.followup.send(url)
+    else:
+        await interaction.followup.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
+
+
+@bot.tree.command(name="google", description="Pesquisa na web e manda os resultados")
+async def slash_google(interaction: discord.Interaction, termo: str):
+    await interaction.response.defer()
+    resultados = await asyncio.to_thread(_buscar_na_web, termo)
+    if not resultados:
+        await interaction.followup.send("Não achei nada pra isso agora 🙂")
+        return
+    linhas = [f"**{i}. {titulo}**\n{link}" for i, (titulo, link) in enumerate(resultados, 1)]
+    await interaction.followup.send(f"🔎 **Resultados para _{termo}_:**\n\n" + "\n\n".join(linhas))
 
 
 if __name__ == "__main__":
