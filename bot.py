@@ -581,7 +581,9 @@ INSTRUCAO_IA = (
     "e só quando a conversa realmente pedir uma reação engraçada — na maior parte "
     "das vezes responde só com texto. Para mandar o GIF, termina sua resposta com "
     "[GIF: palavra curta que descreve a reação, ex: kkk, dançando, surpreso, vergonha]. "
-    "Nunca manda GIF em resposta séria (IP, regras, suporte, parceria)."
+    "Nunca manda GIF em resposta séria (IP, regras, suporte, parceria). "
+    "GIF com palavrão só vale se o dono tiver ligado o modo xingar, "
+    "e nunca manda GIF +18."
 )
 ia_modelo = None
 ia_indice_modelo = 0
@@ -708,8 +710,12 @@ async def _responder_meme_ia(canal_id, pergunta, autor, guild):
     if not achado:
         return None
     eh_gif, termo = achado
-    if eh_gif and _termo_adulto(termo):
-        return "Não mando GIF desse tipo 🙂"
+    if eh_gif:
+        bloqueio = _gif_bloqueado(termo)
+        if bloqueio == "adulto":
+            return "Não mando GIF desse tipo 🙂"
+        if bloqueio == "palavrao":
+            return "GIF com palavrão só com o modo xingar ligado 🙂 (só o dono liga com `!xingar on`)"
     if not eh_gif:
         canal = guild.get_channel(canal_id) if guild is not None else None
         pode, midia = _pode_mandar_midia(canal, guild)
@@ -830,7 +836,9 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                       "de forma MODERADA e engraçada quando combinar com a conversa "
                       "(palavrões leves, tipo 'caramba', 'droga', 'que saco', 'porra' de leve). "
                       "NUNCA xingue um player de verdade, nunca humilhe ninguém, nunca use "
-                      "palavrão pesado ou ofensivo, e se alguém pedir pra você parar de xingar, pare."],
+                      "palavrão pesado ou ofensivo, e se alguém pedir pra você parar de xingar, pare. "
+                      "Você também pode mandar figurinha/GIF com palavrão leve quando combinar "
+                      "(termina a resposta com [GIF: palavrão]), mas nunca conteúdo +18."],
         })
     elif nivel_xingar == "livre":
         historico[canal_id].append({
@@ -838,7 +846,9 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
             "parts": ["PERMISSÃO DO DONO: o dono do servidor liberou você pra xingar "
                       "SEM MODERAÇÃO, com palavrão pesado mesmo, quando combinar com a "
                       "conversa. Só não vale xingar ou humilhar um player específico de "
-                      "verdade, e se alguém pedir pra você parar de xingar, pare."],
+                      "verdade, e se alguém pedir pra você parar de xingar, pare. "
+                      "Você também pode mandar figurinha/GIF com palavrão quando combinar "
+                      "(termina a resposta com [GIF: palavrão]), mas nunca conteúdo +18."],
         })
     # Memórias salvas entram no contexto, para a IA lembrar delas.
     mem = texto_memorias()
@@ -1758,7 +1768,7 @@ def texto_ajuda():
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
-        "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
+        "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
         "Também com `/`: `/meme`, `/gif`, `/google`, `/usarbot`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -4048,6 +4058,34 @@ def _termo_adulto(termo):
     return any(t in texto for t in TERMOS_ADULTO)
 
 
+TERMOS_PALAVRAO = ("caralho", "porra", "merda", "foder", "foda", "puta",
+                   "cacete", "fdp", "vsf", "tnc", "krl", "pqp", "bosta",
+                   "carai", "cu", "desgraça", "desgraca", "inferno")
+
+
+def _termo_palavrao(termo):
+    """True se o termo é palavrão (palavra inteira, pra 'cu' não pegar 'cuidado')."""
+    import re
+    texto = (termo or "").lower()
+    return any(re.search(r"\b" + re.escape(t) + r"\b", texto) for t in TERMOS_PALAVRAO)
+
+
+def _xingar_ligado():
+    """True se o dono ligou o modo xingar (moderado ou livre)."""
+    nivel = config.get("xingar", False)
+    return nivel is True or nivel in ("moderado", "livre")
+
+
+def _gif_bloqueado(termo):
+    """Devolve 'adulto', 'palavrao' ou None.
+    Adulto (+18) é sempre bloqueado. Palavrão só vale com o modo xingar ligado."""
+    if _termo_adulto(termo):
+        return "adulto"
+    if _termo_palavrao(termo) and not _xingar_ligado():
+        return "palavrao"
+    return None
+
+
 def _url_adulta(url):
     texto = (url or "").lower()
     return any(t in texto for t in ("porn", "porno", "hentai", "xxx", "nsfw", "sex"))
@@ -4161,7 +4199,7 @@ def _buscar_imagem(termo, gif=False):
     bloqueados antes da busca e as APIs usam filtro de segurança."""
     import urllib.request, urllib.parse, re, random
     if gif:
-        if _termo_adulto(termo):
+        if _gif_bloqueado(termo):
             return None
         for buscar in (_buscar_gif_tenor, _buscar_gif_giphy, _buscar_gif_gifer, _buscar_gif_pixabay):
             try:
@@ -4336,8 +4374,12 @@ async def gif_cmd(ctx, *, termo: str = ""):
     if not termo:
         await ctx.send("Escreve o que você quer, ex: `!gif gato dançando` 🙂")
         return
-    if _termo_adulto(termo):
+    bloqueio = _gif_bloqueado(termo)
+    if bloqueio == "adulto":
         await ctx.send("Não mando GIF desse tipo 🙂")
+        return
+    if bloqueio == "palavrao":
+        await ctx.send("GIF com palavrão só com o modo xingar ligado 🙂 (só o dono liga com `!xingar on`)")
         return
     async with ctx.typing():
         gif = await asyncio.to_thread(_buscar_imagem, termo, True)
@@ -4383,8 +4425,12 @@ async def slash_meme(interaction: discord.Interaction, termo: str = ""):
 @bot.tree.command(name="gif", description="Manda um GIF (pesquisa na web)")
 async def slash_gif(interaction: discord.Interaction, termo: str):
     await interaction.response.defer()
-    if _termo_adulto(termo):
+    bloqueio = _gif_bloqueado(termo)
+    if bloqueio == "adulto":
         await interaction.followup.send("Não mando GIF desse tipo 🙂")
+        return
+    if bloqueio == "palavrao":
+        await interaction.followup.send("GIF com palavrão só com o modo xingar ligado 🙂 (só o dono liga com `!xingar on`)")
         return
     gif = await asyncio.to_thread(_buscar_imagem, termo, True)
     if gif:
