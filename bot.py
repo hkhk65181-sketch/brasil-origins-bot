@@ -1375,7 +1375,7 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                     "role": "user",
                     "parts": [f"Player citado na pergunta: {info_membro(membro)}"],
                 })
-    contexto.append({"role": "user", "parts": [f"{autor}: {pergunta}"]})
+    turno_usuario = {"role": "user", "parts": [f"{autor}: {pergunta}"]}
     conversa = contexto + list(historico[canal_id]) + [turno_usuario]
 
     def _chamar(modelo):
