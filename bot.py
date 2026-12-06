@@ -63,6 +63,10 @@ if not TOKEN:
     raise SystemExit("Falta o DISCORD_TOKEN. Cria um arquivo .env com DISCORD_TOKEN=seu_token_aqui")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+# Várias chaves de contas diferentes: GEMINI_API_KEYS="chave1,chave2,chave3".
+# Cada conta tem sua própria cota grátis — quando uma estoura, o bot troca pra próxima.
+GEMINI_CHAVES = [k.strip() for k in os.getenv("GEMINI_API_KEYS", GEMINI_API_KEY or "").split(",") if k.strip()]
+indice_chave = 0
 
 # --- Arquivos de dados (memórias e setup) ---------------------------------
 PASTA_DADOS = os.path.dirname(os.path.abspath(__file__))
@@ -507,11 +511,11 @@ INSTRUCAO_IA = (
 )
 ia_modelo = None
 ia_indice_modelo = 0
-if GEMINI_API_KEY:
+if GEMINI_CHAVES:
     try:
         import google.generativeai as genai
 
-        genai.configure(api_key=GEMINI_API_KEY)
+        genai.configure(api_key=GEMINI_CHAVES[0])
         ia_modelo = genai.GenerativeModel(IA_MODELO, system_instruction=INSTRUCAO_IA)
         print(f"IA ativada: {IA_MODELO}")
     except Exception as erro:  # noqa: BLE001 - sem IA, o bot segue com respostas prontas
@@ -522,20 +526,42 @@ else:
 
 
 def _trocar_modelo_ia():
-    """Troca para o próximo modelo da lista (volta pro começo quando acaba,
-    pra nunca ficar preso num modelo morto). Devolve False se nenhum modelo
-    da lista conseguiu ser criado."""
+    """Troca para o próximo modelo da lista. Devolve False quando já rodou
+    todos os modelos dessa chave (aí o fallback tenta trocar de chave)."""
     global ia_modelo, ia_indice_modelo, IA_MODELO
-    for _ in range(len(IA_MODELOS)):
-        ia_indice_modelo = (ia_indice_modelo + 1) % len(IA_MODELOS)
-        IA_MODELO = IA_MODELOS[ia_indice_modelo]
-        try:
-            ia_modelo = genai.GenerativeModel(IA_MODELO, system_instruction=INSTRUCAO_IA)
-            print(f"IA: trocando para o modelo {IA_MODELO}")
-            return True
-        except Exception as erro:
-            print(f"IA: não consegui trocar para {IA_MODELO}: {erro}")
-    return False
+    novo = (ia_indice_modelo + 1) % len(IA_MODELOS)
+    if novo == 0:
+        return False  # ciclo completo nessa chave
+    ia_indice_modelo = novo
+    IA_MODELO = IA_MODELOS[ia_indice_modelo]
+    try:
+        ia_modelo = genai.GenerativeModel(IA_MODELO, system_instruction=INSTRUCAO_IA)
+        print(f"IA: trocando para o modelo {IA_MODELO}")
+        return True
+    except Exception as erro:
+        print(f"IA: não consegui trocar para {IA_MODELO}: {erro}")
+        return _trocar_modelo_ia()
+
+
+def _trocar_chave_ia():
+    """Troca pra próxima chave Gemini (de outra conta). Devolve False se já
+    tentou todas as chaves."""
+    global indice_chave, ia_modelo, ia_indice_modelo, IA_MODELO
+    if len(GEMINI_CHAVES) <= 1:
+        return False
+    indice_chave = (indice_chave + 1) % len(GEMINI_CHAVES)
+    if indice_chave == 0:
+        return False  # já rodou todas as chaves e voltou pra primeira
+    try:
+        genai.configure(api_key=GEMINI_CHAVES[indice_chave])
+        ia_indice_modelo = 0
+        IA_MODELO = IA_MODELOS[0]
+        ia_modelo = genai.GenerativeModel(IA_MODELO, system_instruction=INSTRUCAO_IA)
+        print(f"IA: trocando para a chave {indice_chave + 1} de {len(GEMINI_CHAVES)} (modelo {IA_MODELO})")
+        return True
+    except Exception as erro:
+        print(f"IA: não consegui trocar de chave: {erro}")
+        return _trocar_chave_ia()
 
 
 def _gerar_com_fallback(funcao):
@@ -544,7 +570,8 @@ def _gerar_com_fallback(funcao):
     sua própria cota, então trocar de modelo dá mais 500."""
     global ia_modelo
     tentativas = 0
-    while tentativas < len(IA_MODELOS):
+    max_tentativas = len(IA_MODELOS) * max(1, len(GEMINI_CHAVES))
+    while tentativas < max_tentativas:
         tentativas += 1
         try:
             return funcao(ia_modelo)
@@ -553,6 +580,8 @@ def _gerar_com_fallback(funcao):
             print(f"Erro na IA ({IA_MODELO}): {erro}")
             if "404" in texto_erro or "no longer available" in texto_erro or "429" in texto_erro:
                 if _trocar_modelo_ia():
+                    continue
+                if _trocar_chave_ia():
                     continue
             raise
     raise RuntimeError("IA: todos os modelos falharam")
