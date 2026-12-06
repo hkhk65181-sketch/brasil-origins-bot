@@ -302,40 +302,56 @@ def _achar_cargo(guild, nome):
     return None
 
 
+def _tokens_nome(membro):
+    """Tokens (pedaços) do apelido, nick e nome de um membro, em minúsculas.
+    Ex: 'Hk lotuz.bbmodel' vira {'hk', 'lotuz', 'bbmodel'}."""
+    import re as _re
+    nomes = [membro.display_name, membro.name]
+    if membro.nick:
+        nomes.append(membro.nick)
+    tokens = set()
+    for n in nomes:
+        for t in _re.split(r"[^A-Za-zÀ-ÿ0-9]+", (n or "").lower()):
+            if t:
+                tokens.add(t)
+    return tokens
+
+
+def _candidatos_membro(guild, texto):
+    """Todos os membros que o texto pode estar citando: nome exato, token
+    inteiro (ex: 'lotuz' em 'Hk lotuz.bbmodel') ou começo de token
+    (ex: 'luan' em 'luanz'). Nunca substring no meio do nome."""
+    texto_limpo = (texto or "").strip().lstrip("@").lower()
+    if not texto_limpo:
+        return []
+    exatos = []
+    parciais = []
+    for m in guild.members:
+        if (m.display_name.lower() == texto_limpo
+                or (m.nick and m.nick.lower() == texto_limpo)
+                or m.name.lower() == texto_limpo):
+            exatos.append(m)
+            continue
+        tokens = _tokens_nome(m)
+        if texto_limpo in tokens or any(t.startswith(texto_limpo) for t in tokens):
+            parciais.append(m)
+    return exatos or parciais
+
+
 def _achar_membro(guild, texto):
-    """Acha um membro por id, menção, apelido, nick ou nome — exato ou parcial."""
+    """Acha um membro por id, menção, apelido, nick ou nome — exato, token
+    inteiro ou começo de token. Ex: "lotuz" acha "Hk lotuz.bbmodel"."""
     texto = (texto or "").strip()
     numeros = re.findall(r"\d{15,25}", texto)
     if numeros:
         m = guild.get_member(int(numeros[0]))
         if m:
             return m
-    texto_limpo = texto.lstrip("@").lower()
-    if not texto_limpo:
-        return None
-    # 1. Exato: apelido, nick ou nome de usuário.
-    for m in guild.members:
-        if (m.display_name.lower() == texto_limpo
-                or (m.nick and m.nick.lower() == texto_limpo)
-                or m.name.lower() == texto_limpo):
-            return m
-    # 2. Parcial: o texto está dentro do apelido, nick ou nome.
-    # Ex: "lotuz" acha "Hk lotuz.bbmodel", "hk" acha "Hk Lotuz OWENER".
-    candidatos = []
-    for m in guild.members:
-        nomes = [m.display_name.lower(), m.name.lower()]
-        if m.nick:
-            nomes.append(m.nick.lower())
-        if any(texto_limpo in n for n in nomes):
-            candidatos.append(m)
+    candidatos = _candidatos_membro(guild, texto)
     if len(candidatos) == 1:
         return candidatos[0]
     if candidatos:
-        # Prefere o que começa com o texto.
-        for m in candidatos:
-            if m.display_name.lower().startswith(texto_limpo):
-                return m
-        return candidatos[0]
+        return sorted(candidatos, key=lambda m: m.display_name.lower())[0]
     return None
 
 
@@ -875,23 +891,38 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     # Mas a lista de membros só entra se a pergunta for sobre players —
     # senão a IA pega um nome aleatório da lista e cita do nada.
     pergunta_baixa = pergunta.lower()
+    # "ele/ela/dele/dela" NÃO contam: são pronomes de qualquer conversa,
+    # e antes eles faziam a IA receber a lista inteira de membros e citar
+    # um nome aleatório do nada.
     sobre_players = any(p in pergunta_baixa for p in (
         "player", "jogador", "membro", "nick", "apelido", "quem", "online",
-        "cargo", "top", "rank", "mentalista", "ele", "ela", "dele", "dela"))
-    info = info_servidor(guild, incluir_membros=sobre_players)
+        "cargo", "top", "rank", "mentalista"))
+    # A lista completa de membros só entra quando pedem a lista de verdade
+    # (ex: "quem tá online?") — nunca numa conversa normal.
+    pede_lista = any(p in pergunta_baixa for p in (
+        "quem ta online", "quem tá online", "quem esta online", "quem está online",
+        "lista de membros", "quantos membros", "quantas pessoas", "membros online",
+        "quem joga", "todos os membros", "quem ta ai", "quem tá aí", "quem entrou"))
+    info = info_servidor(guild, incluir_membros=pede_lista)
     if info:
         historico[canal_id].append({
             "role": "user",
             "parts": [f"Informações atuais do servidor (usa elas para responder sobre players, canais e cargos):\n{info}"],
         })
     # Se a pergunta citar um nick/apelido, destaca as infos daquele player.
+    # Só vale se a palavra citar UM player só, de forma certa (token inteiro
+    # ou começo de token) — palavra comum ("cara", "mano", "legal"...) nunca
+    # cita ninguém, e nome ambíguo não destaca ninguém.
     if guild is not None and sobre_players:
-        palavras_comuns = {"quem", "qual", "quais", "como", "onde", "quando", "isso", "essa", "esse", "esta", "para", "pelo", "pela", "com", "sem", "mais", "muito", "agora", "hoje", "ontem", "fala", "diz", "sabe", "top", "rank"}
+        palavras_comuns = {"quem", "qual", "quais", "como", "onde", "quando", "isso", "essa", "esse", "esta", "para", "pelo", "pela", "com", "sem", "mais", "muito", "agora", "hoje", "ontem", "fala", "diz", "sabe", "top", "rank", "cara", "mano", "legal", "massa", "jogo", "jogos", "meme", "noite", "dia", "bom", "boa", "galera", "pessoal", "gente", "servidor", "brasil", "origins", "canal", "chat", "foto", "velha", "bora", "opa", "oxi", "meu", "minha", "seu", "sua", "seus", "suas", "nosso", "nossa", "aquele", "aquela", "entao", "então", "tambem", "também", "pode", "fazer", "quero", "quer", "vai", "vou", "tem", "sao", "são", "foi", "ser", "ter", "dar", "ver", "vir", "falar", "jogar", "entrar", "sair", "manda", "vale", "blz", "beleza", "show", "online", "player", "membro", "nick", "apelido", "dele", "dela", "ele", "ela"}
         palavras = [p for p in re.findall(r"[A-Za-zÀ-ÿ0-9_.]{4,}", pergunta) if p.lower() not in palavras_comuns]
         vistos = set()
         for palavra in palavras:
-            membro = _achar_membro(guild, palavra)
-            if membro and membro.id not in vistos:
+            candidatos = _candidatos_membro(guild, palavra)
+            if len(candidatos) != 1:
+                continue
+            membro = candidatos[0]
+            if membro.id not in vistos:
                 vistos.add(membro.id)
                 historico[canal_id].append({
                     "role": "user",
@@ -3459,9 +3490,15 @@ async def executar_marcar_natural(guild, autor, pergunta, canal):
     nome = nome.strip("@,.")
     if nome in ("ele", "ela", "nele", "nela", ""):
         return "Quem eu marco? Escreve o nome, ex: `marca o luan`"
-    membro = _achar_membro(guild, nome)
-    if not membro:
+    candidatos = _candidatos_membro(guild, nome)
+    if not candidatos:
         return f"Não achei nenhum player chamado '{nome}' no servidor."
+    exatos = [m for m in candidatos
+              if nome.lower() in (m.display_name.lower(), (m.nick or "").lower(), m.name.lower())]
+    if len(candidatos) > 1 and len(exatos) != 1:
+        nomes = ", ".join(m.display_name for m in sorted(candidatos, key=lambda m: m.display_name.lower())[:5])
+        return f"Achei mais de um player com esse nome: {nomes} — qual deles? Escreve o nome completo."
+    membro = exatos[0] if len(exatos) == 1 else candidatos[0]
     extra = ""
     # "marca o luan chama ele de careca" -> resto depois do nome.
     partes = resto.split(None, 1)
