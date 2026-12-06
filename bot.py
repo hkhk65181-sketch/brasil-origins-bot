@@ -1150,6 +1150,7 @@ async def ajuda(ctx):
         "o painel para criar/refazer canais e criar/modificar cargos, "
         "e configurar os tickets\n"
         "`!player <nick>` — mostra as infos de um player, ex: `!player lotuz`\n"
+        "`!foto <descrição>` — gera uma foto/imagem (só Administrador)\n"
         "`!autoridade [@alguém]` — mostra o nível de autoridade do cargo\n"
         "`!rank [@alguém]` — nível e XP (fala no servidor para ganhar XP)\n"
         "`!top` — ranking de XP\n"
@@ -1298,6 +1299,43 @@ async def player_cmd(ctx, *, nick: str = ""):
         await ctx.send(f"Não achei nenhum player com o nick '{nick}' no servidor.")
         return
     await ctx.send(f"👤 **{membro.display_name}**\n{info_membro(membro)}")
+
+
+@bot.command(name="foto")
+async def foto_cmd(ctx, *, descricao: str = ""):
+    """!foto <descrição> — gera uma foto/imagem (só administrador)."""
+    # Só dono ou Administrador — o decorador do Discord não cobre o dono
+    # do servidor, então checa aqui.
+    numero, _ = nivel_autoridade(ctx.author)
+    if numero < 900 and not ctx.author.guild_permissions.administrator:
+        await ctx.send("Só quem tem cargo de Administrador pode gerar foto 🙂")
+        return
+    descricao = descricao.strip()
+    if not descricao:
+        await ctx.send("Escreve o que você quer na foto, tipo: `!foto um dragão roxo no céu`")
+        return
+    # Bloqueia pedido de conteúdo adulto/violento.
+    proibido = ("sexo", "nua", "nu ", "pelada", "pelado", "porn", "nsfw", "gore", "sangue")
+    if any(p in descricao.lower() for p in proibido):
+        await ctx.send("Não posso gerar esse tipo de foto.")
+        return
+    await ctx.send(f"🎨 Gerando sua foto: *{descricao}* ...")
+    try:
+        import urllib.parse, urllib.request, io
+        url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(descricao)
+        def _baixar():
+            req = urllib.request.Request(url, headers={"User-Agent": "BrasilOriginsBot/1.0"})
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                return resp.read()
+        dados = await asyncio.to_thread(_baixar)
+        if not dados or len(dados) < 1000:
+            await ctx.send("Não consegui gerar a foto agora, tenta de novo 🙂")
+            return
+        arquivo = discord.File(io.BytesIO(dados), filename="foto.png")
+        await ctx.send(f"🎨 Foto gerada por {ctx.author.mention}: *{descricao}*", file=arquivo)
+    except Exception as erro:
+        print(f"Erro ao gerar foto: {erro}")
+        await ctx.send("Não consegui gerar a foto agora, tenta de novo em um pouquinho 🙂")
 
 
 @bot.command(name="autoridade")

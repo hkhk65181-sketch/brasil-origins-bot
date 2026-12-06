@@ -29,6 +29,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Níveis e XP:** falar no servidor dá XP (1 vez por minuto). `!rank` mostra seu nível, `!top` mostra o ranking.
 - **Moderação:** `!warn @alguém <motivo>`, `!avisos`, `!mute @alguém <minutos>`, `!kick @alguém`, `!ban @alguém` — só staff, e sempre respeitando a hierarquia.
 - **Sorteio:** `!sorteio <minutos> <prêmio>` — cria um sorteio com reação 🎉 e sorteia um participante no final (só staff).
+- **Fotos:** `!foto <descrição>` — gera uma foto/imagem com IA, ex: `!foto um dragão roxo no céu`. Só Administrador (e o dono) pode usar.
 
 - A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
 - Ela reconhece nick por parte do nome: `lotuz` acha `Hk lotuz.bbmodel`. Também tem o comando `!player <nick>` para ver as infos de um player.
