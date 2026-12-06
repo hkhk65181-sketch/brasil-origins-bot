@@ -831,6 +831,7 @@ async def _enviar_resposta(enviar, texto):
 
 
 ultimo_audio = {}  # anti-spam de áudio: user_id -> timestamp (15s)
+ultimo_efeito = {}  # anti-spam de efeitos: user_id -> timestamp (5s)
 
 
 # Vozes e tons dos áudios (config "voz" e "tom" no config.json).
@@ -994,6 +995,62 @@ def _tts_bytes(texto):
         return None
 
 
+def _buscar_efeito_web(termo):
+    """Pesquisa efeito sonoro no MyInstants e devolve (titulo, url_mp3) do
+    primeiro resultado limpo, ou None. Prefere resultado cujo título contenha
+    o termo pesquisado (o site às vezes traz um som aleatório primeiro).
+    Conteúdo adulto é sempre pulado; palavrão só passa se o modo xingar
+    estiver ligado."""
+    import re, unicodedata, urllib.parse, urllib.request
+
+    def _normalizar(texto):
+        texto = unicodedata.normalize("NFKD", (texto or "").lower())
+        return "".join(c for c in texto if not unicodedata.combining(c))
+
+    try:
+        url = "https://www.myinstants.com/en/search/?name=" + urllib.parse.quote_plus(termo)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html = resp.read().decode("utf-8", "ignore")
+        padrao = re.compile(r"play\('([^']+\.mp3)'[^>]*>.*?<a[^>]*class=\"instant-link[^>]*>([^<]+)<", re.DOTALL)
+        resultados = [(c, t.strip()) for c, t in padrao.findall(html)]
+        termo_norm = _normalizar(termo)
+
+        def _limpo(titulo):
+            if _termo_adulto(titulo):
+                return False
+            if not _xingar_ligado() and _termo_palavrao(titulo):
+                return False
+            return True
+
+        for caminho, titulo in resultados:
+            if _limpo(titulo) and termo_norm and termo_norm in _normalizar(titulo):
+                return titulo, "https://www.myinstants.com" + caminho
+        for caminho, titulo in resultados:
+            if _limpo(titulo):
+                return titulo, "https://www.myinstants.com" + caminho
+    except Exception as erro:
+        print(f"Erro na busca de efeito: {erro}")
+    return None
+
+
+def _baixar_efeito_web(url):
+    """Baixa o MP3 do efeito (máx. 5 MB) e devolve BytesIO, ou None."""
+    import io, urllib.request
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            dados = resp.read(5 * 1024 * 1024 + 1)
+        if len(dados) > 5 * 1024 * 1024:
+            return None
+        buf = io.BytesIO(dados)
+        buf.seek(0)
+        return buf
+    except Exception as erro:
+        print(f"Erro ao baixar efeito: {erro}")
+        return None
+
+
 async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
     """Gera o áudio do texto e manda como arquivo .mp3 (mensagem de áudio).
     Se passar um efeito, manda o efeito sonoro logo depois."""
@@ -1010,6 +1067,13 @@ async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
         buf_efeito = await asyncio.to_thread(_efeito_bytes, efeito)
         if buf_efeito:
             await enviar(file=discord.File(buf_efeito, filename="efeito.wav"))
+        else:
+            achado = await asyncio.to_thread(_buscar_efeito_web, efeito)
+            if achado:
+                titulo, url = achado
+                buf_web = await asyncio.to_thread(_baixar_efeito_web, url)
+                if buf_web:
+                    await enviar(file=discord.File(buf_web, filename="efeito.mp3"))
     return True
 
 
@@ -2056,7 +2120,7 @@ def texto_ajuda():
         "\n**🎮 Diversão:**\n"
         "`!abracar @user` `!beijar @user` `!cafune @user` `!cocegas @user` `!soco @user` `!tapa @user`\n"
         "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha | `!audio <texto>` — o bot fala o texto e manda como áudio\n"
-        "🎙️ `!voz <antonio|francisca|thalita>` — muda a voz dos áudios | `!tom <grave|normal|agudo>` — muda o tom da voz | `!efeito <nome>` — manda um efeito sonoro (aplausos, tambor, sirene, laser, apito, sino, erro, vitoria, triste, airhorn) | `!audio <texto> | <efeito>` — áudio com efeito no final — voz e tom também trocam no painel `!setup` (botões 🎙️ Voz e 🎵 Tom)\n"        "\n**🛡️ Moderação extra:**\n"
+        "🎙️ `!voz <antonio|francisca|thalita>` — muda a voz dos áudios | `!tom <grave|normal|agudo>` — muda o tom da voz | `!efeito <nome>` — manda um efeito sonoro: os 10 prontos (aplausos, tambor, sirene, laser, apito, sino, erro, vitoria, triste, airhorn) ou pesquisa qualquer um na web (ex: `!efeito tiro`) | `!audio <texto> | <efeito>` — áudio com efeito no final — voz e tom também trocam no painel `!setup` (botões 🎙️ Voz e 🎵 Tom)\n"        "\n**🛡️ Moderação extra:**\n"
         "`!unban <id>` `!unmute @user` `!dar_cargo_todos @cargo` `!tirar_cargo_todos @cargo` `!say <texto>` `!limpar <n>` `!apagar` — apaga a mensagem respondida, a última de um player ou as últimas N (só staff)\n"
         "`!filtro on|off` — liga/desliga o filtro que apaga mensagens com palavrão | `!palavrao <palavra>` adiciona palavra proibida | `!palavroes` lista | `!tirar_palavrao <palavra>` tira (só staff)\n"
         "\n**🎫 Tickets:**\n"
@@ -2159,7 +2223,7 @@ WIKI_CATEGORIAS = [
         {"nome": "audio", "uso": "!audio <texto>", "desc": "O bot fala o texto e manda como áudio", "quem": "Todo mundo", "slash": True},
         {"nome": "voz", "uso": "!voz <antonio|francisca|thalita>", "desc": "Muda a voz dos áudios da IA", "quem": "Staff", "slash": True},
         {"nome": "tom", "uso": "!tom <grave|normal|agudo>", "desc": "Muda o tom (grave/normal/agudo) da voz", "quem": "Staff", "slash": True},
-        {"nome": "efeito", "uso": "!efeito <nome>", "desc": "Manda um efeito sonoro (aplausos, tambor, sirene...)", "quem": "Todo mundo", "slash": True},
+        {"nome": "efeito", "uso": "!efeito <nome>", "desc": "Manda um efeito sonoro — pronto ou pesquisado na web", "quem": "Todo mundo", "slash": True},
         {"nome": "calc", "uso": "!calc <conta>", "desc": "Calcula uma conta", "quem": "Todo mundo", "slash": False},
     ]),
     ("moderacao", "🛡️ Moderação", [
@@ -4959,9 +5023,6 @@ async def audio_cmd(ctx, *, texto: str = ""):
     partes = texto.split("|", 1)
     texto_falar = partes[0].strip()
     efeito = partes[1].strip().lower() if len(partes) > 1 else None
-    if efeito and efeito not in EFEITOS:
-        await ctx.send(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)} — ex: `!audio oi | aplausos`")
-        return
     if not texto_falar:
         await ctx.send("Escreve o que você quer que eu fale, ex: `!audio oi pessoal, bora jogar?` 🙂")
         return
@@ -5005,16 +5066,36 @@ async def tom_cmd(ctx, nome: str = ""):
 
 @bot.command(name="efeito")
 async def efeito_cmd(ctx, *, nome: str = ""):
-    """!efeito <nome> — manda um efeito sonoro."""
-    nome = nome.strip().lower()
+    """!efeito <nome> — manda um efeito sonoro (pronto ou pesquisado na web)."""
+    nome = nome.strip()
     if not nome:
-        await ctx.send(f"Efeitos: {', '.join(EFEITOS)} — ex: `!efeito aplausos`")
+        await ctx.send(f"Efeitos prontos: {', '.join(EFEITOS)} — ou pesquisa qualquer um, ex: `!efeito tiro`")
         return
-    buf = await asyncio.to_thread(_efeito_bytes, nome)
-    if not buf:
-        await ctx.send(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)}")
+    if _termo_adulto(nome):
+        await ctx.send("Não mando efeito desse tipo 🙂")
         return
-    await ctx.send(file=discord.File(buf, filename="efeito.wav"))
+    agora = time.time()
+    if agora - ultimo_efeito.get(ctx.author.id, 0) < 5:
+        await ctx.send("Calma aí, espera um pouquinho pra pedir outro efeito 😅")
+        return
+    ultimo_efeito[ctx.author.id] = agora
+    # Efeito pronto (sintetizado).
+    buf = await asyncio.to_thread(_efeito_bytes, nome.lower())
+    if buf:
+        await ctx.send(file=discord.File(buf, filename="efeito.wav"))
+        return
+    # Pesquisa na web (MyInstants).
+    async with ctx.typing():
+        achado = await asyncio.to_thread(_buscar_efeito_web, nome)
+    if not achado:
+        await ctx.send(f"Não achei efeito de '{nome}' 🙂 Tenta outra palavra!")
+        return
+    titulo, url = achado
+    buf_web = await asyncio.to_thread(_baixar_efeito_web, url)
+    if buf_web:
+        await ctx.send(f"🔊 Efeito: {nome}", file=discord.File(buf_web, filename="efeito.mp3"))
+    else:
+        await ctx.send(f"🔊 Efeito: {nome}: {url}")
 
 
 @bot.command(name="google")
@@ -5084,9 +5165,6 @@ async def slash_usarbot(interaction: discord.Interaction, comando: str):
 async def slash_audio(interaction: discord.Interaction, texto: str, efeito: str = ""):
     await interaction.response.defer()
     efeito = (efeito or "").strip().lower() or None
-    if efeito and efeito not in EFEITOS:
-        await interaction.followup.send(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)}")
-        return
     agora = time.time()
     if agora - ultimo_audio.get(interaction.user.id, 0) < 15:
         await interaction.followup.send("Calma aí, espera um pouquinho pra pedir outro áudio 😅")
@@ -5126,14 +5204,30 @@ async def slash_tom(interaction: discord.Interaction, nome: str):
         await interaction.response.send_message(f"Tom atual: {atual} — opções: grave, normal, agudo — ex: `/tom agudo`")
 
 
-@bot.tree.command(name="efeito", description="Manda um efeito sonoro")
+@bot.tree.command(name="efeito", description="Manda um efeito sonoro (pronto ou pesquisado na web)")
 async def slash_efeito(interaction: discord.Interaction, nome: str):
-    nome = (nome or "").strip().lower()
-    buf = await asyncio.to_thread(_efeito_bytes, nome)
-    if not buf:
-        await interaction.response.send_message(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)}")
+    nome = (nome or "").strip()
+    if not nome:
+        await interaction.response.send_message(f"Efeitos prontos: {', '.join(EFEITOS)} — ou pesquisa qualquer um, ex: `/efeito tiro`")
         return
-    await interaction.response.send_message(file=discord.File(buf, filename="efeito.wav"))
+    if _termo_adulto(nome):
+        await interaction.response.send_message("Não mando efeito desse tipo 🙂")
+        return
+    await interaction.response.defer()
+    buf = await asyncio.to_thread(_efeito_bytes, nome.lower())
+    if buf:
+        await interaction.followup.send(file=discord.File(buf, filename="efeito.wav"))
+        return
+    achado = await asyncio.to_thread(_buscar_efeito_web, nome)
+    if not achado:
+        await interaction.followup.send(f"Não achei efeito de '{nome}' 🙂 Tenta outra palavra!")
+        return
+    titulo, url = achado
+    buf_web = await asyncio.to_thread(_baixar_efeito_web, url)
+    if buf_web:
+        await interaction.followup.send(f"🔊 Efeito: {nome}", file=discord.File(buf_web, filename="efeito.mp3"))
+    else:
+        await interaction.followup.send(f"🔊 Efeito: {nome}: {url}")
 
 
 @bot.tree.command(name="google", description="Pesquisa na web e manda os resultados")
