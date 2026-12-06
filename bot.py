@@ -1753,13 +1753,13 @@ def texto_ajuda():
         "\n**⚙️ Configuração:**\n"
         "`!autorole @cargo` — cargo automático | `!boasvindas #canal [msg]` — boas-vindas\n"
         "\n**🔧 Utilidades:**\n"
-        "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "\n**😂 Memes e pesquisa:**\n"
+        "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>` `!usarbot <comando>` — manda um comando de outro bot no chat (só o dono, ex: `!usarbot lobao daily`)\n"        "\n**😂 Memes e pesquisa:**\n"
         "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF (do Tenor, GIPHY, GIFER e Pixabay, nunca conteúdo adulto) | `!google <termo>` — pesquisa na web\n"
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
-        "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
+        "Também com `/`: `/meme`, `/gif`, `/google`, `/usarbot`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
         "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
@@ -2762,6 +2762,43 @@ async def calc_cmd(ctx, *, expressao: str = ""):
         await ctx.send(f"🧮 `{expressao}` = **{resultado}**")
     except Exception:
         await ctx.send("Não consegui calcular isso 🙂 Tenta tipo `!calc 2+2*3`")
+
+
+# Prefixos conhecidos de outros bots (para o !usarbot traduzir o nome).
+PREFIXOS_OUTROS_BOTS = {"lobao": "L ", "lobão": "L "}
+
+
+def _traduzir_comando_outro_bot(texto):
+    """Ex: "lobao daily" vira "L daily". Sem nome conhecido, devolve como está."""
+    partes = texto.split(None, 1)
+    if not partes:
+        return texto
+    prefixo = PREFIXOS_OUTROS_BOTS.get(partes[0].lower())
+    if prefixo and len(partes) > 1:
+        return prefixo + partes[1]
+    return texto
+
+
+@bot.command(name="usarbot")
+async def usarbot_cmd(ctx, *, texto: str = ""):
+    """!usarbot <comando> — manda um comando de outro bot no chat (só o dono).
+    Ex: !usarbot L daily | !usarbot lobao daily (vira "L daily").
+    Aviso: o Discord não deixa um bot apertar os botões/comandos de outro bot,
+    e a maioria dos bots ignora mensagens de outros bots — só funciona com
+    bots que aceitam comando vindo de outro bot."""
+    if ctx.guild is None or ctx.author.id != ctx.guild.owner_id:
+        await ctx.send("Só o dono do servidor pode usar isso 🙂")
+        return
+    texto = (texto or "").strip()
+    if not texto:
+        await ctx.send("Uso: `!usarbot <comando>` — ex: `!usarbot L daily` ou `!usarbot lobao daily`")
+        return
+    texto = _traduzir_comando_outro_bot(texto)
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+    await ctx.send(texto)
 
 
 @bot.command(name="autoridade")
@@ -4291,6 +4328,19 @@ async def slash_gif(interaction: discord.Interaction, termo: str):
         await interaction.followup.send(embed=_embed_gif(gif))
     else:
         await interaction.followup.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
+
+
+@bot.tree.command(name="usarbot", description="Manda um comando de outro bot no chat (só o dono)")
+async def slash_usarbot(interaction: discord.Interaction, comando: str):
+    if interaction.guild is None or interaction.user.id != interaction.guild.owner_id:
+        await interaction.response.send_message("Só o dono do servidor pode usar isso 🙂", ephemeral=True)
+        return
+    texto = _traduzir_comando_outro_bot((comando or "").strip())
+    if not texto:
+        await interaction.response.send_message("Uso: `/usarbot comando:L daily`", ephemeral=True)
+        return
+    await interaction.response.send_message("Mandando o comando 🙂", ephemeral=True)
+    await interaction.channel.send(texto)
 
 
 @bot.tree.command(name="google", description="Pesquisa na web e manda os resultados")
