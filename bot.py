@@ -1267,7 +1267,7 @@ async def discord_cmd(ctx):
 
 
 @bot.command(name="regras")
-async def lista_regras(ctx):
+async def regras_servidor_cmd(ctx):
     await ctx.send(
         "**Regras do Brasil Origins**\n"
         "1. Respeita todo mundo\n"
