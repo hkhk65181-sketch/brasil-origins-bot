@@ -1324,7 +1324,7 @@ async def foto_cmd(ctx, *, descricao: str = ""):
     # 1º tenta o Gemini (usa a mesma chave da IA do bot, sem serviço novo).
     if GEMINI_API_KEY:
         def _gerar_gemini():
-            modelos_img = ["gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation"]
+            modelos_img = ["gemini-2.5-flash-image"]  # o outro nome dava 404, não existe nessa API
             for nome_modelo in modelos_img:
                 try:
                     modelo_img = genai.GenerativeModel(nome_modelo)
@@ -1359,7 +1359,7 @@ async def foto_cmd(ctx, *, descricao: str = ""):
             print(f"Erro ao gerar foto no Pollinations: {erro}")
             dados = None
     if not dados:
-        await ctx.send("Não consegui gerar a foto agora, tenta de novo em um pouquinho 🙂")
+        await ctx.send("Não consegui gerar a foto agora — a cota grátis do Gemini estourou. Tenta de novo mais tarde 🙂")
         return
     try:
         import io
