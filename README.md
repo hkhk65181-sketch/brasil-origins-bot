@@ -23,7 +23,12 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - `!esquecer <número>` — apaga uma memória
 - A IA usa as memórias salvas quando responde. Elas ficam no arquivo `memorias.json`, na mesma pasta do bot — enquanto o bot estiver online, ele lembra. Se fizer um deploy novo no Railway, as memórias voltam para a versão que está salva no GitHub.
 
-## IA com visão do servidor e que executa
+## Hierarquia de autoridade e vários sistemas
+
+- **Cargo maior = mais autoridade:** Dono > Administrador > Gerente > Staff > Moderador > resto. Ninguém consegue agir sobre quem tem cargo maior ou igual ao seu, nem sobre o dono. Vale para dar/tirar cargo, modificar cargo, warn, mute, kick e ban. Vê com `!autoridade`.
+- **Níveis e XP:** falar no servidor dá XP (1 vez por minuto). `!rank` mostra seu nível, `!top` mostra o ranking.
+- **Moderação:** `!warn @alguém <motivo>`, `!avisos`, `!mute @alguém <minutos>`, `!kick @alguém`, `!ban @alguém` — só staff, e sempre respeitando a hierarquia.
+- **Sorteio:** `!sorteio <minutos> <prêmio>` — cria um sorteio com reação 🎉 e sorteia um participante no final (só staff).
 
 - A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
 - Ela reconhece nick por parte do nome: `lotuz` acha `Hk lotuz.bbmodel`. Também tem o comando `!player <nick>` para ver as infos de um player.

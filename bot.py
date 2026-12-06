@@ -356,6 +356,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             cargo = _achar_cargo(guild, nome)
             if not cargo:
                 return f"Não achei o cargo {nome}."
+            if not pode_agir_sobre(autor, cargo):
+                return "Você não pode mexer nesse cargo — ele é maior ou igual ao seu."
             novo_nome = (pedido.get("novo_nome") or "").strip()
             cor = cor_de_texto(str(pedido.get("cor") or ""))
             await cargo.edit(name=novo_nome or cargo.name,
@@ -365,6 +367,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             cargo = _achar_cargo(guild, nome)
             if not cargo:
                 return f"Não achei o cargo {nome}."
+            if not pode_agir_sobre(autor, cargo):
+                return "Você não pode apagar esse cargo — ele é maior ou igual ao seu."
             await cargo.delete(reason=f"Apagar, pedido por {autor}")
             return f"Cargo {nome} apagado ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
@@ -374,6 +378,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
                 return f"Não achei o cargo {nome}."
             if not membro:
                 return "Não achei esse membro. Marca ele com @ na mensagem."
+            if not pode_agir_sobre(autor, cargo) or not pode_agir_sobre(autor, membro):
+                return "Você não pode dar/tirar esse cargo — ele é maior ou igual ao seu, ou a pessoa tem cargo maior que o seu."
             if acao == "dar_cargo":
                 await membro.add_roles(cargo, reason=f"Pedido por {autor}")
                 return f"Cargo {cargo.mention} dado para {membro.mention} ✅"
@@ -1042,6 +1048,86 @@ async def on_member_join(member):
         )
 
 
+# --- Hierarquia de autoridade + sistemas (nível, moderação, sorteio) -----
+# Quanto maior o cargo, mais autoridade: a posição do cargo no Discord
+# decide. Dono do servidor > Administrador > Gerenciar Servidor >
+# Gerenciar Cargos/Canais > Moderação > resto. Ninguém consegue agir
+# sobre alguém com cargo maior ou igual ao seu, nem sobre o dono.
+ARQUIVO_NIVEIS = os.path.join(PASTA_DADOS, "niveis.json")
+ARQUIVO_AVISOS = os.path.join(PASTA_DADOS, "avisos.json")
+xp_dados = carregar_json(ARQUIVO_NIVEIS, {})
+avisos_dados = carregar_json(ARQUIVO_AVISOS, {})
+ultimo_xp = defaultdict(float)
+import random as _random
+
+
+def nivel_autoridade(member):
+    """(número, nome) — quanto maior o número, mais autoridade."""
+    if member is None:
+        return (0, "Sem cargo")
+    guild = member.guild
+    if guild and guild.owner_id == member.id:
+        return (9999, "👑 Dono")
+    perms = member.guild_permissions
+    pos = member.top_role.position if member.top_role else 0
+    if perms.administrator:
+        return (900 + pos, "🛡️ Administrador")
+    if perms.manage_guild:
+        return (800 + pos, "⚙️ Gerente")
+    if perms.manage_roles or perms.manage_channels:
+        return (700 + pos, "🎖️ Staff")
+    if perms.kick_members or perms.ban_members or perms.manage_messages:
+        return (600 + pos, "🔨 Moderador")
+    return (100 + pos, f"👤 {member.top_role.name}")
+
+
+def pode_agir_sobre(autor, alvo):
+    """Autor só age sobre alvo se o cargo dele for maior que o do alvo."""
+    if autor is None or alvo is None:
+        return False
+    if autor.id == alvo.id:
+        return False
+    guild = autor.guild
+    if guild and guild.owner_id == alvo.id:
+        return False
+    if isinstance(alvo, discord.Role):
+        return autor.top_role.position > alvo.position
+    return autor.top_role.position > alvo.top_role.position
+
+
+def nivel_por_xp(xp):
+    """Devolve (nível, xp_no_nível_atual, xp_para_o_próximo)."""
+    nivel = 0
+    preciso = 100
+    resto = xp
+    while resto >= preciso:
+        resto -= preciso
+        nivel += 1
+        preciso = 100 + nivel * 50
+    return nivel, resto, preciso
+
+
+async def dar_xp(member):
+    if member is None or member.bot or member.guild is None:
+        return
+    agora = time.time()
+    if agora - ultimo_xp[member.id] < 60:
+        return
+    ultimo_xp[member.id] = agora
+    chave = str(member.id)
+    antes = xp_dados.get(chave, {"xp": 0, "nome": member.display_name})
+    nivel_antes, _, _ = nivel_por_xp(antes.get("xp", 0))
+    antes["xp"] = antes.get("xp", 0) + _random.randint(5, 15)
+    antes["nome"] = member.display_name
+    xp_dados[chave] = antes
+    salvar_json(ARQUIVO_NIVEIS, xp_dados)
+    nivel_depois, _, _ = nivel_por_xp(antes["xp"])
+    if nivel_depois > nivel_antes:
+        # Avisa no canal onde a pessoa está falando? Não temos o canal aqui,
+        # então só registra — o !rank mostra o nível novo.
+        print(f"{member.display_name} subiu para o nível {nivel_depois}")
+
+
 @bot.command(name="ajuda")
 async def ajuda(ctx):
     """Mostra os comandos do bot."""
@@ -1064,6 +1150,13 @@ async def ajuda(ctx):
         "o painel para criar/refazer canais e criar/modificar cargos, "
         "e configurar os tickets\n"
         "`!player <nick>` — mostra as infos de um player, ex: `!player lotuz`\n"
+        "`!autoridade [@alguém]` — mostra o nível de autoridade do cargo\n"
+        "`!rank [@alguém]` — nível e XP (fala no servidor para ganhar XP)\n"
+        "`!top` — ranking de XP\n"
+        "`!warn @alguém <motivo>` — avisa um player (só staff)\n"
+        "`!avisos [@alguém]` — lista os avisos\n"
+        "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
+        "`!sorteio <minutos> <prêmio>` — sorteio com reação (só staff)\n"
         "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n\n"
@@ -1207,6 +1300,143 @@ async def player_cmd(ctx, *, nick: str = ""):
     await ctx.send(f"👤 **{membro.display_name}**\n{info_membro(membro)}")
 
 
+@bot.command(name="autoridade")
+async def autoridade_cmd(ctx, membro: discord.Member = None):
+    """!autoridade [@alguém] — mostra o nível de autoridade do cargo."""
+    membro = membro or ctx.author
+    numero, nome = nivel_autoridade(membro)
+    await ctx.send(
+        f"👑 **{membro.display_name}**\n"
+        f"Autoridade: **{nome}** (nível {numero})\n"
+        f"Cargo maior: {membro.top_role.mention}\n"
+        f"Quanto maior o cargo, mais autoridade — ninguém age sobre "
+        f"quem tem cargo maior ou igual ao seu."
+    )
+
+
+@bot.command(name="rank")
+async def rank_cmd(ctx, membro: discord.Member = None):
+    """!rank [@alguém] — mostra nível e XP."""
+    membro = membro or ctx.author
+    dados = xp_dados.get(str(membro.id), {"xp": 0})
+    xp = dados.get("xp", 0)
+    nivel, resto, preciso = nivel_por_xp(xp)
+    await ctx.send(
+        f"🏆 **{membro.display_name}** — Nível **{nivel}**\n"
+        f"XP: {resto}/{preciso} para o próximo nível (total: {xp} XP)\n"
+        f"Fala no servidor para ganhar XP 🙂"
+    )
+
+
+@bot.command(name="top")
+async def top_cmd(ctx):
+    """!top — ranking de XP do servidor."""
+    if not xp_dados:
+        await ctx.send("Ainda ninguém ganhou XP. Fala no servidor 🙂")
+        return
+    ranking = sorted(xp_dados.items(), key=lambda x: x[1].get("xp", 0), reverse=True)[:10]
+    linhas = []
+    for i, (uid, dados) in enumerate(ranking, 1):
+        nivel, _, _ = nivel_por_xp(dados.get("xp", 0))
+        linhas.append(f"**{i}.** {dados.get('nome', uid)} — Nível {nivel} ({dados.get('xp', 0)} XP)")
+    await ctx.send("🏆 **Top XP — Brasil Origins**\n" + "\n".join(linhas))
+
+
+@bot.command(name="warn")
+@commands.has_permissions(manage_messages=True)
+async def warn_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
+    """!warn @alguém <motivo> — avisa um player (só staff)."""
+    if not pode_agir_sobre(ctx.author, membro):
+        await ctx.send("Você não pode avisar essa pessoa — o cargo dela é maior ou igual ao seu.")
+        return
+    chave = str(membro.id)
+    lista = avisos_dados.get(chave, [])
+    lista.append({"motivo": motivo, "por": ctx.author.display_name, "quando": datetime.now().strftime("%d/%m/%Y %H:%M")})
+    avisos_dados[chave] = lista
+    salvar_json(ARQUIVO_AVISOS, avisos_dados)
+    await ctx.send(f"⚠️ {membro.mention} recebeu o aviso #{len(lista)}: {motivo}")
+
+
+@bot.command(name="avisos")
+async def avisos_cmd(ctx, membro: discord.Member = None):
+    """!avisos [@alguém] — lista os avisos de um player."""
+    membro = membro or ctx.author
+    lista = avisos_dados.get(str(membro.id), [])
+    if not lista:
+        await ctx.send(f"{membro.display_name} não tem nenhum aviso 🙂")
+        return
+    linhas = [f"**{i + 1}.** {a.get('motivo', '')} — por {a.get('por', '?')}, {a.get('quando', '')}" for i, a in enumerate(lista)]
+    await ctx.send(f"⚠️ **Avisos de {membro.display_name} ({len(lista)})**\n" + "\n".join(linhas))
+
+
+@bot.command(name="mute")
+@commands.has_permissions(moderate_members=True)
+async def mute_cmd(ctx, membro: discord.Member, minutos: int = 10, *, motivo: str = "sem motivo"):
+    """!mute @alguém <minutos> — silencia (só staff)."""
+    if not pode_agir_sobre(ctx.author, membro):
+        await ctx.send("Você não pode silenciar essa pessoa — o cargo dela é maior ou igual ao seu.")
+        return
+    try:
+        await membro.timeout(discord.utils.utcnow() + __import__("datetime").timedelta(minutes=minutos), reason=motivo)
+        await ctx.send(f"🔇 {membro.mention} silenciado por {minutos} min: {motivo}")
+    except discord.Forbidden:
+        await ctx.send("Não consegui silenciar — meu cargo está abaixo do cargo dele.")
+
+
+@bot.command(name="kick")
+@commands.has_permissions(kick_members=True)
+async def kick_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
+    """!kick @alguém — expulsa (só staff)."""
+    if not pode_agir_sobre(ctx.author, membro):
+        await ctx.send("Você não pode expulsar essa pessoa — o cargo dela é maior ou igual ao seu.")
+        return
+    await membro.kick(reason=motivo)
+    await ctx.send(f"👢 {membro.display_name} foi expulso: {motivo}")
+
+
+@bot.command(name="ban")
+@commands.has_permissions(ban_members=True)
+async def ban_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
+    """!ban @alguém — bane (só staff)."""
+    if not pode_agir_sobre(ctx.author, membro):
+        await ctx.send("Você não pode banir essa pessoa — o cargo dela é maior ou igual ao seu.")
+        return
+    await membro.ban(reason=motivo)
+    await ctx.send(f"🔨 {membro.display_name} foi banido: {motivo}")
+
+
+@bot.command(name="sorteio")
+@commands.has_permissions(manage_guild=True)
+async def sorteio_cmd(ctx, minutos: int = 10, *, premio: str = "prêmio"):
+    """!sorteio <minutos> <prêmio> — sorteio com reação 🎉 (só staff)."""
+    embed = discord.Embed(
+        title="🎉 Sorteio — Brasil Origins",
+        description=f"**Prêmio:** {premio}\nReage com 🎉 para participar!\nTermina em {minutos} minutos.",
+        color=discord.Color.gold(),
+    )
+    mensagem = await ctx.send(embed=embed)
+    await mensagem.add_reaction("🎉")
+
+    async def _sortear():
+        await asyncio.sleep(minutos * 60)
+        try:
+            mensagem2 = await ctx.channel.fetch_message(mensagem.id)
+        except Exception:
+            return
+        reacao = discord.utils.get(mensagem2.reactions, emoji="🎉")
+        if not reacao:
+            await ctx.send("Sorteio cancelado, ninguém participou.")
+            return
+        participantes = [u async for u in reacao.users() if not u.bot]
+        if not participantes:
+            await ctx.send("Sorteio cancelado, ninguém participou.")
+            return
+        ganhador = _random.choice(participantes)
+        await ctx.send(f"🎉 O ganhador do sorteio **{premio}** é {ganhador.mention}! Parabéns!")
+
+    asyncio.create_task(_sortear())
+
+
 @bot.command(name="ia")
 async def ia_cmd(ctx, *, pergunta: str = ""):
     """!ia <pergunta> — pergunta para a IA."""
@@ -1240,6 +1470,9 @@ async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
     if message.author.bot:
         return
+
+    # XP por falar no servidor (1 vez por minuto por pessoa).
+    await dar_xp(message.author)
 
     # "lembra que ..." / "guarda que ..." salva memória sem precisar de comando.
     texto_baixo = message.content.strip().lower()
