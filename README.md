@@ -22,11 +22,13 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - Também funciona escrever `lembra que ...`, `guarda que ...` ou `anota que ...`
 - `!memorias` — lista as memórias salvas
 - `!esquecer <número>` — apaga uma memória
-- A IA usa as memórias salvas quando responde. Elas ficam no arquivo `memorias.json`, na mesma pasta do bot — enquanto o bot estiver online, ele lembra. Se fizer um deploy novo no Railway, as memórias voltam para a versão que está salva no GitHub.
+- A IA usa as memórias salvas quando responde. Para não esquecer a cada deploy do Railway, o bot guarda um snapshot privado no canal `#memoria-do-bot` (só ele e administradores veem) e recarrega ao ligar; se houver volume em `/data`, os JSONs também ficam lá. Não apaga esse canal nem a mensagem `BRASIL_ORIGINS_MEMORY_V1`.
 
 ## Aprendizado (o bot aprende e evolui)
 
 - O bot aprende com o que o pessoal ensina falando com ele: `@Brasil Origins aprende que o Luan é o melhor jogador`, `aprende que o evento é sábado às 20h`, `o certo é ...` — ele guarda e usa nas próximas respostas.
+- Ele também aprende quem é cada pessoa pelo **ID do Discord** (nome, @usuário, apelido, cargos e fatos ensinados), então trocar de nome não faz ele confundir a pessoa. Se um nome for ambíguo (dois Luans), ele pergunta qual é em vez de marcar a pessoa errada.
+- Fatos sobre si mesmo também são aprendidos: `eu gosto de Minecraft`, `meu nick no Minecraft é ...`, `me chama de Lotuz`.
 - `me chama de <apelido>` — ele passa a chamar a pessoa por esse apelido.
 - `!aprendizados` — lista o que ele aprendeu | `!esquecer_aprendizado <número>` — apaga um aprendizado (só staff).
 - Dá pra ligar/desligar no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` (só staff). Desligado, ele não aprende coisas novas, mas o que já aprendeu continua valendo. Os aprendizados ficam em `aprendizado.json`.

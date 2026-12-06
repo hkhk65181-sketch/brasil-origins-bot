@@ -79,7 +79,12 @@ PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY")
 indice_chave = 0
 
 # --- Arquivos de dados (memórias e setup) ---------------------------------
-PASTA_DADOS = os.path.dirname(os.path.abspath(__file__))
+PASTA_CODIGO = os.path.dirname(os.path.abspath(__file__))
+PASTA_DADOS = os.getenv("DATA_DIR") or ("/data" if os.path.isdir("/data") else PASTA_CODIGO)
+try:
+    os.makedirs(PASTA_DADOS, exist_ok=True)
+except Exception:
+    PASTA_DADOS = PASTA_CODIGO
 ARQUIVO_MEMORIAS = os.path.join(PASTA_DADOS, "memorias.json")
 ARQUIVO_CONFIG = os.path.join(PASTA_DADOS, "config.json")
 
@@ -102,6 +107,10 @@ def salvar_json(caminho, dados):
         with open(temporario, "w", encoding="utf-8") as f:
             json.dump(dados, f, ensure_ascii=False, indent=2)
         os.replace(temporario, caminho)
+        if os.path.basename(caminho) in ("memorias.json", "aprendizado.json", "regras.json", "config.json"):
+            agendar = globals().get("_agendar_snapshot_memoria")
+            if agendar and not globals().get("_aplicando_snapshot", False):
+                agendar(5)
         return True
     except Exception as erro:
         print(f"Não consegui salvar {caminho}: {erro}")
@@ -130,12 +139,41 @@ def salvar_memoria(texto, autor):
     return len(memorias)
 
 
-def texto_memorias():
-    if not memorias:
+def _normalizar_texto(texto):
+    import unicodedata
+    texto = unicodedata.normalize("NFKD", (texto or "").lower())
+    return "".join(c for c in texto if not unicodedata.combining(c))
+
+
+def _selecionar_relevantes(itens, pergunta="", limite=30):
+    """Itens relevantes para a pergunta + os mais recentes, sem repetir."""
+    if not itens:
+        return []
+    palavras = {w for w in re.findall(r"[a-z0-9]{3,}", _normalizar_texto(pergunta))}
+    pontuados = []
+    for indice, item in enumerate(itens):
+        texto = _normalizar_texto(item.get("texto", "") if isinstance(item, dict) else str(item))
+        pontos = sum(1 for w in palavras if w in texto)
+        pontuados.append((pontos, indice, item))
+    escolhidos = []
+    vistos = set()
+    for pontos, indice, item in sorted(pontuados, key=lambda x: (x[0], x[1]), reverse=True):
+        if pontos <= 0 or len(escolhidos) >= limite:
+            break
+        escolhidos.append((indice, item)); vistos.add(indice)
+    for indice in range(len(itens) - 1, -1, -1):
+        if len(escolhidos) >= limite:
+            break
+        if indice not in vistos:
+            escolhidos.append((indice, itens[indice])); vistos.add(indice)
+    return [item for _, item in sorted(escolhidos)]
+
+
+def texto_memorias(pergunta=""):
+    selecionadas = _selecionar_relevantes(memorias, pergunta, 30)
+    if not selecionadas:
         return ""
-    inicio = max(0, len(memorias) - 20)
-    linhas = [f"{i}. {m.get('texto', '')}" for i, m in enumerate(memorias[-20:], inicio + 1)]
-    return "\n".join(linhas)
+    return "\n".join(f"- {m.get('texto', '')}" for m in selecionadas)
 
 
 # --- Aprendizado: o bot aprende com o pessoal e evolui ---------------------
@@ -144,27 +182,106 @@ def texto_memorias():
 # aprendizado.json e usa nas próximas respostas. Dá pra ligar/desligar
 # no painel !setup (botão 🧠 Aprendizado) ou com !aprendizado on|off.
 ARQUIVO_APRENDIZADO = os.path.join(PASTA_DADOS, "aprendizado.json")
-aprendizado = carregar_json(ARQUIVO_APRENDIZADO, {"fatos": [], "apelidos": {}})
+aprendizado = carregar_json(ARQUIVO_APRENDIZADO, {"fatos": [], "apelidos": {}, "pessoas": {}})
 if not isinstance(aprendizado.get("fatos"), list):
     aprendizado["fatos"] = []
 if not isinstance(aprendizado.get("apelidos"), dict):
     aprendizado["apelidos"] = {}
 aprendizado["fatos"] = [f for f in aprendizado["fatos"] if isinstance(f, dict) and isinstance(f.get("texto"), str)]
 aprendizado["apelidos"] = {str(k): str(v)[:80] for k, v in aprendizado["apelidos"].items() if isinstance(v, str)}
-MAX_FATOS_APRENDIDOS = 50
+if not isinstance(aprendizado.get("pessoas"), dict):
+    aprendizado["pessoas"] = {}
+aprendizado["pessoas"] = {str(k): v for k, v in aprendizado["pessoas"].items() if str(k).isdigit() and isinstance(v, dict)}
+MAX_FATOS_APRENDIDOS = 200
 
 
 def salvar_aprendizado():
     salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
 
 
-def texto_aprendizado():
-    fatos = aprendizado.get("fatos", [])
-    if not fatos:
+def texto_aprendizado(pergunta=""):
+    selecionados = _selecionar_relevantes(aprendizado.get("fatos", []), pergunta, 30)
+    if not selecionados:
         return ""
-    inicio = max(0, len(fatos) - 20)
-    linhas = [f"{i}. {f.get('texto', '')}" for i, f in enumerate(fatos[-20:], inicio + 1)]
-    return "\n".join(linhas)
+    return "\n".join(f"- {f.get('texto', '')}" for f in selecionados)
+
+
+def _perfil_pessoa(membro, criar=True):
+    """Perfil aprendido da pessoa, sempre pelo ID (nome pode mudar)."""
+    if membro is None:
+        return None
+    pessoas = aprendizado.setdefault("pessoas", {})
+    chave = str(membro.id)
+    perfil = pessoas.get(chave)
+    if not isinstance(perfil, dict):
+        if not criar:
+            return None
+        perfil = {"fatos": [], "aliases": [], "mensagens": 0}
+        pessoas[chave] = perfil
+    perfil.setdefault("fatos", [])
+    perfil.setdefault("aliases", [])
+    perfil.setdefault("mensagens", 0)
+    return perfil
+
+
+def _registrar_pessoa(membro, contou_mensagem=False):
+    """Aprende identidade/cargos da pessoa ao longo do tempo, pelo ID."""
+    if membro is None or getattr(membro, "bot", False):
+        return None
+    perfil = _perfil_pessoa(membro)
+    agora = datetime.now().strftime("%d/%m/%Y %H:%M")
+    antes = (perfil.get("nome"), perfil.get("usuario"), perfil.get("apelido_servidor"), tuple(perfil.get("cargos", [])))
+    perfil["nome"] = membro.display_name
+    perfil["usuario"] = membro.name
+    perfil["apelido_servidor"] = getattr(membro, "nick", None) or ""
+    perfil["cargos"] = [c.name for c in getattr(membro, "roles", []) if c.name != "@everyone"]
+    perfil.setdefault("primeira_vez", agora)
+    perfil["ultima_vez"] = agora
+    if contou_mensagem:
+        perfil["mensagens"] = int(perfil.get("mensagens", 0) or 0) + 1
+    depois = (perfil.get("nome"), perfil.get("usuario"), perfil.get("apelido_servidor"), tuple(perfil.get("cargos", [])))
+    if antes != depois or (contou_mensagem and perfil["mensagens"] % 20 == 0):
+        agendar = globals().get("_agendar_snapshot_memoria")
+        if agendar:
+            agendar(600)
+    return perfil
+
+
+def _fato_pessoa(membro, fato, autor=""):
+    perfil = _registrar_pessoa(membro)
+    if perfil is None:
+        return False
+    fato = (fato or "").strip()[:300]
+    if not fato:
+        return False
+    fatos = [f for f in perfil.get("fatos", []) if isinstance(f, dict) and isinstance(f.get("texto"), str)]
+    if any(_normalizar_texto(f["texto"]) == _normalizar_texto(fato) for f in fatos):
+        perfil["fatos"] = fatos
+        return False
+    fatos.append({"texto": fato, "autor": autor, "quando": datetime.now().strftime("%d/%m/%Y %H:%M")})
+    perfil["fatos"] = fatos[-30:]
+    salvar_aprendizado()
+    return True
+
+
+def _texto_perfil_pessoa(membro):
+    if membro is None:
+        return ""
+    perfil = _registrar_pessoa(membro)
+    if not perfil:
+        return ""
+    partes = [f"Pessoa falando/citada (ID {membro.id}): nome no servidor {membro.display_name}, usuário @{membro.name}"]
+    preferido = aprendizado.get("apelidos", {}).get(str(membro.id)) or perfil.get("apelido_preferido")
+    if preferido:
+        partes.append(f"prefere ser chamada de {preferido}")
+    if perfil.get("aliases"):
+        partes.append("também conhecida como " + ", ".join(perfil["aliases"][:10]))
+    if perfil.get("cargos"):
+        partes.append("cargos: " + ", ".join(perfil["cargos"]))
+    fatos = [f.get("texto", "") for f in perfil.get("fatos", []) if isinstance(f, dict)]
+    if fatos:
+        partes.append("fatos aprendidos sobre ela: " + "; ".join(fatos[-15:]))
+    return ". ".join(partes) + "."
 
 
 # --- Regras do tipo "não faça isso" (proibições que valem sempre) ---------
@@ -319,40 +436,51 @@ def _achar_cargo(guild, nome):
     return None
 
 
-def _tokens_nome(membro):
-    """Tokens (pedaços) do apelido, nick e nome de um membro, em minúsculas.
-    Ex: 'Hk lotuz.bbmodel' vira {'hk', 'lotuz', 'bbmodel'}."""
-    import re as _re
+def _nomes_membro(membro):
     nomes = [membro.display_name, membro.name]
-    if membro.nick:
+    if getattr(membro, "nick", None):
         nomes.append(membro.nick)
+    perfil = aprendizado.get("pessoas", {}).get(str(membro.id), {})
+    if isinstance(perfil, dict):
+        if perfil.get("apelido_preferido"):
+            nomes.append(perfil["apelido_preferido"])
+        nomes.extend([a for a in perfil.get("aliases", []) if isinstance(a, str)])
+    preferido = aprendizado.get("apelidos", {}).get(str(membro.id))
+    if preferido:
+        nomes.append(preferido)
+    return [n for n in nomes if n]
+
+
+def _tokens_nome(membro):
+    """Tokens normalizados do apelido, nick, nome e aliases aprendidos."""
     tokens = set()
-    for n in nomes:
-        for t in _re.split(r"[^A-Za-zÀ-ÿ0-9]+", (n or "").lower()):
+    for n in _nomes_membro(membro):
+        for t in re.split(r"[^a-z0-9]+", _normalizar_texto(n)):
             if t:
                 tokens.add(t)
     return tokens
 
 
 def _candidatos_membro(guild, texto):
-    """Todos os membros que o texto pode estar citando: nome exato, token
-    inteiro (ex: 'lotuz' em 'Hk lotuz.bbmodel') ou começo de token
-    (ex: 'luan' em 'luanz'). Nunca substring no meio do nome."""
-    texto_limpo = (texto or "").strip().lstrip("@").lower()
+    """Candidatos por nome completo, token exato/alias ou prefixo.
+    Token exato ganha de prefixo; nunca substring no meio do nome."""
+    texto_limpo = _normalizar_texto((texto or "").strip().lstrip("@"))
+    texto_limpo = re.sub(r"\s+", " ", texto_limpo).strip()
     if not texto_limpo:
         return []
-    exatos = []
-    parciais = []
+    exatos, tokens_exatos, prefixos = [], [], []
     for m in guild.members:
-        if (m.display_name.lower() == texto_limpo
-                or (m.nick and m.nick.lower() == texto_limpo)
-                or m.name.lower() == texto_limpo):
+        nomes_norm = [_normalizar_texto(n) for n in _nomes_membro(m)]
+        if texto_limpo in nomes_norm:
             exatos.append(m)
             continue
         tokens = _tokens_nome(m)
-        if texto_limpo in tokens or any(t.startswith(texto_limpo) for t in tokens):
-            parciais.append(m)
-    return exatos or parciais
+        palavras = texto_limpo.split()
+        if texto_limpo in tokens or (len(palavras) > 1 and all(w in tokens for w in palavras)):
+            tokens_exatos.append(m)
+        elif len(texto_limpo) >= 3 and " " not in texto_limpo and any(t.startswith(texto_limpo) for t in tokens):
+            prefixos.append(m)
+    return exatos or tokens_exatos or prefixos
 
 
 def _achar_membro(guild, texto):
@@ -367,9 +495,7 @@ def _achar_membro(guild, texto):
     candidatos = _candidatos_membro(guild, texto)
     if len(candidatos) == 1:
         return candidatos[0]
-    if candidatos:
-        return sorted(candidatos, key=lambda m: m.display_name.lower())[0]
-    return None
+    return None  # ambíguo: nunca chuta uma pessoa
 
 
 def info_membro(membro):
@@ -383,7 +509,7 @@ def info_membro(membro):
         f"Player: apelido no servidor {membro.display_name}, nick {membro.nick or '-'}, "
         f"usuário @{membro.name} (id {membro.id}), {'bot' if membro.bot else 'pessoa'}, "
         f"status não confirmado, cargos: {cargos}, entrou no servidor em {entrou}, "
-        f"conta criada em {conta}."
+        f"conta criada em {conta}. {_texto_perfil_pessoa(membro)}"
     )
 
 
@@ -704,7 +830,7 @@ def _gerar_com_fallback_sem_lock(funcao):
     raise RuntimeError("IA: todos os modelos falharam")
 
 # Histórico curto por canal, para a IA lembrar o contexto da conversa.
-historico = defaultdict(lambda: deque(maxlen=8))
+historico = defaultdict(lambda: deque(maxlen=20))
 # Anti-spam simples: 1 pergunta de IA a cada 5 segundos por pessoa.
 ultima_ia = defaultdict(float)
 
@@ -735,6 +861,135 @@ bot = _BotBrasilOrigins(
     command_prefix="!", intents=intents, help_command=None,
     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=False),
 )
+
+# --- Memória persistente entre deploys -----------------------------------
+# Railway troca o filesystem a cada deploy, então JSON local sozinho é
+# esquecido. O bot guarda um snapshot privado num canal só dele no Discord
+# e recarrega ao ligar. Se houver volume /data, os JSONs também persistem.
+GUILD_OFICIAL_ID = 1532107539280564335
+CANAL_MEMORIA_NOME = "memoria-do-bot"
+MARCADOR_SNAPSHOT = "BRASIL_ORIGINS_MEMORY_V1"
+_snapshot_task = None
+_aplicando_snapshot = False
+_snapshot_carregado = False
+
+
+def _dados_snapshot():
+    return {
+        "versao": 1,
+        "quando": datetime.now().isoformat(),
+        "memorias": memorias,
+        "aprendizado": aprendizado,
+        "regras": lista_regras,
+        "config": config,
+    }
+
+
+def _aplicar_snapshot(dados):
+    global _aplicando_snapshot
+    if not isinstance(dados, dict):
+        return False
+    _aplicando_snapshot = True
+    try:
+        if isinstance(dados.get("memorias"), list):
+            memorias[:] = [m for m in dados["memorias"] if isinstance(m, dict) and isinstance(m.get("texto"), str)]
+            salvar_json(ARQUIVO_MEMORIAS, memorias)
+        if isinstance(dados.get("aprendizado"), dict):
+            aprendizado.clear(); aprendizado.update(dados["aprendizado"])
+            aprendizado.setdefault("fatos", []); aprendizado.setdefault("apelidos", {}); aprendizado.setdefault("pessoas", {})
+            salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
+        if isinstance(dados.get("regras"), list):
+            lista_regras[:] = [r for r in dados["regras"] if isinstance(r, dict) and isinstance(r.get("texto"), str)]
+            salvar_json(ARQUIVO_REGRAS, lista_regras)
+        if isinstance(dados.get("config"), dict):
+            config.clear(); config.update(dados["config"])
+            salvar_json(ARQUIVO_CONFIG, config)
+    finally:
+        _aplicando_snapshot = False
+    return True
+
+
+async def _canal_memoria(guild, criar=True):
+    canal = discord.utils.get(guild.text_channels, name=CANAL_MEMORIA_NOME)
+    if canal is None and criar:
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(read_messages=False),
+            guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True),
+        }
+        canal = await guild.create_text_channel(
+            CANAL_MEMORIA_NOME, overwrites=overwrites,
+            topic="Memória persistente do bot Brasil Origins — não apagar.",
+            reason="Guardar memória do bot entre deploys",
+        )
+    return canal
+
+
+async def _carregar_snapshot_memoria():
+    global _snapshot_carregado
+    if _snapshot_carregado:
+        return
+    _snapshot_carregado = True
+    guild = bot.get_guild(GUILD_OFICIAL_ID)
+    if guild is None:
+        print("Memória persistente: servidor oficial não encontrado")
+        return
+    try:
+        canal = await _canal_memoria(guild, criar=True)
+        async for msg in canal.history(limit=30):
+            if msg.author.id != bot.user.id or not msg.content.startswith(MARCADOR_SNAPSHOT):
+                continue
+            for anexo in msg.attachments:
+                if anexo.filename == "memoria.json":
+                    dados = json.loads((await anexo.read()).decode("utf-8"))
+                    if _aplicar_snapshot(dados):
+                        print(f"Memória persistente carregada: {len(memorias)} memórias, {len(aprendizado.get('pessoas', {}))} pessoas, {len(aprendizado.get('fatos', []))} aprendizados")
+                        return
+        print("Memória persistente: nenhum snapshot ainda, criando o primeiro")
+        _agendar_snapshot_memoria(2)
+    except Exception as erro:
+        print(f"Memória persistente: não consegui carregar ({erro})")
+
+
+async def _salvar_snapshot_memoria():
+    guild = bot.get_guild(GUILD_OFICIAL_ID)
+    if guild is None or bot.user is None:
+        return
+    try:
+        import io
+        canal = await _canal_memoria(guild, criar=True)
+        conteudo = json.dumps(_dados_snapshot(), ensure_ascii=False).encode("utf-8")
+        arquivo = discord.File(io.BytesIO(conteudo), filename="memoria.json")
+        nova = await canal.send(f"{MARCADOR_SNAPSHOT} {datetime.now().strftime('%d/%m/%Y %H:%M')}", file=arquivo)
+        async for msg in canal.history(limit=30):
+            if msg.id != nova.id and msg.author.id == bot.user.id and msg.content.startswith(MARCADOR_SNAPSHOT):
+                try:
+                    await msg.delete()
+                except Exception:
+                    pass
+        print(f"Memória persistente salva: {len(memorias)} memórias, {len(aprendizado.get('pessoas', {}))} pessoas")
+    except Exception as erro:
+        print(f"Memória persistente: não consegui salvar ({erro})")
+
+
+def _agendar_snapshot_memoria(delay=5):
+    global _snapshot_task
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _snapshot_task and not _snapshot_task.done():
+        # Mudança importante (delay curto) ganha de salvamento demorado.
+        if delay >= 60:
+            return
+        _snapshot_task.cancel()
+    async def _esperar_e_salvar():
+        try:
+            await asyncio.sleep(delay)
+            await _salvar_snapshot_memoria()
+        except asyncio.CancelledError:
+            pass
+    _snapshot_task = loop.create_task(_esperar_e_salvar())
+
 
 SERVIDOR_IP = "bosmp.bedrock.net.br"
 SERVIDOR_PORTA = "20273"
@@ -1314,26 +1569,28 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                       "(termina a resposta com [GIF: palavrão]), mas nunca conteúdo +18."],
         })
     # Memórias salvas entram no contexto, para a IA lembrar delas.
-    mem = texto_memorias()
+    mem = texto_memorias(pergunta)
     if mem:
         contexto.append({
             "role": "user",
             "parts": [f"Memórias salvas sobre o Brasil Origins (usa elas quando fizer sentido):\n{mem}"],
         })
     # O que o bot APRENDEU com o pessoal entra no contexto — é assim que ele evolui.
-    apr = texto_aprendizado()
+    apr = texto_aprendizado(pergunta)
     if apr:
         contexto.append({
             "role": "user",
             "parts": [f"Coisas que você APRENDEU com o pessoal do servidor — usa elas nas respostas, valem mais que conhecimento genérico:\n{apr}"],
         })
-    if autor_id is not None:
-        apelido = aprendizado.get("apelidos", {}).get(str(autor_id))
-        if apelido:
-            contexto.append({
-                "role": "user",
-                "parts": [f"Quem tá falando com você agora prefere ser chamado de '{apelido}' — chama ele(a) assim."],
-            })
+    if autor_id is not None and guild is not None:
+        autor_membro = guild.get_member(autor_id)
+        if autor_membro is not None:
+            perfil_txt = _texto_perfil_pessoa(autor_membro)
+            if perfil_txt:
+                contexto.append({
+                    "role": "user",
+                    "parts": [f"Quem tá falando com você agora é esta pessoa exata, identificada pelo ID — não confunda com outra: {perfil_txt}"],
+                })
     # Informações do servidor entram no contexto, para a IA saber dos players.
     # Mas a lista de membros só entra se a pergunta for sobre players —
     # senão a IA pega um nome aleatório da lista e cita do nada.
@@ -2210,6 +2467,7 @@ class EscolherCanalSetupSelect(discord.ui.ChannelSelect):
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
     print("IA:", "ligada" if ia_modelo else "desligada")
+    await _carregar_snapshot_memoria()
     print(f"Memórias salvas: {len(memorias)}")
     if not getattr(bot, "_loop_agendamentos_iniciado", False):
         bot._loop_agendamentos_iniciado = True
@@ -2245,6 +2503,7 @@ async def on_ready():
 @bot.event
 async def on_member_join(member):
     """Boas-vindas para quem entrar no servidor."""
+    _registrar_pessoa(member)
     # Autorole: dá o cargo automático pra quem entrar.
     autorole_id = config.get("autorole_id")
     if autorole_id:
@@ -2823,7 +3082,12 @@ async def player_cmd(ctx, *, nick: str = ""):
         return
     membro = _achar_membro(ctx.guild, nick)
     if not membro:
-        await ctx.send(f"Não achei nenhum player com o nick '{nick}' no servidor.")
+        candidatos = _candidatos_membro(ctx.guild, nick)
+        if len(candidatos) > 1:
+            nomes = ", ".join(f"{m.display_name} (@{m.name})" for m in candidatos[:5])
+            await ctx.send(f"Achei mais de um player parecido com '{nick}': {nomes} — escreve o nome completo ou o @usuário.")
+        else:
+            await ctx.send(f"Não achei nenhum player com o nick '{nick}' no servidor.")
         return
     await ctx.send(f"👤 **{membro.display_name}**\n{info_membro(membro)}")
 
@@ -3410,7 +3674,8 @@ async def aprendizados_cmd(ctx):
     """!aprendizados — lista o que o bot aprendeu com o pessoal."""
     fatos = aprendizado.get("fatos", [])
     apelidos = aprendizado.get("apelidos", {})
-    if not fatos and not apelidos:
+    pessoas = aprendizado.get("pessoas", {})
+    if not fatos and not apelidos and not pessoas:
         await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂")
         return
     linhas = []
@@ -3420,6 +3685,9 @@ async def aprendizados_cmd(ctx):
     if apelidos:
         linhas.append("")
         linhas.append("**Apelidos que aprendi:** " + ", ".join(sorted(set(apelidos.values()))))
+    if pessoas:
+        linhas.append("")
+        linhas.append(f"**Pessoas que eu conheço pelo ID:** {len(pessoas)}")
     await _enviar_em_partes(ctx.send, "🧠 **O que eu aprendi com o pessoal**\n" + "\n".join(linhas))
 
 
@@ -4215,7 +4483,7 @@ async def executar_agendamento_natural(guild, autor, pergunta, canal):
             f"neste canal:\n{mensagem}")
 
 
-async def executar_marcar_natural(guild, autor, pergunta, canal):
+async def executar_marcar_natural(guild, autor, pergunta, canal, mensagem=None):
     """'Marca o luan', 'mencione o luan', 'chama o luan', 'dá um ping nele'.
 
     A IA só escrevia o nome em texto comum, então não pingava ninguém
@@ -4235,25 +4503,33 @@ async def executar_marcar_natural(guild, autor, pergunta, canal):
             resto = resto.split(g, 1)[1].strip()
             break
     # Tira palavras que não são o nome.
-    resto = resto.replace("o player", "").replace("player", "").replace("com nick de", "").replace("com o nick", "").replace("de ", "", 1).strip()
-    nome = resto.split()[0] if resto.split() else ""
-    nome = nome.strip("@,.")
+    resto = resto.replace("o player", "").replace("player", "").replace("com nick de", "").replace("com o nick", "").strip()
+    if resto.startswith(("o ", "a ", "de ", "do ", "da ")):
+        resto = resto.split(None, 1)[1].strip() if len(resto.split(None, 1)) > 1 else ""
+    palavras_resto = resto.split()
+    nome = palavras_resto[0].strip("@,.") if palavras_resto else ""
     if nome in ("ele", "ela", "nele", "nela", ""):
+        respondida = getattr(getattr(mensagem, "reference", None), "resolved", None)
+        if respondida is not None and not respondida.author.bot:
+            membro = guild.get_member(respondida.author.id) or respondida.author
+            return f"{membro.mention} Chega mais, o pessoal tava te chamando por aqui."
         return "Quem eu marco? Escreve o nome, ex: `marca o luan`"
-    candidatos = _candidatos_membro(guild, nome)
+    # Nome pode ter várias palavras: testa a frase mais longa primeiro.
+    candidatos, nome_usado, palavras_usadas = [], nome, 1
+    for qtd in range(min(4, len(palavras_resto)), 0, -1):
+        tentativa = " ".join(palavras_resto[:qtd]).strip("@,.")
+        achados = _candidatos_membro(guild, tentativa)
+        if achados:
+            candidatos, nome_usado, palavras_usadas = achados, tentativa, qtd
+            break
     if not candidatos:
         return f"Não achei nenhum player chamado '{nome}' no servidor."
-    exatos = [m for m in candidatos
-              if nome.lower() in (m.display_name.lower(), (m.nick or "").lower(), m.name.lower())]
-    if len(candidatos) > 1 and len(exatos) != 1:
-        nomes = ", ".join(m.display_name for m in sorted(candidatos, key=lambda m: m.display_name.lower())[:5])
-        return f"Achei mais de um player com esse nome: {nomes} — qual deles? Escreve o nome completo."
-    membro = exatos[0] if len(exatos) == 1 else candidatos[0]
-    extra = ""
-    # "marca o luan chama ele de careca" -> resto depois do nome.
-    partes = resto.split(None, 1)
-    if len(partes) > 1:
-        extra = partes[1].strip()
+    if len(candidatos) > 1:
+        nomes = ", ".join(f"{m.display_name} (@{m.name})" for m in sorted(candidatos, key=lambda m: m.display_name.lower())[:5])
+        return f"Achei mais de um player com esse nome: {nomes} — qual deles? Escreve o nome completo ou o @usuário."
+    membro = candidatos[0]
+    extra = " ".join(palavras_resto[palavras_usadas:]).strip()
+    if extra:
         # Tira "chama ele de" / "chame ele de" do extra.
         for prefixo in ("chama ele de ", "chame ele de ", "chama de ", "chame de "):
             if extra.startswith(prefixo):
@@ -4374,7 +4650,7 @@ async def executar_aprendizado_natural(guild, autor, pergunta, canal):
     import re as _re
     texto_baixo = pergunta.lower().strip()
     # Apelido: "me chama de X".
-    m = _re.search(r"me chama de\s+([A-Za-zÀ-ÿ0-9_ .]{1,30})", texto_baixo)
+    m = _re.search(r"(?:me chama de|pode me chamar de|meu apelido é|meu nome é)\s+([A-Za-zÀ-ÿ0-9_ .]{1,30})", texto_baixo)
     if m:
         apelido = m.group(1).strip(" .!?,").strip()
         if not apelido:
@@ -4383,8 +4659,31 @@ async def executar_aprendizado_natural(guild, autor, pergunta, canal):
             return ("O aprendizado tá desligado — liga no painel `!setup` "
                     "(botão 🧠 Aprendizado) ou com `!aprendizado on`.")
         aprendizado.setdefault("apelidos", {})[str(autor.id)] = apelido
+        perfil = _registrar_pessoa(autor)
+        if perfil is not None:
+            perfil["apelido_preferido"] = apelido
+            aliases = perfil.setdefault("aliases", [])
+            if apelido not in aliases:
+                aliases.append(apelido)
         salvar_aprendizado()
         return f"Beleza, {apelido}! Agora vou te chamar assim 🙂"
+    # Fatos sobre si mesmo: aprende ligados ao ID de quem falou.
+    if "?" in pergunta:
+        return None
+    for padrao, rotulo in (
+        (r"eu gosto de\s+(.{2,80})", "gosta de"),
+        (r"eu moro em\s+(.{2,80})", "mora em"),
+        (r"meu nick no minecraft é\s+(.{2,80})", "nick no Minecraft"),
+        (r"eu sou\s+(?:o|a)?\s*(.{2,80})", "é"),
+    ):
+        m = _re.search(padrao, texto_baixo)
+        if m:
+            if not config.get("aprendizado", True):
+                return "O aprendizado tá desligado — liga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on`."
+            valor = m.group(1).strip(" .!?,")
+            if valor and _fato_pessoa(autor, f"{rotulo} {valor}", autor.display_name):
+                return f"Aprendi sobre você ✅ — {rotulo} {valor}"
+            return "Isso eu já sabia sobre você 🙂"
     # Fato ensinado / correção.
     fato = None
     for gatilho in ("aprende que ", "aprende que:", "aprende isso", "aprende isso:",
@@ -4401,6 +4700,14 @@ async def executar_aprendizado_natural(guild, autor, pergunta, canal):
     fatos = aprendizado.setdefault("fatos", [])
     if any(f.get("texto", "").lower() == fato.lower() for f in fatos):
         return "Isso eu já sabia 🙂"
+    # Se o fato cita uma pessoa única, guarda também no perfil dela pelo ID.
+    primeira = fato.split()[0].strip("@,.") if fato.split() else ""
+    if primeira.lower() in ("o", "a") and len(fato.split()) > 1:
+        primeira = fato.split()[1].strip("@,.")
+    candidatos = _candidatos_membro(guild, primeira) if primeira else []
+    if len(candidatos) > 1:
+        nomes = ", ".join(f"{m.display_name} (@{m.name})" for m in candidatos[:5])
+        return f"Achei mais de um player chamado {primeira}: {nomes} — me ensina com o nome completo pra eu não guardar na pessoa errada."
     fatos.append({
         "texto": fato,
         "autor": autor.display_name,
@@ -4409,6 +4716,8 @@ async def executar_aprendizado_natural(guild, autor, pergunta, canal):
     while len(fatos) > MAX_FATOS_APRENDIDOS:
         fatos.pop(0)
     salvar_aprendizado()
+    if len(candidatos) == 1:
+        _fato_pessoa(candidatos[0], fato, autor.display_name)
     return f"Aprendi ✅ — vou lembrar disso: _{fato}_"
 
 
@@ -4609,7 +4918,7 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
         return
     # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
     async with ctx.typing():
-        feito = await executar_marcar_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
+        feito = await executar_marcar_natural(ctx.guild, ctx.author, pergunta, ctx.channel, ctx.message)
         if feito:
             await ctx.send(feito)
             return
@@ -4647,6 +4956,8 @@ async def on_message(message):
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
         return
+
+    _registrar_pessoa(message.author, contou_mensagem=True)
 
     # Filtro de palavrões/palavras proibidas: apaga a mensagem na hora.
     # Staff e dono são isentos; comandos (!...) não passam pelo filtro.
@@ -4802,7 +5113,7 @@ async def on_message(message):
             return
         async with message.channel.typing():
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
-            feito = await executar_marcar_natural(message.guild, message.author, pergunta, message.channel)
+            feito = await executar_marcar_natural(message.guild, message.author, pergunta, message.channel, message)
             if feito:
                 await message.channel.send(feito)
                 return
