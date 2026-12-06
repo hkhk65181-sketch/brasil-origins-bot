@@ -762,6 +762,37 @@ async def _anexar_gif_reacao(resposta):
     return resposta or "😂"
 
 
+def _separar_gif(texto):
+    """Se o texto termina com uma URL de GIF, devolve (texto_sem_url, url).
+    Senão devolve (texto, None)."""
+    import re
+    texto = (texto or "").strip()
+    m = re.search(r"(https?://\S*(?:\.gif|tenor|giphy|gifer)\S*)\s*$", texto, re.IGNORECASE)
+    if not m:
+        return texto, None
+    return texto[:m.start()].strip(), m.group(1)
+
+
+def _embed_gif(url):
+    """Embed só com a imagem do GIF — o link não aparece na mensagem."""
+    embed = discord.Embed()
+    embed.set_image(url=url)
+    return embed
+
+
+async def _enviar_resposta(enviar, texto):
+    """Envia o texto; se terminar com URL de GIF, o GIF vai em embed
+    (só a imagem aparece, sem o link)."""
+    texto, gif = _separar_gif(texto)
+    if gif:
+        if texto:
+            await enviar(texto, embed=_embed_gif(gif))
+        else:
+            await enviar(embed=_embed_gif(gif))
+    else:
+        await enviar(texto)
+
+
 async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None):
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
@@ -3462,16 +3493,16 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
             return
         meme = await _responder_meme_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild)
         if meme:
-            await ctx.send(meme)
+            await _enviar_resposta(ctx.send, meme)
             return
         resposta = await responder_com_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild, ctx.author.id)
         resposta = await _anexar_gif_reacao(resposta)
         if not (resposta or "").strip():
             resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-    await ctx.send(resposta)
+    await _enviar_resposta(ctx.send, resposta)
 
 
-@bot.event
+@bot.command(name="lembrar")
 async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
     if message.author.bot:
@@ -3577,7 +3608,7 @@ async def on_message(message):
             if not (resposta or "").strip():
                 resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
         if resposta:
-            await message.channel.send(resposta)
+            await _enviar_resposta(message.channel.send, resposta)
         return
 
     # Player bloqueado: a IA ignora, nem responde quando marcam ela.
@@ -3641,7 +3672,7 @@ async def on_message(message):
                 message.channel.id, pergunta, message.author.display_name, message.guild
             )
             if meme:
-                await message.channel.send(meme)
+                await _enviar_resposta(message.channel.send, meme)
                 return
             resposta = await responder_com_ia(
                 message.channel.id, pergunta, message.author.display_name, message.guild,
@@ -3650,7 +3681,7 @@ async def on_message(message):
             resposta = await _anexar_gif_reacao(resposta)
             if not (resposta or "").strip():
                 resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-        await message.channel.send(resposta)
+        await _enviar_resposta(message.channel.send, resposta)
         return
 
     # Importante: sem isso os comandos !ip, !ajuda etc. não funcionam.
@@ -3687,7 +3718,7 @@ async def slash_ia(interaction: discord.Interaction, pergunta: str):
         interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild
     )
     if meme:
-        await interaction.followup.send(meme)
+        await _enviar_resposta(interaction.followup.send, meme)
         return
     resposta = await responder_com_ia(
         interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild,
@@ -3696,7 +3727,7 @@ async def slash_ia(interaction: discord.Interaction, pergunta: str):
     resposta = await _anexar_gif_reacao(resposta)
     if not (resposta or "").strip():
         resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-    await interaction.followup.send(resposta or "Não consegui responder agora 🙂")
+    await _enviar_resposta(interaction.followup.send, resposta or "Não consegui responder agora 🙂")
 
 
 @bot.tree.command(name="daily", description="Resgata o bônus diário de Origins Coins")
@@ -4196,7 +4227,7 @@ async def gif_cmd(ctx, *, termo: str = ""):
     async with ctx.typing():
         gif = await asyncio.to_thread(_buscar_imagem, termo, True)
     if gif:
-        await ctx.send(gif)
+        await ctx.send(embed=_embed_gif(gif))
     else:
         await ctx.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
 
@@ -4242,7 +4273,7 @@ async def slash_gif(interaction: discord.Interaction, termo: str):
         return
     gif = await asyncio.to_thread(_buscar_imagem, termo, True)
     if gif:
-        await interaction.followup.send(gif)
+        await interaction.followup.send(embed=_embed_gif(gif))
     else:
         await interaction.followup.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
 
