@@ -711,13 +711,22 @@ parcerias = carregar_json(ARQUIVO_PARCERIAS, {})
 MIN_MEMBROS_PARCERIA = 50
 
 
+SAUDACOES = {"oi", "olá", "ola", "opa", "bom dia", "boa tarde", "boa noite", "hey", "hello", "eai", "e aí", "oii"}
+
+
 def _numero_membros(texto):
-    """Extrai o número de membros de uma mensagem, ex: 'tem 80 membros'."""
+    """Extrai o número de membros de uma mensagem: '80', '200', 'tem 80 membros', '90mil'."""
     import re
-    m = re.search(r"(\d{1,6})\s*(membros?|players?|jogadores?|pessoas?)", texto.lower())
+    t = texto.strip().lower()
+    if re.fullmatch(r"\d{1,6}", t):
+        return int(t)
+    m = re.search(r"(\d{1,6})\s*(mil|k)\b", t)
+    if m:
+        return int(m.group(1)) * 1000
+    m = re.search(r"(\d{1,6})\s*(membros?|players?|jogadores?|pessoas?)", t)
     if m:
         return int(m.group(1))
-    m = re.search(r"(?:tem|temos|somos|conta com|com)\s+(\d{1,6})", texto.lower())
+    m = re.search(r"(?:tem|temos|somos|conta com|com)\s+(\d{1,6})", t)
     if m:
         return int(m.group(1))
     return None
@@ -742,8 +751,18 @@ async def processar_parceria_ticket(message):
     if estado.get("decidido"):
         return False  # já decidido: deixa a IA/staff conversarem
 
+    # Nome salvo errado antes (ex: "Oi" virou nome do servidor): pergunta o nome de novo.
+    if estado.get("nome", "").strip().lower() in SAUDACOES:
+        estado["nome"] = None
+        estado["etapa"] = 0
+        _salvar_parceria(canal.id, estado)
+
     etapa = estado.get("etapa", 0)
     if etapa == 0:
+        # Saudação ou pergunta não é nome de servidor: pergunta o nome de novo.
+        if texto.strip().lower() in SAUDACOES or texto.strip().endswith("?"):
+            await canal.send("Oi! 🙂 Qual é o nome do seu servidor?")
+            return True
         # Primeira resposta: nome do servidor (e já aproveita o nº de membros, se mandou junto)
         estado["nome"] = texto[:80]
         n = _numero_membros(texto)
@@ -775,9 +794,16 @@ async def processar_parceria_ticket(message):
         return True
 
     if etapa == 1:
+        if texto.strip().lower() in ("recomeçar", "recomecar", "começar de novo", "cancelar"):
+            _salvar_parceria(canal.id, {})
+            await canal.send("Beleza, vamos recomeçar 🙂 Qual é o nome do seu servidor?")
+            return True
         n = _numero_membros(texto)
         if n is None:
-            await canal.send("Não entendi quantos membros tem — me diz só o número, tipo `80 membros` 🙂")
+            await canal.send(
+                "Não consegui ler o número — me manda só o número de membros, "
+                "tipo `80` ou `200` 🙂"
+            )
             return True
         estado["membros"] = n
         if n < MIN_MEMBROS_PARCERIA:
