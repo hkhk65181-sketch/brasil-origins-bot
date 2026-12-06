@@ -369,7 +369,11 @@ INSTRUCAO_IA = (
     "salvo se pedirem explicação. Não inventa IP, preço, data "
     "de evento ou regra que não te passaram. Não faz parceria "
     "sozinho e não promete nada em nome da staff — se pedirem "
-    "parceria, diz para falar com a staff. NUNCA manda falar com "
+    "parceria, diz para falar com a staff. Dentro de um ticket, você "
+    "conversa direto com a pessoa: se for parceria, pergunta o nome "
+    "do servidor dela, quantos membros tem e o que ela oferece, anota "
+    "tudo e diz que a staff vai ver; se for suporte, tenta resolver "
+    "e, se não souber, diz que a staff vai ajudar. NUNCA manda falar com "
     "a staff para mudar nome de canal ou cargo: se quem pediu é "
     "dono ou administrador, isso é trabalho seu, você mesma faz. "
     "Só manda falar com a staff se a pessoa não tiver permissão. "
@@ -510,11 +514,215 @@ async def postar_painel_setup(guild, canal):
             "🆕 **Criar canal** — cria um canal de texto ou de voz\n"
             "🔄 **Refazer canal** — apaga e recria um canal igual, do zero\n"
             "🎖️ **Criar cargo** — cria um cargo novo\n"
-            "✏️ **Modificar cargo** — muda nome e cor de um cargo"
+            "✏️ **Modificar cargo** — muda nome e cor de um cargo\n"
+            "🎫 **Tickets** — configura o sistema de tickets (parceria, suporte, etc.)"
         ),
         color=discord.Color.purple(),
     )
     await canal.send(embed=embed, view=PainelSetupView(guild))
+
+
+# --- Tickets (parceria, suporte, etc.) -------------------------------------
+TIPOS_TICKET = {
+    "parceria": "🤝 Parceria",
+    "suporte": "🛠️ Suporte",
+    "denuncia": "🚨 Denúncia",
+    "outros": "💬 Outros",
+}
+
+
+def config_ticket():
+    cfg = config.get("ticket") or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg.setdefault("categoria", "Tickets")
+    cfg.setdefault("cargo_suporte_id", None)
+    cfg.setdefault("canal_painel_id", None)
+    return cfg
+
+
+def salvar_config_ticket(cfg):
+    config["ticket"] = cfg
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+def eh_ticket(canal):
+    if canal is None:
+        return False
+    if canal.name.startswith("ticket-"):
+        return True
+    cfg = config_ticket()
+    cat = canal.category
+    return bool(cat and cat.name.lower() == cfg.get("categoria", "Tickets").lower())
+
+
+async def criar_ticket(guild, membro, tipo, motivo=""):
+    """Cria um canal privado de ticket para o membro."""
+    cfg = config_ticket()
+    categoria = discord.utils.get(guild.categories, name=cfg.get("categoria", "Tickets"))
+    if not categoria:
+        categoria = await guild.create_category(cfg.get("categoria", "Tickets"))
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(read_messages=False),
+        membro: discord.PermissionOverwrite(read_messages=True, send_messages=True),
+        guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True),
+    }
+    cargo_suporte = None
+    if cfg.get("cargo_suporte_id"):
+        cargo_suporte = guild.get_role(cfg["cargo_suporte_id"])
+        if cargo_suporte:
+            overwrites[cargo_suporte] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+    nome = f"ticket-{tipo}-{membro.name}".lower().replace(" ", "-")[:90]
+    canal = await guild.create_text_channel(
+        nome, category=categoria, overwrites=overwrites,
+        topic=f"Ticket de {membro.display_name} ({membro.id}) — {tipo} — {motivo}",
+    )
+    rotulo = TIPOS_TICKET.get(tipo, tipo)
+    embed = discord.Embed(
+        title=f"🎫 Ticket aberto — {rotulo}",
+        description=(
+            f"Oi {membro.mention}! Conta pra gente o que você precisa 🙂\n"
+            f"**Tipo:** {rotulo}\n"
+            f"**Motivo:** {motivo or 'não informado'}\n\n"
+            "Eu vou conversando com você aqui e a staff também vê tudo. "
+            "Se for parceria, me conta o nome do seu servidor, quantos "
+            "membros tem e o que você oferece — eu anoto e chamo a staff."
+        ),
+        color=discord.Color.green(),
+    )
+    await canal.send(embed=embed, view=FecharTicketView())
+    return canal
+
+
+async def postar_painel_ticket(guild, canal):
+    embed = discord.Embed(
+        title="🎫 Abrir um ticket — Brasil Origins",
+        description=(
+            "Precisa de ajuda? Clica no botão do que você precisa e eu "
+            "abro um canal só pra você com a staff 🙂\n\n"
+            "🤝 **Parceria** — quer fazer parceria com o Brasil Origins\n"
+            "🛠️ **Suporte** — problema no servidor, no jogo ou no Discord\n"
+            "🚨 **Denúncia** — denunciar alguém ou alguma coisa\n"
+            "💬 **Outros** — qualquer outra coisa"
+        ),
+        color=discord.Color.blue(),
+    )
+    await canal.send(embed=embed, view=PainelTicketView())
+
+
+class PainelTicketView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🤝 Parceria", style=discord.ButtonStyle.primary, custom_id="ticket_parceria")
+    async def parceria(self, interaction, button):
+        await interaction.response.send_modal(MotivoTicketModal("parceria"))
+
+    @discord.ui.button(label="🛠️ Suporte", style=discord.ButtonStyle.success, custom_id="ticket_suporte")
+    async def suporte(self, interaction, button):
+        await interaction.response.send_modal(MotivoTicketModal("suporte"))
+
+    @discord.ui.button(label="🚨 Denúncia", style=discord.ButtonStyle.danger, custom_id="ticket_denuncia")
+    async def denuncia(self, interaction, button):
+        await interaction.response.send_modal(MotivoTicketModal("denuncia"))
+
+    @discord.ui.button(label="💬 Outros", style=discord.ButtonStyle.secondary, custom_id="ticket_outros")
+    async def outros(self, interaction, button):
+        await interaction.response.send_modal(MotivoTicketModal("outros"))
+
+
+class MotivoTicketModal(discord.ui.Modal, title="Abrir ticket"):
+    motivo = discord.ui.TextInput(label="Conta rapidinho o que você precisa", placeholder="ex: quero fazer parceria com meu servidor", max_length=300, style=discord.TextStyle.paragraph)
+
+    def __init__(self, tipo):
+        super().__init__()
+        self.tipo = tipo
+
+    async def on_submit(self, interaction):
+        try:
+            canal = await criar_ticket(interaction.guild, interaction.user, self.tipo, str(self.motivo))
+            await interaction.response.send_message(
+                f"Ticket aberto: {canal.mention} ✅ Vai lá que eu já tô te esperando!",
+                ephemeral=True,
+            )
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "Não tenho permissão de criar canais. Me dá 'Gerenciar Canais'.",
+                ephemeral=True,
+            )
+        except Exception as erro:
+            await interaction.response.send_message(f"Não consegui abrir o ticket: {erro}", ephemeral=True)
+
+
+class FecharTicketView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🔒 Fechar ticket", style=discord.ButtonStyle.danger, custom_id="ticket_fechar")
+    async def fechar(self, interaction, button):
+        if not interaction.user.guild_permissions.manage_guild and interaction.channel.topic and str(interaction.user.id) not in interaction.channel.topic:
+            await interaction.response.send_message(
+                "Só quem abriu o ticket ou a staff pode fechar 🙂", ephemeral=True,
+            )
+            return
+        await interaction.response.send_message("Fechando o ticket em 5 segundos... 👋")
+        await asyncio.sleep(5)
+        try:
+            await interaction.channel.delete(reason=f"Ticket fechado por {interaction.user}")
+        except Exception:
+            pass
+
+
+class ConfigurarTicketView(discord.ui.View):
+    def __init__(self, guild):
+        super().__init__(timeout=180)
+        self.guild = guild
+        self.add_item(ConfigurarTicketCanalSelect(guild))
+        self.add_item(ConfigurarTicketCargoSelect(guild))
+
+    @discord.ui.button(label="✅ Criar painel de tickets", style=discord.ButtonStyle.success)
+    async def criar_painel(self, interaction, button):
+        cfg = config_ticket()
+        canal_id = cfg.get("canal_painel_id")
+        canal = self.guild.get_channel(canal_id) if canal_id else None
+        if not canal:
+            await interaction.response.send_message(
+                "Primeiro escolhe o canal do painel na lista acima 🙂", ephemeral=True,
+            )
+            return
+        await postar_painel_ticket(self.guild, canal)
+        await interaction.response.send_message(
+            f"Painel de tickets criado em {canal.mention} ✅", ephemeral=True,
+        )
+
+
+class ConfigurarTicketCanalSelect(discord.ui.Select):
+    def __init__(self, guild):
+        self.guild = guild
+        opcoes = [discord.SelectOption(label=f"#{c.name}", value=str(c.id)) for c in guild.text_channels[:25]]
+        super().__init__(placeholder="Escolhe o canal do painel de tickets", options=opcoes)
+
+    async def callback(self, interaction):
+        cfg = config_ticket()
+        cfg["canal_painel_id"] = int(self.values[0])
+        salvar_config_ticket(cfg)
+        canal = self.guild.get_channel(cfg["canal_painel_id"])
+        await interaction.response.send_message(f"Canal do painel: {canal.mention} ✅", ephemeral=True)
+
+
+class ConfigurarTicketCargoSelect(discord.ui.Select):
+    def __init__(self, guild):
+        self.guild = guild
+        cargos = [c for c in guild.roles if not c.managed and c.name != "@everyone"][:25]
+        opcoes = [discord.SelectOption(label=c.name, value=str(c.id)) for c in cargos]
+        super().__init__(placeholder="Escolhe o cargo de suporte (vê os tickets)", options=opcoes)
+
+    async def callback(self, interaction):
+        cfg = config_ticket()
+        cfg["cargo_suporte_id"] = int(self.values[0])
+        salvar_config_ticket(cfg)
+        cargo = self.guild.get_role(cfg["cargo_suporte_id"])
+        await interaction.response.send_message(f"Cargo de suporte: {cargo.mention} ✅", ephemeral=True)
 
 
 class PainelSetupView(discord.ui.View):
@@ -560,6 +768,22 @@ class PainelSetupView(discord.ui.View):
         await interaction.response.send_message(
             "Escolhe o cargo que você quer modificar:",
             view=ModificarCargoView(self.guild),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary)
+    async def tickets(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        await interaction.response.send_message(
+            "Configura os tickets aqui:\n"
+            "1. Escolhe o canal onde vai o painel de tickets\n"
+            "2. Escolhe o cargo de suporte (quem vê e responde os tickets)\n"
+            "3. Clica em 'Criar painel de tickets'\n\n"
+            "O painel tem 4 botões: Parceria, Suporte, Denúncia e Outros. "
+            "Quando alguém clicar, eu crio um canal privado só pra ela e a staff, "
+            "e converso com ela lá dentro.",
+            view=ConfigurarTicketView(self.guild),
             ephemeral=True,
         )
 
@@ -792,9 +1016,13 @@ async def ajuda(ctx):
         "`!memorias` — lista as memórias salvas\n"
         "`!esquecer <número>` — apaga uma memória\n"
         "`!setup [#canal]` — só staff: escolhe o canal de setup e posta "
-        "o painel para criar/refazer canais e criar/modificar cargos\n"
+        "o painel para criar/refazer canais e criar/modificar cargos, "
+        "e configurar os tickets\n"
+        "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"
+        "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n\n"
-        "Também pode me marcar e perguntar qualquer coisa 🙂"
+        "Também pode me marcar e perguntar qualquer coisa 🙂\n"
+        "Dentro de um ticket eu converso com você direto, sem precisar me marcar."
     )
     await ctx.send(texto)
 
@@ -886,6 +1114,39 @@ async def setup_erro(ctx, erro):
         await ctx.send("Só quem tem permissão de gerenciar o servidor pode usar o `!setup` 🙂")
 
 
+@bot.command(name="ticket")
+async def ticket_cmd(ctx, tipo: str = "outros", *, motivo: str = ""):
+    """!ticket <tipo> [motivo] — abre um ticket."""
+    tipo = tipo.strip().lower()
+    if tipo not in TIPOS_TICKET:
+        await ctx.send("Tipo inválido. Usa: `!ticket parceria|suporte|denuncia|outros`")
+        return
+    try:
+        canal = await criar_ticket(ctx.guild, ctx.author, tipo, motivo)
+        await ctx.send(f"Ticket aberto: {canal.mention} ✅")
+    except discord.Forbidden:
+        await ctx.send("Não tenho permissão de criar canais.")
+    except Exception as erro:
+        await ctx.send(f"Não consegui abrir o ticket: {erro}")
+
+
+@bot.command(name="fechar")
+async def fechar_cmd(ctx):
+    """!fechar — fecha o ticket atual."""
+    if not eh_ticket(ctx.channel):
+        await ctx.send("Isso aqui não é um ticket 🙂")
+        return
+    if not ctx.author.guild_permissions.manage_guild and ctx.channel.topic and str(ctx.author.id) not in ctx.channel.topic:
+        await ctx.send("Só quem abriu o ticket ou a staff pode fechar 🙂")
+        return
+    await ctx.send("Fechando o ticket em 5 segundos... 👋")
+    await asyncio.sleep(5)
+    try:
+        await ctx.channel.delete(reason=f"Ticket fechado por {ctx.author}")
+    except Exception:
+        pass
+
+
 @bot.command(name="ia")
 async def ia_cmd(ctx, *, pergunta: str = ""):
     """!ia <pergunta> — pergunta para a IA."""
@@ -929,6 +1190,33 @@ async def on_message(message):
                 numero = salvar_memoria(texto, message.author.display_name)
                 await message.channel.send(f"Anotado, memória #{numero} salva ✅")
             return
+
+    # Dentro de um ticket, ela conversa direto, sem precisar marcarem ela.
+    # Comandos (!ticket, !fechar, etc.) continuam funcionando.
+    if eh_ticket(message.channel) and not message.content.startswith("!"):
+        if ia_modelo is None:
+            await bot.process_commands(message)
+            return
+        agora = time.time()
+        if agora - ultima_ia[message.author.id] < 5:
+            await bot.process_commands(message)
+            return
+        ultima_ia[message.author.id] = agora
+        tipo_ticket = "ticket"
+        if message.channel.topic:
+            for t in TIPOS_TICKET:
+                if t in message.channel.topic.lower():
+                    tipo_ticket = t
+        async with message.channel.typing():
+            resposta = await responder_com_ia(
+                message.channel.id,
+                f"[Ticket de {tipo_ticket}, aberto por {message.author.display_name}] {message.content}",
+                message.author.display_name,
+                message.guild,
+            )
+        if resposta:
+            await message.channel.send(resposta)
+        return
 
     # Se marcaram o bot, responde com a IA (ou com a resposta pronta, se a IA estiver off).
     if bot.user in message.mentions:

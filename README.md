@@ -35,6 +35,14 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - Só quem tem permissão consegue — qualquer outra pessoa recebe um "não pode".
 - Limite do Discord: o bot não consegue mexer em cargos acima do cargo dele, nem no cargo de dono, nem dar cargo de Administrador para ninguém. O cargo do bot precisa estar no topo, acima dos cargos que ela vai mexer.
 
+## Tickets — parceria, suporte, etc.
+
+- No painel de setup (`!setup`), tem o botão **🎫 Tickets**: escolhe o canal onde vai o painel de tickets e o cargo de suporte (quem vê e responde os tickets), depois clica em "Criar painel de tickets".
+- O painel tem 4 botões: **Parceria**, **Suporte**, **Denúncia** e **Outros**. Quando alguém clica, ela abre um canal privado só pra essa pessoa e a staff, na categoria "Tickets".
+- Dentro do ticket ela conversa direto com a pessoa, sem precisar marcarem ela — pergunta os detalhes da parceria, tenta resolver o suporte e chama a staff quando precisa.
+- Também dá pra abrir por comando: `!ticket parceria quero fazer parceria com meu servidor`
+- Para fechar: botão **🔒 Fechar ticket** dentro do ticket, ou `!fechar` (só quem abriu ou a staff).
+
 ## Setup — criar/refazer canais e criar/modificar cargos
 
 - `!setup` — só quem tem permissão de **Gerenciar Servidor**. Mostra uma lista para escolher qual chat vai ser o canal de setup dela.
