@@ -775,6 +775,7 @@ async def processar_parceria_ticket(message):
             estado["decidido"] = True
             estado["aceito"] = False
             _salvar_parceria(canal.id, estado)
+            _auditar(f"Parceria recusada: {estado['nome']} ({n} membros, mínimo 50)")
             await canal.send(
                 f"❌ **Parceria recusada.** O servidor **{estado['nome']}** tem só "
                 f"**{n} membros** — pra fazer parceria com o Brasil Origins precisa "
@@ -830,6 +831,7 @@ async def processar_parceria_ticket(message):
     estado["decidido"] = True
     estado["aceito"] = True
     _salvar_parceria(canal.id, estado)
+    _auditar(f"Parceria aceita: {estado.get('nome')} ({estado.get('membros')} membros)")
     cfg = config_ticket()
     cargo = ""
     if cfg.get("cargo_suporte_id"):
@@ -880,6 +882,7 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
         color=discord.Color.green(),
     )
     await canal.send(embed=embed, view=FecharTicketView())
+    _auditar(f"Ticket {tipo} aberto por {membro.display_name} ({membro.id})")
     return canal
 
 
@@ -1268,12 +1271,21 @@ async def on_ready():
 @bot.event
 async def on_member_join(member):
     """Boas-vindas para quem entrar no servidor."""
-    canal = discord.utils.get(member.guild.text_channels, name="boas-vindas")
+    # Autorole: dá o cargo automático pra quem entrar.
+    autorole_id = config.get("autorole_id")
+    if autorole_id:
+        cargo = member.guild.get_role(autorole_id)
+        if cargo:
+            try:
+                await member.add_roles(cargo)
+            except Exception:
+                pass
+    canal = member.guild.get_channel(config.get("welcome_canal_id")) if config.get("welcome_canal_id") else None
+    if canal is None:
+        canal = discord.utils.get(member.guild.text_channels, name="boas-vindas")
     if canal:
-        await canal.send(
-            f"SEJA BEM VINDO AO SERVIDOR DA BOSMP {member.mention} 🎉\n"
-            f"Digita `!ajuda` para ver os comandos."
-        )
+        msg = config.get("welcome_msg") or "SEJA BEM VINDO AO SERVIDOR DA BOSMP {user} 🎉\nDigita `!ajuda` pra ver os comandos 🙂"
+        await canal.send(msg.replace("{user}", member.mention))
 
 
 # --- Hierarquia de autoridade + sistemas (nível, moderação, sorteio) -----
@@ -1394,7 +1406,14 @@ async def ajuda(ctx):
         "`!mines <aposta> <1-9>` — aposta, se não for a bomba dobra\n"
         "\n**🎮 Diversão:**\n"
         "`!abracar @user` `!beijar @user` `!cafune @user` `!cocegas @user` `!soco @user` `!tapa @user`\n"
-        "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
+        "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha\n"        "\n**🛡️ Moderação extra:**\n"
+        "`!unban <id>` `!unmute @user` `!dar_cargo_todos @cargo` `!tirar_cargo_todos @cargo` `!say <texto>` `!limpar <n>`\n"
+        "\n**🎫 Tickets:**\n"
+        "`!atender` — staff atende o ticket | `!saudacao <texto>` — frase de atendimento | `!audit` — auditoria | `!ticket_limpar` — limpa tickets presos\n"
+        "\n**⚙️ Configuração:**\n"
+        "`!autorole @cargo` — cargo automático | `!boasvindas #canal [msg]` — boas-vindas\n"
+        "\n**🔧 Utilidades:**\n"
+        "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
         "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
@@ -1523,6 +1542,7 @@ async def fechar_cmd(ctx):
     if not ctx.author.guild_permissions.manage_guild and ctx.channel.topic and str(ctx.author.id) not in ctx.channel.topic:
         await ctx.send("Só quem abriu o ticket ou a staff pode fechar 🙂")
         return
+    _auditar(f"Ticket {ctx.channel.name} fechado por {ctx.author.display_name}")
     await ctx.send("Fechando o ticket em 5 segundos... 👋")
     await asyncio.sleep(5)
     try:
@@ -2008,6 +2028,276 @@ async def velha_cmd(ctx, membro: discord.Member = None):
         return
     view = VelhaView(ctx.author, membro)
     await ctx.send(f"⭕❌ **Jogo da velha:** {ctx.author.mention} (❌) vs {membro.mention} (⭕)\n{view.texto()}\nVez de **{ctx.author.mention}** (X)", view=view)
+
+
+# --- Auditoria de tickets ---------------------------------------------------
+ARQUIVO_AUDITORIA = os.path.join(PASTA_DADOS, "auditoria.json")
+auditoria = carregar_json(ARQUIVO_AUDITORIA, [])
+
+
+def _auditar(evento):
+    import datetime
+    auditoria.append({"quando": datetime.datetime.now().strftime("%d/%m %H:%M"), "evento": evento})
+    salvar_json(ARQUIVO_AUDITORIA, auditoria[-200:])
+
+
+@bot.command(name="audit")
+async def audit_cmd(ctx):
+    """!audit — vê as auditorias dos tickets (só staff)."""
+    if not ctx.author.guild_permissions.manage_guild:
+        await ctx.send("Só a staff pode ver a auditoria 🙂")
+        return
+    if not auditoria:
+        await ctx.send("Ainda não tem nada na auditoria 🙂")
+        return
+    linhas = [f"• {a.get('quando')} — {a.get('evento')}" for a in auditoria[-10:]]
+    await ctx.send("📋 **Auditoria dos tickets:**\n" + "\n".join(linhas))
+
+
+@bot.command(name="ticket_limpar")
+@commands.has_permissions(manage_guild=True)
+async def ticket_limpar_cmd(ctx):
+    """!ticket_limpar — limpa registros de tickets cujo canal foi apagado (só staff)."""
+    antes = len(parcerias)
+    for cid in list(parcerias):
+        if ctx.guild.get_channel(int(cid)) is None:
+            del parcerias[cid]
+    salvar_json(ARQUIVO_PARCERIAS, parcerias)
+    await ctx.send(f"🧹 Limpei {antes - len(parcerias)} registro(s) de ticket preso(s).")
+
+
+@bot.command(name="saudacao")
+@commands.has_permissions(manage_guild=True)
+async def saudacao_cmd(ctx, *, texto: str = ""):
+    """!saudacao <texto> — define a frase da staff ao atender um ticket (só staff)."""
+    texto = texto.strip()
+    if not texto:
+        cfg = config_ticket()
+        await ctx.send(f"Saudação atual: _{cfg.get('saudacao', 'não definida')}_ — muda com `!saudacao <texto>`")
+        return
+    cfg = config_ticket()
+    cfg["saudacao"] = texto
+    salvar_config_ticket(cfg)
+    await ctx.send(f"Saudação de atendimento salva ✅")
+
+
+@bot.command(name="atender")
+@commands.has_permissions(manage_guild=True)
+async def atender_cmd(ctx):
+    """!atender — a staff atende o ticket com a saudação configurada (só staff)."""
+    if not eh_ticket(ctx.channel):
+        await ctx.send("Isso aqui não é um ticket 🙂")
+        return
+    cfg = config_ticket()
+    saudacao = cfg.get("saudacao") or "Olá! A staff chegou, como posso ajudar? 🙂"
+    _auditar(f"{ctx.author.display_name} atendeu o ticket {ctx.channel.name}")
+    await ctx.send(f"{ctx.author.mention} — {saudacao}")
+
+
+# --- Moderação extra (estilo Lobão) ------------------------------------------
+@bot.command(name="unban")
+@commands.has_permissions(ban_members=True)
+async def unban_cmd(ctx, user_id: int):
+    """!unban <id> — desbane um usuário pelo ID (só staff)."""
+    try:
+        usuario = await bot.fetch_user(user_id)
+        await ctx.guild.unban(usuario)
+        _auditar(f"{ctx.author.display_name} desbaniu {usuario} ({user_id})")
+        await ctx.send(f"✅ {usuario} foi desbanido!")
+    except Exception as erro:
+        await ctx.send(f"Não consegui desbanir: {erro}")
+
+
+@bot.command(name="unmute")
+@commands.has_permissions(moderate_members=True)
+async def unmute_cmd(ctx, membro: discord.Member):
+    """!unmute @user — tira o mute de alguém (só staff)."""
+    try:
+        await membro.timeout(None)
+        await ctx.send(f"🔊 {membro.mention} não tá mais mutado!")
+    except Exception as erro:
+        await ctx.send(f"Não consegui desmutar: {erro}")
+
+
+@bot.command(name="dar_cargo_todos")
+@commands.has_permissions(manage_roles=True)
+async def dar_cargo_todos_cmd(ctx, cargo: discord.Role):
+    """!dar_cargo_todos @cargo — dá um cargo a todos os membros (só staff)."""
+    if cargo >= ctx.guild.me.top_role:
+        await ctx.send("Não consigo dar esse cargo — ele tá acima do meu cargo 🙂")
+        return
+    await ctx.send(f"Dando {cargo.mention} pra todo mundo... pode demorar um pouco ⏳")
+    feitos = 0
+    for membro in ctx.guild.members:
+        if cargo not in membro.roles:
+            try:
+                await membro.add_roles(cargo)
+                feitos += 1
+            except Exception:
+                pass
+    await ctx.send(f"✅ Cargo {cargo.mention} dado para {feitos} membros!")
+
+
+@bot.command(name="tirar_cargo_todos")
+@commands.has_permissions(manage_roles=True)
+async def tirar_cargo_todos_cmd(ctx, cargo: discord.Role):
+    """!tirar_cargo_todos @cargo — tira um cargo de todos os membros (só staff)."""
+    await ctx.send(f"Tirando {cargo.mention} de todo mundo... ⏳")
+    feitos = 0
+    for membro in ctx.guild.members:
+        if cargo in membro.roles:
+            try:
+                await membro.remove_roles(cargo)
+                feitos += 1
+            except Exception:
+                pass
+    await ctx.send(f"✅ Cargo {cargo.mention} tirado de {feitos} membros!")
+
+
+@bot.command(name="say")
+@commands.has_permissions(manage_messages=True)
+async def say_cmd(ctx, *, texto: str = ""):
+    """!say <texto> — o bot fala o texto por você (só staff)."""
+    if not texto.strip():
+        await ctx.send("Escreve o texto, ex: `!say Olá, pessoal!`")
+        return
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+    await ctx.send(texto)
+
+
+@bot.command(name="limpar")
+@commands.has_permissions(manage_messages=True)
+async def limpar_cmd(ctx, quantidade: int = 10):
+    """!limpar <n> — apaga as últimas n mensagens do canal (só staff)."""
+    quantidade = max(1, min(quantidade, 100))
+    apagadas = await ctx.channel.purge(limit=quantidade + 1)
+    await ctx.send(f"🧹 Apaguei {len(apagadas) - 1} mensagem(ns)!", delete_after=5)
+
+
+# --- Configuração do servidor (estilo Lobão) ---------------------------------
+@bot.command(name="autorole")
+@commands.has_permissions(manage_guild=True)
+async def autorole_cmd(ctx, cargo: discord.Role = None):
+    """!autorole @cargo — cargo automático pra quem entrar | !autorole — vê o atual."""
+    if cargo is None:
+        atual = config.get("autorole_id")
+        c = ctx.guild.get_role(atual) if atual else None
+        await ctx.send(f"Autorole atual: {c.mention if c else 'nenhum'} — define com `!autorole @cargo`")
+        return
+    config["autorole_id"] = cargo.id
+    salvar_json(ARQUIVO_CONFIG, config)
+    await ctx.send(f"✅ Quem entrar no servidor vai ganhar o cargo {cargo.mention} automaticamente!")
+
+
+@bot.command(name="boasvindas")
+@commands.has_permissions(manage_guild=True)
+async def boasvindas_cmd(ctx, canal: discord.TextChannel = None, *, mensagem: str = ""):
+    """!boasvindas #canal [mensagem] — configura as boas-vindas (só staff)."""
+    if canal is None:
+        atual = config.get("welcome_canal_id")
+        c = ctx.guild.get_channel(atual) if atual else None
+        await ctx.send(f"Boas-vindas: canal {c.mention if c else 'não definido'} — define com `!boasvindas #canal [mensagem]` (usa {{user}} pro nome)")
+        return
+    config["welcome_canal_id"] = canal.id
+    if mensagem.strip():
+        config["welcome_msg"] = mensagem
+    salvar_json(ARQUIVO_CONFIG, config)
+    await ctx.send(f"✅ Boas-vindas configuradas em {canal.mention}!")
+
+
+# --- Utilidades (estilo Lobão) ------------------------------------------------
+ARQUIVO_AFK = os.path.join(PASTA_DADOS, "afk.json")
+afk_dados = carregar_json(ARQUIVO_AFK, {})
+
+
+@bot.command(name="afk")
+async def afk_cmd(ctx, *, motivo: str = "AFK"):
+    """!afk [motivo] — avisa que você tá ausente."""
+    afk_dados[str(ctx.author.id)] = {"motivo": motivo, "quando": time.time()}
+    salvar_json(ARQUIVO_AFK, afk_dados)
+    await ctx.send(f"🌙 {ctx.author.mention} tá AFK: _{motivo}_")
+
+
+@bot.command(name="lembrete")
+async def lembrete_cmd(ctx, minutos: int, *, texto: str = ""):
+    """!lembrete <minutos> <texto> — te lembra de algo depois."""
+    if minutos <= 0 or minutos > 1440:
+        await ctx.send("O tempo tem que ser de 1 a 1440 minutos 🙂")
+        return
+    if not texto.strip():
+        await ctx.send("Escreve o que você quer lembrar, ex: `!lembrete 30 beber água`")
+        return
+    await ctx.send(f"⏰ Anotado! Te lembro em {minutos} min: _{texto}_")
+
+    async def _avisar():
+        await asyncio.sleep(minutos * 60)
+        try:
+            await ctx.send(f"⏰ {ctx.author.mention}, lembrete: **{texto}**")
+        except Exception:
+            pass
+    asyncio.create_task(_avisar())
+
+
+@bot.command(name="perfil")
+async def perfil_cmd(ctx, membro: discord.Member = None):
+    """!perfil [@user] — vê o perfil de alguém no servidor."""
+    alvo = membro or ctx.author
+    xp = xp_dados.get(str(alvo.id), 0)
+    nivel = nivel_por_xp(xp)
+    moedas = _eco(alvo.id).get("saldo", 0)
+    avisos = len(avisos_dados.get(str(alvo.id), []))
+    embed = discord.Embed(title=f"👤 Perfil de {alvo.display_name}", color=discord.Color.purple())
+    embed.set_thumbnail(url=alvo.display_avatar.url)
+    embed.add_field(name="🆔 ID", value=str(alvo.id), inline=True)
+    embed.add_field(name="📅 Entrou em", value=alvo.joined_at.strftime("%d/%m/%Y") if alvo.joined_at else "?", inline=True)
+    embed.add_field(name="🎖️ Cargo maior", value=alvo.top_role.mention, inline=True)
+    embed.add_field(name="⭐ Nível", value=f"{nivel} ({xp} XP)", inline=True)
+    embed.add_field(name="💰 Origins Coins", value=str(moedas), inline=True)
+    embed.add_field(name="⚠️ Avisos", value=str(avisos), inline=True)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="ping")
+async def ping_cmd(ctx):
+    """!ping — mostra o tempo de resposta do bot."""
+    await ctx.send(f"🏓 Pong! {round(bot.latency * 1000)}ms")
+
+
+@bot.command(name="botinfo")
+async def botinfo_cmd(ctx):
+    """!botinfo — informações sobre o bot."""
+    await ctx.send(
+        f"🤖 **Brasil Origins** — bot oficial do servidor!\\n"
+        f"📡 Ping: {round(bot.latency * 1000)}ms | 👥 Servidores: {len(bot.guilds)} | "
+        f"👤 Membros: {sum(g.member_count or 0 for g in bot.guilds)}\\n"
+        f"💡 Digita `!ajuda` pra ver todos os comandos 🙂"
+    )
+
+
+@bot.command(name="calc")
+async def calc_cmd(ctx, *, expressao: str = ""):
+    """!calc <conta> — calcula, ex: !calc 2+2*3."""
+    import ast, operator
+    ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+           ast.Div: operator.truediv, ast.Pow: operator.pow, ast.Mod: operator.mod}
+    def _eval(no):
+        if isinstance(no, ast.Expression):
+            return _eval(no.body)
+        if isinstance(no, ast.Constant) and isinstance(no.value, (int, float)):
+            return no.value
+        if isinstance(no, ast.BinOp) and type(no.op) in ops:
+            return ops[type(no.op)](_eval(no.left), _eval(no.right))
+        if isinstance(no, ast.UnaryOp) and isinstance(no.op, ast.USub):
+            return -_eval(no.operand)
+        raise ValueError("operação inválida")
+    try:
+        resultado = _eval(ast.parse(expressao, mode="eval"))
+        await ctx.send(f"🧮 `{expressao}` = **{resultado}**")
+    except Exception:
+        await ctx.send("Não consegui calcular isso 🙂 Tenta tipo `!calc 2+2*3`")
 
 
 @bot.command(name="autoridade")
@@ -2514,6 +2804,18 @@ async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
     if message.author.bot:
         return
+
+    # AFK: se a pessoa voltou a falar, tira o AFK; se marcaram alguém AFK, avisa.
+    uid = str(message.author.id)
+    if uid in afk_dados and not message.content.startswith("!afk"):
+        del afk_dados[uid]
+        salvar_json(ARQUIVO_AFK, afk_dados)
+        await message.channel.send(f"👋 {message.author.mention} voltou do AFK!")
+    for mencionado in message.mentions:
+        info = afk_dados.get(str(mencionado.id))
+        if info:
+            await message.channel.send(f"🌙 {mencionado.display_name} tá AFK: _{info.get('motivo', '')}_")
+            break
 
     # XP por falar no servidor (1 vez por minuto por pessoa).
     await dar_xp(message.author)
