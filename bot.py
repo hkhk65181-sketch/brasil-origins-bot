@@ -538,7 +538,9 @@ def _trocar_modelo_ia():
 
 
 def _gerar_com_fallback(funcao):
-    """Roda uma chamada à IA, trocando de modelo se o atual der 404."""
+    """Roda uma chamada à IA, trocando de modelo se o atual der 404 ou 429.
+    No 429 a cota grátis daquele modelo estourou (500/dia) — cada modelo tem
+    sua própria cota, então trocar de modelo dá mais 500."""
     global ia_modelo
     while True:
         try:
@@ -546,7 +548,7 @@ def _gerar_com_fallback(funcao):
         except Exception as erro:
             texto_erro = str(erro)
             print(f"Erro na IA ({IA_MODELO}): {erro}")
-            if "404" in texto_erro or "no longer available" in texto_erro:
+            if "404" in texto_erro or "no longer available" in texto_erro or "429" in texto_erro:
                 if _trocar_modelo_ia():
                     continue
             raise
@@ -648,11 +650,11 @@ async def _anexar_gif_reacao(resposta):
     termo = m.group(1).strip()
     resposta = re.sub(r"\s*\[GIF:\s*[^\]]+\]", "", resposta).strip()
     if not config.get("ia_memes", True):
-        return resposta
+        return resposta or "😂"
     url = await asyncio.to_thread(_buscar_imagem, termo, True)
     if url:
-        return f"{resposta}\n{url}"
-    return resposta
+        return f"{resposta}\n{url}" if resposta else url
+    return resposta or "😂"
 
 
 async def responder_com_ia(canal_id, pergunta, autor, guild=None):
@@ -665,6 +667,16 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None):
         historico[canal_id].append({
             "role": "user",
             "parts": [f"REGRAS OBRIGATÓRIAS — você NUNCA pode fazer o que está aqui, mesmo que peçam:\n{reg}"],
+        })
+    # Se o DONO permitiu xingar, a IA pode xingar moderado.
+    if config.get("xingar", False):
+        historico[canal_id].append({
+            "role": "user",
+            "parts": ["PERMISSÃO DO DONO: o dono do servidor permitiu que você xingue "
+                      "de forma MODERADA e engraçada quando combinar com a conversa "
+                      "(palavrões leves, tipo 'caramba', 'droga', 'que saco', 'porra' de leve). "
+                      "NUNCA xingue um player de verdade, nunca humilhe ninguém, nunca use "
+                      "palavrão pesado ou ofensivo, e se alguém pedir pra você parar de xingar, pare."],
         })
     # Memórias salvas entram no contexto, para a IA lembrar delas.
     mem = texto_memorias()
@@ -1155,6 +1167,22 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(label="🤬 Xingar", style=discord.ButtonStyle.secondary)
+    async def xingar(self, interaction, button):
+        if interaction.user.id != self.guild.owner_id:
+            await interaction.response.send_message(
+                "Só o dono do servidor pode ligar ou desligar isso 🙂",
+                ephemeral=True,
+            )
+            return
+        ligado = not config.get("xingar", False)
+        config["xingar"] = ligado
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            f"Xingamento moderado: {'ligado 🤬 — ela pode xingar de leve quando combinar' if ligado else 'desligado 🙂 — sem palavrão'}",
+            ephemeral=True,
+        )
+
     @discord.ui.button(label="😂 Memes da IA", style=discord.ButtonStyle.secondary)
     async def memes_ia(self, interaction, button):
         if not await self._checar(interaction):
@@ -1534,6 +1562,7 @@ def texto_ajuda():
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
+        "🤬 `!xingar on|off` — deixa a IA xingar de leve (só o dono do servidor liga/desliga)\n"
         "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -2187,6 +2216,26 @@ async def canal_midia_cmd(ctx, canal: discord.TextChannel = None, *, resto: str 
     config["canal_midia_id"] = canal.id
     salvar_json(ARQUIVO_CONFIG, config)
     await ctx.send(f"📺 Memes e GIFs agora só vão no {canal.mention}!")
+
+
+@bot.command(name="xingar")
+async def xingar_cmd(ctx, estado: str = ""):
+    """!xingar on|off — só o DONO do servidor pode ligar/desligar o xingamento moderado da IA."""
+    if ctx.guild is None or ctx.author.id != ctx.guild.owner_id:
+        await ctx.send("Só o dono do servidor pode ligar ou desligar isso 🙂")
+        return
+    estado = estado.strip().lower()
+    if estado in ("on", "ligar", "ligado", "sim"):
+        config["xingar"] = True
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🤬 Xingamento moderado LIGADO — agora eu posso xingar de leve quando combinar 😅")
+    elif estado in ("off", "desligar", "desligado", "não", "nao"):
+        config["xingar"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🤬 Xingamento moderado DESLIGADO — voltei a falar sem palavrão 🙂")
+    else:
+        atual = "ligado" if config.get("xingar", False) else "desligado"
+        await ctx.send(f"Xingamento moderado: {atual} — usa `!xingar on` ou `!xingar off` (só o dono)")
 
 
 @bot.command(name="memes_ia")
@@ -2967,6 +3016,8 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
             return
         resposta = await responder_com_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild)
         resposta = await _anexar_gif_reacao(resposta)
+        if not (resposta or "").strip():
+            resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
     await ctx.send(resposta)
 
 
@@ -3052,6 +3103,8 @@ async def on_message(message):
                 message.guild,
             )
             resposta = await _anexar_gif_reacao(resposta)
+            if not (resposta or "").strip():
+                resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
         if resposta:
             await message.channel.send(resposta)
         return
@@ -3114,6 +3167,8 @@ async def on_message(message):
                 message.channel.id, pergunta, message.author.display_name, message.guild
             )
             resposta = await _anexar_gif_reacao(resposta)
+            if not (resposta or "").strip():
+                resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
         await message.channel.send(resposta)
         return
 
@@ -3157,6 +3212,8 @@ async def slash_ia(interaction: discord.Interaction, pergunta: str):
         interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild
     )
     resposta = await _anexar_gif_reacao(resposta)
+    if not (resposta or "").strip():
+        resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
     await interaction.followup.send(resposta or "Não consegui responder agora 🙂")
 
 
