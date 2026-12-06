@@ -565,6 +565,44 @@ SITE = "https://brasilorigins.pages.dev"
 CONVITE_DISCORD = "https://discord.gg/sT9xtzjyUD"
 
 
+def _termo_meme(pergunta):
+    """Detecta pedido de meme/gif e devolve (é_gif, termo) ou None."""
+    import re
+    t = pergunta.strip().lower()
+    if "meme" not in t and "gif" not in t:
+        return None
+    eh_gif = "gif" in t
+    termo = t
+    for frase in ["me manda um meme de", "me manda um gif de", "manda um meme de", "manda um gif de",
+                  "me manda um meme", "me manda um gif", "manda um meme", "manda um gif",
+                  "me manda meme", "me manda gif", "um meme de", "um gif de",
+                  "meme de", "gif de", "um meme", "um gif", "meme", "gif", "manda", "me manda"]:
+        termo = termo.replace(frase, " ")
+    termo = re.sub(r"\s+", " ", termo).strip(" .!?,")
+    return (eh_gif, termo or "engraçado")
+
+
+async def _responder_meme_ia(canal_id, pergunta, autor, guild):
+    """Se pediram meme/gif pra IA (e os memes da IA estão ligados no setup),
+    devolve 'legenda + URL da imagem' ou None."""
+    if not config.get("ia_memes", True):
+        return None
+    achado = _termo_meme(pergunta)
+    if not achado:
+        return None
+    eh_gif, termo = achado
+    url = await asyncio.to_thread(_buscar_imagem, termo, eh_gif)
+    if not url:
+        return None
+    legenda = await responder_com_ia(
+        canal_id,
+        f"[A pessoa pediu {'um GIF' if eh_gif else 'um meme'} sobre '{termo}'. "
+        "Responde só com UMA frase curta e engraçada como legenda, sem descrever a imagem.]",
+        autor, guild,
+    )
+    return f"{legenda}\n{url}"
+
+
 async def responder_com_ia(canal_id, pergunta, autor, guild=None):
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
@@ -664,7 +702,8 @@ async def postar_painel_setup(guild, canal):
             "🔄 **Refazer canal** — apaga e recria um canal igual, do zero\n"
             "🎖️ **Criar cargo** — cria um cargo novo\n"
             "✏️ **Modificar cargo** — muda nome e cor de um cargo\n"
-            "🎫 **Tickets** — configura o sistema de tickets (parceria, suporte, etc.)"
+            "🎫 **Tickets** — configura o sistema de tickets (parceria, suporte, etc.)\n"
+            "😂 **Memes da IA** — liga/desliga os memes e GIFs que a IA manda"
         ),
         color=discord.Color.purple(),
     )
@@ -1064,6 +1103,18 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(label="😂 Memes da IA", style=discord.ButtonStyle.secondary)
+    async def memes_ia(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        ligado = not config.get("ia_memes", True)
+        config["ia_memes"] = ligado
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            f"Memes da IA: {'ligados ✅ — ela manda meme/GIF quando pedirem' if ligado else 'desligados 🔇 — ela não manda mais meme/GIF'}",
+            ephemeral=True,
+        )
+
     @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary)
     async def tickets(self, interaction, button):
         if not await self._checar(interaction):
@@ -1428,6 +1479,7 @@ def texto_ajuda():
         "\n**🔧 Utilidades:**\n"
         "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "\n**😂 Memes e pesquisa:**\n"
         "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF | `!google <termo>` — pesquisa na web\n"
+        "A IA também manda meme/GIF quando pedirem pra ela — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -2060,6 +2112,24 @@ def _auditar(evento):
     import datetime
     auditoria.append({"quando": datetime.datetime.now().strftime("%d/%m %H:%M"), "evento": evento})
     salvar_json(ARQUIVO_AUDITORIA, auditoria[-200:])
+
+
+@bot.command(name="memes_ia")
+@commands.has_permissions(manage_guild=True)
+async def memes_ia_cmd(ctx, estado: str = ""):
+    """!memes_ia on|off — liga/desliga os memes e GIFs da IA (só staff)."""
+    estado = estado.strip().lower()
+    if estado in ("on", "ligar", "ligado", "sim"):
+        config["ia_memes"] = True
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("😂 Memes da IA ligados ✅ — ela manda meme/GIF quando pedirem!")
+    elif estado in ("off", "desligar", "desligado", "não", "nao"):
+        config["ia_memes"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🔇 Memes da IA desligados — ela não manda mais meme/GIF.")
+    else:
+        atual = "ligados" if config.get("ia_memes", True) else "desligados"
+        await ctx.send(f"Memes da IA: {atual} — usa `!memes_ia on` ou `!memes_ia off`")
 
 
 @bot.command(name="audit")
@@ -2816,6 +2886,10 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
         if feito:
             await ctx.send(feito)
             return
+        meme = await _responder_meme_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild)
+        if meme:
+            await ctx.send(meme)
+            return
         resposta = await responder_com_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild)
     await ctx.send(resposta)
 
@@ -2953,6 +3027,12 @@ async def on_message(message):
             if feito:
                 await message.channel.send(feito)
                 return
+            meme = await _responder_meme_ia(
+                message.channel.id, pergunta, message.author.display_name, message.guild
+            )
+            if meme:
+                await message.channel.send(meme)
+                return
             resposta = await responder_com_ia(
                 message.channel.id, pergunta, message.author.display_name, message.guild
             )
@@ -2989,6 +3069,12 @@ async def slash_discord(interaction: discord.Interaction):
 @bot.tree.command(name="ia", description="Pergunta para a IA do bot")
 async def slash_ia(interaction: discord.Interaction, pergunta: str):
     await interaction.response.defer()
+    meme = await _responder_meme_ia(
+        interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild
+    )
+    if meme:
+        await interaction.followup.send(meme)
+        return
     resposta = await responder_com_ia(
         interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild
     )
