@@ -118,7 +118,7 @@ def texto_memorias():
 # esquecia / ignorava. Agora vira regra salva em regras.json e entra
 # no contexto de TODA resposta, então ela não volta a fazer.
 ARQUIVO_REGRAS = os.path.join(PASTA_DADOS, "regras.json")
-regras = carregar_json(ARQUIVO_REGRAS, [])
+lista_regras = carregar_json(ARQUIVO_REGRAS, [])
 
 
 def salvar_regra(texto, autor):
@@ -126,22 +126,22 @@ def salvar_regra(texto, autor):
     if not texto:
         return None
     # Não duplica a mesma regra.
-    for r in regras:
+    for r in lista_regras:
         if r.get("texto", "").lower() == texto.lower():
             return None
-    regras.append({
+    lista_regras.append({
         "texto": texto,
         "autor": autor,
         "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
     })
-    salvar_json(ARQUIVO_REGRAS, regras)
-    return len(regras)
+    salvar_json(ARQUIVO_REGRAS, lista_regras)
+    return len(lista_regras)
 
 
 def texto_regras():
-    if not regras:
+    if not lista_regras:
         return ""
-    linhas = [f"{i + 1}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(regras[-20:])]
+    linhas = [f"{i + 1}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(lista_regras[-20:])]
     return "\n".join(linhas)
 
 
@@ -1267,7 +1267,7 @@ async def discord_cmd(ctx):
 
 
 @bot.command(name="regras")
-async def regras(ctx):
+async def lista_regras(ctx):
     await ctx.send(
         "**Regras do Brasil Origins**\n"
         "1. Respeita todo mundo\n"
@@ -1852,10 +1852,10 @@ async def proibir_cmd(ctx, *, texto: str = ""):
 @bot.command(name="regras_bot")
 async def regras_cmd(ctx):
     """!regras_bot — lista as proibições salvas."""
-    if not regras:
+    if not lista_regras:
         await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
         return
-    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(regras)]
+    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
     await ctx.send("🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
 
 
@@ -1863,11 +1863,11 @@ async def regras_cmd(ctx):
 @commands.has_permissions(manage_guild=True)
 async def esquecer_regra_cmd(ctx, numero: int = 0):
     """!esquecer_regra <número> — apaga uma regra (só staff)."""
-    if numero < 1 or numero > len(regras):
+    if numero < 1 or numero > len(lista_regras):
         await ctx.send("Número inválido. Vê a lista com `!regras_bot`.")
         return
-    regra = regras.pop(numero - 1)
-    salvar_json(ARQUIVO_REGRAS, regras)
+    regra = lista_regras.pop(numero - 1)
+    salvar_json(ARQUIVO_REGRAS, lista_regras)
     await ctx.send(f"Regra apagada: {regra.get('texto', '')}")
 
 
