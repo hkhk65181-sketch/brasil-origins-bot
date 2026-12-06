@@ -3362,6 +3362,33 @@ def _buscar_imagem(termo, gif=False):
     return None
 
 
+def _video_youtube_valido(video_id):
+    """Confere o vídeo antes de mandar: vê se existe (oEmbed) e pega a duração.
+    Devolve (titulo, duracao_segundos) ou None se não der pra ver o vídeo."""
+    import urllib.request, urllib.parse, re
+    cabecalho = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    try:
+        req = urllib.request.Request(
+            f"https://www.youtube.com/oembed?url={urllib.parse.quote(url)}&format=json",
+            headers=cabecalho,
+        )
+        dados = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8", "ignore"))
+        titulo = dados.get("title", "")
+    except Exception:
+        return None
+    duracao = None
+    try:
+        req = urllib.request.Request(url, headers=cabecalho)
+        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+        m = re.search(r'"lengthSeconds":"(\d+)"', html)
+        if m:
+            duracao = int(m.group(1))
+    except Exception:
+        pass
+    return (titulo, duracao)
+
+
 def _buscar_youtube(termo):
     """Pesquisa um vídeo no YouTube e devolve o link de um deles."""
     import urllib.request, urllib.parse, re, random
@@ -3377,8 +3404,16 @@ def _buscar_youtube(termo):
                 vistos.append(vid)
             if len(vistos) >= 10:
                 break
-        if vistos:
-            return f"https://www.youtube.com/watch?v={random.choice(vistos)}"
+        # Vê cada vídeo antes de mandar: só vale se existir e for curtinho (meme, até 3 min)
+        random.shuffle(vistos)
+        for vid in vistos:
+            info = _video_youtube_valido(vid)
+            if not info:
+                continue
+            titulo, duracao = info
+            if duracao is not None and duracao > 180:
+                continue
+            return f"https://www.youtube.com/watch?v={vid}"
     except Exception:
         pass
     return None
