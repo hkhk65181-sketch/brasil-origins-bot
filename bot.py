@@ -598,11 +598,12 @@ async def _responder_meme_ia(canal_id, pergunta, autor, guild):
     achado = _termo_meme(pergunta)
     if not achado:
         return None
-    canal = guild.get_channel(canal_id) if guild is not None else None
-    pode, midia = _pode_mandar_midia(canal, guild)
-    if not pode:
-        return f"Os memes e GIFs só vão no {midia.mention} 📺 — manda lá!"
     eh_gif, termo = achado
+    if not eh_gif:
+        canal = guild.get_channel(canal_id) if guild is not None else None
+        pode, midia = _pode_mandar_midia(canal, guild)
+        if not pode:
+            return f"Os memes só vão no {midia.mention} 📺 — manda lá! (GIF pode em qualquer chat 🙂)"
     if eh_gif:
         # GIF com som: vídeo do YouTube (som + imagem) + GIF (imagem)
         video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
@@ -1537,7 +1538,7 @@ def texto_ajuda():
         "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "\n**😂 Memes e pesquisa:**\n"
         "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF | `!google <termo>` — pesquisa na web\n"
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
-        "📺 Memes e GIFs só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia)\n"
+        "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
@@ -3521,10 +3522,6 @@ async def gif_cmd(ctx, *, termo: str = ""):
     if not termo:
         await ctx.send("Escreve o que você quer, ex: `!gif gato dançando` 🙂")
         return
-    pode, midia = _pode_mandar_midia(ctx.channel, ctx.guild)
-    if not pode:
-        await ctx.send(f"Os GIFs só vão no {midia.mention} 📺 — manda lá!")
-        return
     async with ctx.typing():
         # GIF com som: vídeo do YouTube (som + imagem) + GIF (imagem)
         video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
@@ -3575,12 +3572,6 @@ async def slash_meme(interaction: discord.Interaction, termo: str = ""):
 
 @bot.tree.command(name="gif", description="Manda um GIF (pesquisa na web)")
 async def slash_gif(interaction: discord.Interaction, termo: str):
-    pode, midia = _pode_mandar_midia(interaction.channel, interaction.guild)
-    if not pode:
-        await interaction.response.send_message(
-            f"Os GIFs só vão no {midia.mention} 📺 — manda lá!", ephemeral=True
-        )
-        return
     await interaction.response.defer()
     video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
     gif = await asyncio.to_thread(_buscar_imagem, termo, True)
