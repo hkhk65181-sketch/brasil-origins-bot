@@ -66,6 +66,13 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 # Várias chaves de contas diferentes: GEMINI_API_KEYS="chave1,chave2,chave3".
 # Cada conta tem sua própria cota grátis — quando uma estoura, o bot troca pra próxima.
 GEMINI_CHAVES = [k.strip() for k in os.getenv("GEMINI_API_KEYS", GEMINI_API_KEY or "").split(",") if k.strip()]
+
+# Chaves opcionais das APIs de GIF (sem elas o bot raspa a busca pública
+# de cada site, que também funciona). Tenor: developers.google.com/tenor,
+# GIPHY: developers.giphy.com, Pixabay: pixabay.com/api/docs.
+TENOR_API_KEY = os.getenv("TENOR_API_KEY")
+GIPHY_API_KEY = os.getenv("GIPHY_API_KEY")
+PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY")
 indice_chave = 0
 
 # --- Arquivos de dados (memórias e setup) ---------------------------------
@@ -697,6 +704,8 @@ async def _responder_meme_ia(canal_id, pergunta, autor, guild):
     if not achado:
         return None
     eh_gif, termo = achado
+    if eh_gif and _termo_adulto(termo):
+        return "Não mando GIF desse tipo 🙂"
     if not eh_gif:
         canal = guild.get_channel(canal_id) if guild is not None else None
         pode, midia = _pode_mandar_midia(canal, guild)
@@ -1699,7 +1708,7 @@ def texto_ajuda():
         "`!autorole @cargo` — cargo automático | `!boasvindas #canal [msg]` — boas-vindas\n"
         "\n**🔧 Utilidades:**\n"
         "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "\n**😂 Memes e pesquisa:**\n"
-        "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF | `!google <termo>` — pesquisa na web\n"
+        "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF (do Tenor, GIPHY, GIFER e Pixabay, nunca conteúdo adulto) | `!google <termo>` — pesquisa na web\n"
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
@@ -3879,9 +3888,142 @@ async def slash_topico(interaction: discord.Interaction, titulo: str):
 
 
 # --- Pesquisa na web: memes e GIFs ---------------------------------------------
+# Termos adultos: o bot nunca busca nem manda GIF disso.
+TERMOS_ADULTO = ("porn", "porno", "pornô", "sexo", "hentai", "xxx", "nsfw",
+                 "nua", "nu ", "pelada", "pelado", "erótico", "erotico",
+                 "boquete", "punheta", "gozar", "buceta", "pinto", "pênis",
+                 "penis", "vagina", "safada", "safado", "tesão", "tesao",
+                 "seios", "sexo oral", "camgirl", "onlyfans")
+
+
+def _termo_adulto(termo):
+    """True se o termo pede conteúdo adulto — o bot não busca isso."""
+    texto = (termo or "").lower()
+    return any(t in texto for t in TERMOS_ADULTO)
+
+
+def _url_adulta(url):
+    texto = (url or "").lower()
+    return any(t in texto for t in ("porn", "porno", "hentai", "xxx", "nsfw", "sex"))
+
+
+def _pegar_texto(url):
+    """Baixa uma página/JSON com User-Agent de navegador. Devolve texto ou None."""
+    import urllib.request
+    cabecalho = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+    try:
+        req = urllib.request.Request(url, headers=cabecalho)
+        return urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+    except Exception:
+        return None
+
+
+def _buscar_gif_tenor(termo):
+    """GIF do Tenor: API oficial (contentfilter=high) se tiver chave,
+    senão a busca pública do site."""
+    import urllib.parse, re, random, json
+    q = urllib.parse.quote(termo)
+    if TENOR_API_KEY:
+        try:
+            dados = json.loads(_pegar_texto(
+                f"https://tenor.googleapis.com/v2/search?q={q}&key={TENOR_API_KEY}&limit=20&contentfilter=high&media_filter=gif") or "{}")
+            urls = [r["media_formats"]["gif"]["url"] for r in dados.get("results", [])
+                    if r.get("media_formats", {}).get("gif", {}).get("url")]
+            urls = [u for u in urls if not _url_adulta(u)]
+            if urls:
+                return random.choice(urls)
+        except Exception:
+            pass
+    html = _pegar_texto(f"https://tenor.com/search?q={q}")
+    if html:
+        urls = list(dict.fromkeys(re.findall(r"https://media\d*\.tenor\.com/[^\"'\s]+\.gif", html)))
+        urls = [u for u in urls if not _url_adulta(u)]
+        if urls:
+            return random.choice(urls[:20])
+    return None
+
+
+def _buscar_gif_giphy(termo):
+    """GIF do GIPHY: API oficial (rating=g, só conteúdo liberado) se tiver
+    chave, senão a busca pública do site."""
+    import urllib.parse, re, random, json
+    q = urllib.parse.quote(termo)
+    if GIPHY_API_KEY:
+        try:
+            dados = json.loads(_pegar_texto(
+                f"https://api.giphy.com/v1/gifs/search?api_key={GIPHY_API_KEY}&q={q}&limit=20&rating=g&lang=pt") or "{}")
+            urls = [d.get("images", {}).get("original", {}).get("url") for d in dados.get("data", [])]
+            urls = [u for u in urls if u and u.lower().endswith(".gif") and not _url_adulta(u)]
+            if urls:
+                return random.choice(urls)
+        except Exception:
+            pass
+    html = _pegar_texto(f"https://giphy.com/search/{q}")
+    if html:
+        urls = list(dict.fromkeys(re.findall(
+            r"https://(?:media\d*|i)\.giphy\.com/media/[^\"'\s]+?/giphy\.gif", html)))
+        urls = [u for u in urls if not _url_adulta(u)]
+        if urls:
+            return random.choice(urls[:20])
+    return None
+
+
+def _buscar_gif_gifer(termo):
+    """GIF do GIFER: API pública de busca do site (sem chave).
+    Devolve https://i.gifer.com/<caminho>.gif."""
+    import urllib.parse, random, json
+    q = urllib.parse.quote(termo)
+    try:
+        dados = json.loads(_pegar_texto(f"https://gifer.com/api/search/media?q={q}") or "[]")
+        urls = []
+        for item in dados if isinstance(dados, list) else []:
+            caminho = (item.get("file") or {}).get("path")
+            formatos = (item.get("file") or {}).get("formats", [])
+            if caminho and "gif" in formatos:
+                urls.append(f"https://i.gifer.com/{caminho}.gif")
+        urls = [u for u in urls if not _url_adulta(u)]
+        if urls:
+            return random.choice(urls[:20])
+    except Exception:
+        pass
+    return None
+
+
+def _buscar_gif_pixabay(termo):
+    """GIF do Pixabay: só via API oficial (safesearch ligado). Sem chave,
+    não tem como buscar — devolve None e o fallback assume."""
+    import urllib.parse, random, json
+    if not PIXABAY_API_KEY:
+        return None
+    q = urllib.parse.quote(termo)
+    try:
+        dados = json.loads(_pegar_texto(
+            f"https://pixabay.com/api/?key={PIXABAY_API_KEY}&q={q}&image_type=photo&safesearch=true&per_page=20") or "{}")
+        urls = [h.get("webformatURL") for h in dados.get("hits", [])]
+        urls = [u for u in urls if u and u.lower().endswith(".gif") and not _url_adulta(u)]
+        if urls:
+            return random.choice(urls)
+    except Exception:
+        pass
+    return None
+
+
 def _buscar_imagem(termo, gif=False):
-    """Busca uma imagem (ou GIF) na web e devolve a URL. Usa Bing Images + fallback."""
+    """Busca uma imagem (ou GIF) na web e devolve a URL.
+    GIF: tenta Tenor, GIPHY, GIFER e Pixabay (nesta ordem) e só depois
+    Bing Images + DuckDuckGo. Nada de conteúdo adulto: termos adultos são
+    bloqueados antes da busca e as APIs usam filtro de segurança."""
     import urllib.request, urllib.parse, re, random
+    if gif:
+        if _termo_adulto(termo):
+            return None
+        for buscar in (_buscar_gif_tenor, _buscar_gif_giphy, _buscar_gif_gifer, _buscar_gif_pixabay):
+            try:
+                url = buscar(termo)
+            except Exception:
+                url = None
+            if url:
+                return url
     q = urllib.parse.quote(termo + (" gif" if gif else ""))
     cabecalho = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
     try:
@@ -4048,6 +4190,9 @@ async def gif_cmd(ctx, *, termo: str = ""):
     if not termo:
         await ctx.send("Escreve o que você quer, ex: `!gif gato dançando` 🙂")
         return
+    if _termo_adulto(termo):
+        await ctx.send("Não mando GIF desse tipo 🙂")
+        return
     async with ctx.typing():
         gif = await asyncio.to_thread(_buscar_imagem, termo, True)
     if gif:
@@ -4092,6 +4237,9 @@ async def slash_meme(interaction: discord.Interaction, termo: str = ""):
 @bot.tree.command(name="gif", description="Manda um GIF (pesquisa na web)")
 async def slash_gif(interaction: discord.Interaction, termo: str):
     await interaction.response.defer()
+    if _termo_adulto(termo):
+        await interaction.followup.send("Não mando GIF desse tipo 🙂")
+        return
     gif = await asyncio.to_thread(_buscar_imagem, termo, True)
     if gif:
         await interaction.followup.send(gif)
