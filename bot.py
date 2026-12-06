@@ -1270,6 +1270,7 @@ async def on_ready():
     # e também globalmente (pode demorar até 1h para aparecer em outros lugares).
     try:
         guild = discord.Object(id=1532107539280564335)
+        bot.tree.copy_global_to(guild=guild)
         sincronizados = await bot.tree.sync(guild=guild)
         print(f"Comandos slash sincronizados no servidor: {len(sincronizados)}")
     except Exception as erro:
