@@ -605,23 +605,17 @@ async def _responder_meme_ia(canal_id, pergunta, autor, guild):
         if not pode:
             return f"Os memes só vão no {midia.mention} 📺 — manda lá! (GIF pode em qualquer chat 🙂)"
     if eh_gif:
-        # GIF com som: vídeo do YouTube (som + imagem) + GIF (imagem)
-        video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
+        # GIF do Discord (Tenor): só a imagem animada, sem vídeo do YouTube
         gif = await asyncio.to_thread(_buscar_imagem, termo, True)
-        if not video and not gif:
+        if not gif:
             return None
-        partes = []
-        if video:
-            partes.append(f"🎬 Com som: {video}")
-        if gif:
-            partes.append(gif)
         legenda = await responder_com_ia(
             canal_id,
             f"[A pessoa pediu um GIF sobre '{termo}'. "
             "Responde só com UMA frase curta e engraçada como legenda, sem descrever a imagem.]",
             autor, guild,
         )
-        return f"{legenda}\n" + "\n".join(partes)
+        return f"{legenda}\n{gif}"
     else:
         # Meme: metade das vezes vídeo do YouTube, metade imagem da web
         url = None
@@ -3367,6 +3361,8 @@ def _buscar_imagem(termo, gif=False):
         urls = [u.replace("\\/", "/") for u in urls]
         if gif:
             urls = [u for u in urls if u.lower().endswith(".gif") or "tenor" in u.lower() or "giphy" in u.lower()]
+            # GIF de verdade primeiro (terminado em .gif, que o Discord anima)
+            urls.sort(key=lambda u: 0 if u.lower().endswith(".gif") else 1)
         if urls:
             return random.choice(urls[:20])
     except Exception:
@@ -3523,16 +3519,9 @@ async def gif_cmd(ctx, *, termo: str = ""):
         await ctx.send("Escreve o que você quer, ex: `!gif gato dançando` 🙂")
         return
     async with ctx.typing():
-        # GIF com som: vídeo do YouTube (som + imagem) + GIF (imagem)
-        video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
         gif = await asyncio.to_thread(_buscar_imagem, termo, True)
-    if video or gif:
-        partes = []
-        if video:
-            partes.append(f"🎬 Com som: {video}")
-        if gif:
-            partes.append(gif)
-        await ctx.send("\n".join(partes))
+    if gif:
+        await ctx.send(gif)
     else:
         await ctx.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
 
@@ -3573,15 +3562,9 @@ async def slash_meme(interaction: discord.Interaction, termo: str = ""):
 @bot.tree.command(name="gif", description="Manda um GIF (pesquisa na web)")
 async def slash_gif(interaction: discord.Interaction, termo: str):
     await interaction.response.defer()
-    video = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
     gif = await asyncio.to_thread(_buscar_imagem, termo, True)
-    if video or gif:
-        partes = []
-        if video:
-            partes.append(f"🎬 Com som: {video}")
-        if gif:
-            partes.append(gif)
-        await interaction.followup.send("\n".join(partes))
+    if gif:
+        await interaction.followup.send(gif)
     else:
         await interaction.followup.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
 
