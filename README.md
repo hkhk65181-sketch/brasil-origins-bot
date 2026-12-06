@@ -49,8 +49,10 @@ Para isso funcionar, o bot precisa das permissões **Gerenciar Canais** e **Gere
 
 ## A IA dele
 
-O bot usa o **Gemini 2.5 Flash**, do Google — uma IA boa e rápida em
-português. A chave é grátis no plano do Google AI Studio, com limite
+O bot usa o **Gemini 3.5 Flash Lite**, do Google — uma IA boa e rápida em
+português. O modelo antigo, Gemini 2.5 Flash, foi tirado pelo Google para
+usuários novos em 06/12/2026 (erro 404), por isso o bot agora usa o 3.5
+Flash Lite primeiro e, se ele falhar, tenta o 2.0 Flash e o 1.5 Flash. A chave é grátis no plano do Google AI Studio, com limite
 de uso por dia/minuto. Se passar do limite, o bot avisa que travou e
 volta depois — ele não para de funcionar, os comandos `!ip`, `!site`
 etc. continuam.
