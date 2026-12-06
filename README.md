@@ -40,6 +40,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Tickets:** `!atender` (staff atende com a saudação), `!saudacao <texto>` (define a frase de atendimento), `!audit` (auditoria dos tickets), `!ticket_limpar` (limpa registros de tickets presos).
 - **Configuração (estilo Lobão):** `!autorole @cargo` (cargo automático pra quem entrar), `!boasvindas #canal [mensagem]` (boas-vindas, usa {user}).
 - **Utilidades (estilo Lobão):** `!afk [motivo]`, `!lembrete <minutos> <texto>`, `!perfil [@user]`, `!ping`, `!botinfo`, `!calc <conta>`.
+- **Comandos slash (/):** os principais comandos também funcionam com `/` — `/ajuda`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico` (22 comandos slash, sincronizados ao ligar o bot).
 - **Proteção de ADM:** ninguém consegue punir (warn/mute/kick/ban) um Administrador — só quem tem cargo maior que ele. O bot obedece o ADM, e só desobedece se o alvo tiver cargo maior que o de quem pediu.
 
 - A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`

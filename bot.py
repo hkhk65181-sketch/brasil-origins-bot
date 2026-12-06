@@ -1266,6 +1266,11 @@ async def on_ready():
     await bot.change_presence(
         activity=discord.Game(name="Brasil Origins | !ajuda")
     )
+    try:
+        sincronizados = await bot.tree.sync()
+        print(f"Comandos slash sincronizados: {len(sincronizados)}")
+    except Exception as erro:
+        print("Não consegui sincronizar os comandos slash:", erro)
 
 
 @bot.event
@@ -1368,10 +1373,9 @@ async def dar_xp(member):
         print(f"{member.display_name} subiu para o nível {nivel_depois}")
 
 
-@bot.command(name="ajuda")
-async def ajuda(ctx):
-    """Mostra os comandos do bot."""
-    texto = (
+def texto_ajuda():
+    """Texto da ajuda, usado pelo !ajuda e pelo /ajuda."""
+    return (
         "**Comandos do Brasil Origins**\n"
         "`!ip` — IP e porta do servidor\n"
         "`!site` — site do servidor\n"
@@ -1422,12 +1426,18 @@ async def ajuda(ctx):
         "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"        "`!topico <titulo>` — cria um tópico neste canal | `!topicos` — lista os tópicos\n"
 
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
-        "`!ajuda` — mostra esta lista\n\n"
+        "`!ajuda` — mostra esta lista\n"
+        "Os comandos principais também funcionam com `/`: `/ajuda`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico`\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
         "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
         "Parceria só é aceita com no mínimo 50 membros no servidor."
     )
-    await ctx.send(texto)
+
+
+@bot.command(name="ajuda")
+async def ajuda(ctx):
+    """Mostra os comandos do bot."""
+    await ctx.send(texto_ajuda())
 
 
 @bot.command(name="ip")
@@ -2940,6 +2950,226 @@ async def on_message(message):
 
     # Importante: sem isso os comandos !ip, !ajuda etc. não funcionam.
     await bot.process_commands(message)
+
+
+# --- Comandos slash (/) — mesmas funções dos comandos com ! ------------------
+@bot.tree.command(name="ajuda", description="Mostra todos os comandos do bot")
+async def slash_ajuda(interaction: discord.Interaction):
+    await interaction.response.send_message(texto_ajuda())
+
+
+@bot.tree.command(name="ip", description="IP e porta do servidor Minecraft")
+async def slash_ip(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        f"🎮 **Brasil Origins — Minecraft Bedrock**\n📍 IP: `{SERVIDOR_IP}`\n🔌 Porta: `{SERVIDOR_PORTA}`"
+    )
+
+
+@bot.tree.command(name="site", description="Site do servidor")
+async def slash_site(interaction: discord.Interaction):
+    await interaction.response.send_message(f"🌐 Site: {SITE}")
+
+
+@bot.tree.command(name="discord", description="Convite do Discord do servidor")
+async def slash_discord(interaction: discord.Interaction):
+    await interaction.response.send_message(f"💬 Entra no nosso Discord: {CONVITE_DISCORD}")
+
+
+@bot.tree.command(name="ia", description="Pergunta para a IA do bot")
+async def slash_ia(interaction: discord.Interaction, pergunta: str):
+    await interaction.response.defer()
+    resposta = await responder_com_ia(
+        interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild
+    )
+    await interaction.followup.send(resposta or "Não consegui responder agora 🙂")
+
+
+@bot.tree.command(name="daily", description="Resgata o bônus diário de Origins Coins")
+async def slash_daily(interaction: discord.Interaction):
+    import datetime
+    dados = _eco(interaction.user.id)
+    hoje = datetime.date.today().isoformat()
+    if dados.get("ultimo_daily") == hoje:
+        await interaction.response.send_message("Você já resgatou o daily hoje 🙂 Volta amanhã!", ephemeral=True)
+        return
+    ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    dados["streak"] = dados.get("streak", 0) + 1 if dados.get("ultimo_daily") == ontem else 1
+    valor = 100 + min(dados["streak"] - 1, 7) * 25
+    dados["ultimo_daily"] = hoje
+    _dar_moedas(interaction.user.id, valor, f"daily (streak {dados['streak']} dias)")
+    await interaction.response.send_message(
+        f"🎁 Daily resgatado: **{valor} Origins Coins**! Streak: {dados['streak']} dia(s) 🔥 Saldo: {dados['saldo']}"
+    )
+
+
+@bot.tree.command(name="saldo", description="Vê seu saldo de Origins Coins")
+async def slash_saldo(interaction: discord.Interaction):
+    dados = _eco(interaction.user.id)
+    await interaction.response.send_message(f"💰 {interaction.user.display_name}: **{dados.get('saldo', 0)} Origins Coins**")
+
+
+@bot.tree.command(name="ranking", description="Top 10 de Origins Coins do servidor")
+async def slash_ranking(interaction: discord.Interaction):
+    pares = sorted(((int(uid), d.get("saldo", 0)) for uid, d in economia.items()), key=lambda x: -x[1])[:10]
+    if not pares or pares[0][1] <= 0:
+        await interaction.response.send_message("Ninguém tem Origins Coins ainda 🙂 Resgata com `/daily`!")
+        return
+    linhas = []
+    for i, (uid, saldo) in enumerate(pares, 1):
+        membro = interaction.guild.get_member(uid) if interaction.guild else None
+        linhas.append(f"**{i}.** {membro.display_name if membro else 'alguém'} — {saldo} 🪙")
+    await interaction.response.send_message("🏆 **Ranking de Origins Coins**\n" + "\n".join(linhas))
+
+
+@bot.tree.command(name="perfil", description="Vê o seu perfil no servidor")
+async def slash_perfil(interaction: discord.Interaction):
+    alvo = interaction.user
+    xp = xp_dados.get(str(alvo.id), 0)
+    nivel = nivel_por_xp(xp)
+    moedas = _eco(alvo.id).get("saldo", 0)
+    embed = discord.Embed(title=f"👤 Perfil de {alvo.display_name}", color=discord.Color.purple())
+    embed.set_thumbnail(url=alvo.display_avatar.url)
+    embed.add_field(name="⭐ Nível", value=f"{nivel} ({xp} XP)", inline=True)
+    embed.add_field(name="💰 Origins Coins", value=str(moedas), inline=True)
+    embed.add_field(name="🎖️ Cargo maior", value=alvo.top_role.mention if isinstance(alvo, discord.Member) else "—", inline=True)
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="ping", description="Mostra o tempo de resposta do bot")
+async def slash_ping(interaction: discord.Interaction):
+    await interaction.response.send_message(f"🏓 Pong! {round(bot.latency * 1000)}ms")
+
+
+@bot.tree.command(name="botinfo", description="Informações sobre o bot")
+async def slash_botinfo(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        f"🤖 **Brasil Origins** — bot oficial do servidor!\n"
+        f"📡 Ping: {round(bot.latency * 1000)}ms | 👥 Servidores: {len(bot.guilds)}\n"
+        f"💡 Digita `/ajuda` pra ver todos os comandos 🙂"
+    )
+
+
+@bot.tree.command(name="ppt", description="Pedra, papel ou tesoura contra o bot")
+async def slash_ppt(interaction: discord.Interaction, escolha: str):
+    escolha = escolha.strip().lower()
+    opcoes = {"pedra": "🪨", "papel": "📄", "tesoura": "✂️"}
+    if escolha not in opcoes:
+        await interaction.response.send_message("Escolhe pedra, papel ou tesoura 🙂", ephemeral=True)
+        return
+    bot_escolha = random.choice(list(opcoes))
+    ganha = {"pedra": "tesoura", "papel": "pedra", "tesoura": "papel"}
+    if escolha == bot_escolha:
+        resultado = "Empate! 🤝"
+    elif ganha[escolha] == bot_escolha:
+        resultado = "Você ganhou! 🎉"
+    else:
+        resultado = "Eu ganhei! 😎"
+    await interaction.response.send_message(
+        f"{opcoes[escolha]} Você: **{escolha}** | Eu: **{bot_escolha}** {opcoes[bot_escolha]} — {resultado}"
+    )
+
+
+async def _slash_rp(interaction: discord.Interaction, alvo: discord.Member, frases):
+    if alvo is None:
+        await interaction.response.send_message("Marca alguém 🙂", ephemeral=True)
+        return
+    await interaction.response.send_message(
+        random.choice(frases).format(autor=interaction.user.mention, alvo=alvo.mention)
+    )
+
+
+@bot.tree.command(name="abracar", description="Abraça alguém")
+async def slash_abracar(interaction: discord.Interaction, usuario: discord.Member):
+    await _slash_rp(interaction, usuario, ["🤗 {autor} abraçou {alvo}!", "🫂 {autor} deu um abraço apertado em {alvo}!"])
+
+
+@bot.tree.command(name="beijar", description="Dá um beijo em alguém")
+async def slash_beijar(interaction: discord.Interaction, usuario: discord.Member):
+    await _slash_rp(interaction, usuario, ["😘 {autor} beijou {alvo}!", "💋 {autor} deu um beijo em {alvo}!"])
+
+
+@bot.tree.command(name="cafune", description="Faz cafuné em alguém")
+async def slash_cafune(interaction: discord.Interaction, usuario: discord.Member):
+    await _slash_rp(interaction, usuario, ["🥰 {autor} fez cafuné em {alvo}!", "😌 {autor} fez um cafuné relaxante em {alvo}!"])
+
+
+@bot.tree.command(name="cocegas", description="Faz cócegas em alguém")
+async def slash_cocegas(interaction: discord.Interaction, usuario: discord.Member):
+    await _slash_rp(interaction, usuario, ["😂 {autor} fez cócegas em {alvo}!", "🤣 {autor} fez {alvo} rir de cócegas!"])
+
+
+@bot.tree.command(name="soco", description="Dá um soco em alguém (de brincadeira)")
+async def slash_soco(interaction: discord.Interaction, usuario: discord.Member):
+    await _slash_rp(interaction, usuario, ["🥊 {autor} deu um soco em {alvo}!", "💥 {autor} acertou um soco em {alvo}!"])
+
+
+@bot.tree.command(name="tapa", description="Dá um tapa em alguém (de brincadeira)")
+async def slash_tapa(interaction: discord.Interaction, usuario: discord.Member):
+    await _slash_rp(interaction, usuario, ["👋 {autor} deu um tapa em {alvo}!", "💢 {autor} deu um tapão em {alvo}!"])
+
+
+@bot.tree.command(name="minerar", description="Entra na caverna e tenta achar minérios")
+async def slash_minerar(interaction: discord.Interaction):
+    dados = _eco(interaction.user.id)
+    agora = time.time()
+    if agora - dados.get("ultimo_minerar", 0) < 600:
+        falta = int((600 - (agora - dados["ultimo_minerar"])) // 60) + 1
+        await interaction.response.send_message(f"A caverna ainda tá vazia 🙂 Volta em {falta} min.", ephemeral=True)
+        return
+    dados["ultimo_minerar"] = agora
+    minerio, valor = random.choice([
+        ("🪨 Pedra", 5), ("⛏️ Ferro", 20), ("🥇 Ouro", 50),
+        ("💎 Diamante", 150), ("🪨 Pedra", 5), ("⛏️ Ferro", 20), ("🪨 Pedra", 5),
+    ])
+    _dar_moedas(interaction.user.id, valor, f"minerou {minerio}")
+    await interaction.response.send_message(f"⛏️ Você achou **{minerio}** e ganhou **{valor} Origins Coins**! Saldo: {dados['saldo']}")
+
+
+@bot.tree.command(name="velha", description="Inicia um jogo da velha contra alguém")
+async def slash_velha(interaction: discord.Interaction, usuario: discord.Member):
+    if usuario.id == interaction.user.id or usuario.bot:
+        await interaction.response.send_message("Marca alguém pra jogar com você 🙂", ephemeral=True)
+        return
+    view = VelhaView(interaction.user, usuario)
+    await interaction.response.send_message(
+        f"⭕❌ **Jogo da velha:** {interaction.user.mention} (❌) vs {usuario.mention} (⭕)\n{view.texto()}\nVez de **{interaction.user.mention}** (X)",
+        view=view,
+    )
+
+
+@bot.tree.command(name="ticket", description="Abre um ticket")
+async def slash_ticket(interaction: discord.Interaction, tipo: str, motivo: str = ""):
+    tipo = tipo.strip().lower()
+    if tipo not in TIPOS_TICKET:
+        await interaction.response.send_message("Tipo inválido. Usa: parceria, suporte, denuncia ou outros.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    try:
+        canal = await criar_ticket(interaction.guild, interaction.user, tipo, motivo)
+        await interaction.followup.send(f"Ticket aberto: {canal.mention} ✅", ephemeral=True)
+    except Exception as erro:
+        await interaction.followup.send(f"Não consegui abrir o ticket: {erro}", ephemeral=True)
+
+
+@bot.tree.command(name="topico", description="Cria um tópico neste canal")
+async def slash_topico(interaction: discord.Interaction, titulo: str):
+    if not interaction.user.guild_permissions.manage_messages:
+        await interaction.response.send_message("Só a staff pode criar tópicos 🙂", ephemeral=True)
+        return
+    canal = interaction.channel
+    try:
+        if isinstance(canal, discord.ForumChannel):
+            thread = await canal.create_thread(name=titulo[:100], content=f"Tópico criado por {interaction.user.mention} 🙂")
+            await interaction.response.send_message(f"Tópico criado: {thread.mention} ✅")
+        elif isinstance(canal, discord.TextChannel):
+            thread = await canal.create_thread(name=titulo[:100], type=discord.ChannelType.public_thread, auto_archive_duration=1440)
+            await thread.send(f"Tópico **{titulo}** criado por {interaction.user.mention} 🙂")
+            await interaction.response.send_message(f"Tópico criado: {thread.mention} ✅")
+        else:
+            await interaction.response.send_message("Não dá pra criar tópico nesse tipo de canal 🙂", ephemeral=True)
+    except Exception as erro:
+        await interaction.response.send_message(f"Não consegui criar o tópico: {erro}", ephemeral=True)
+
 
 
 if __name__ == "__main__":
