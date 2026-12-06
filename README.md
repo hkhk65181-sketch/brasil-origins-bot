@@ -23,6 +23,13 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - `!esquecer <número>` — apaga uma memória
 - A IA usa as memórias salvas quando responde. Elas ficam no arquivo `memorias.json`, na mesma pasta do bot — enquanto o bot estiver online, ele lembra. Se fizer um deploy novo no Railway, as memórias voltam para a versão que está salva no GitHub.
 
+## Aprendizado (o bot aprende e evolui)
+
+- O bot aprende com o que o pessoal ensina falando com ele: `@Brasil Origins aprende que o Luan é o melhor jogador`, `aprende que o evento é sábado às 20h`, `o certo é ...` — ele guarda e usa nas próximas respostas.
+- `me chama de <apelido>` — ele passa a chamar a pessoa por esse apelido.
+- `!aprendizados` — lista o que ele aprendeu | `!esquecer_aprendizado <número>` — apaga um aprendizado (só staff).
+- Dá pra ligar/desligar no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` (só staff). Desligado, ele não aprende coisas novas, mas o que já aprendeu continua valendo. Os aprendizados ficam em `aprendizado.json`.
+
 ## Hierarquia de autoridade e vários sistemas
 
 - **Cargo maior = mais autoridade:** Dono > Administrador > Gerente > Staff > Moderador > resto. Ninguém consegue agir sobre quem tem cargo maior ou igual ao seu, nem sobre o dono. Vale para dar/tirar cargo, modificar cargo, warn, mute, kick e ban. Vê com `!autoridade`.
