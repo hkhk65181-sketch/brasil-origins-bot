@@ -591,7 +591,19 @@ async def _responder_meme_ia(canal_id, pergunta, autor, guild):
     if not achado:
         return None
     eh_gif, termo = achado
-    url = await asyncio.to_thread(_buscar_imagem, termo, eh_gif)
+    if eh_gif:
+        url = await asyncio.to_thread(_buscar_imagem, termo, True)
+        if not url:
+            url = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
+    else:
+        # Meme: metade das vezes vídeo do YouTube, metade imagem da web
+        url = None
+        if random.random() < 0.5:
+            url = await asyncio.to_thread(_buscar_youtube, f"meme {termo}")
+        if not url:
+            url = await asyncio.to_thread(_buscar_imagem, f"meme {termo}")
+        if not url:
+            url = await asyncio.to_thread(_buscar_youtube, f"meme {termo}")
     if not url:
         return None
     legenda = await responder_com_ia(
@@ -1479,7 +1491,7 @@ def texto_ajuda():
         "\n**🔧 Utilidades:**\n"
         "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>`\n"        "\n**😂 Memes e pesquisa:**\n"
         "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF | `!google <termo>` — pesquisa na web\n"
-        "A IA também manda meme/GIF quando pedirem pra ela — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
+        "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -3307,6 +3319,28 @@ def _buscar_imagem(termo, gif=False):
     return None
 
 
+def _buscar_youtube(termo):
+    """Pesquisa um vídeo no YouTube e devolve o link de um deles."""
+    import urllib.request, urllib.parse, re, random
+    q = urllib.parse.quote(termo)
+    cabecalho = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+    try:
+        req = urllib.request.Request(f"https://www.youtube.com/results?search_query={q}", headers=cabecalho)
+        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+        ids = re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', html)
+        vistos = []
+        for vid in ids:
+            if vid not in vistos:
+                vistos.append(vid)
+            if len(vistos) >= 10:
+                break
+        if vistos:
+            return f"https://www.youtube.com/watch?v={random.choice(vistos)}"
+    except Exception:
+        pass
+    return None
+
+
 def _buscar_na_web(termo):
     """Busca no Google/Bing e devolve os 3 primeiros resultados (título + link)."""
     import urllib.request, urllib.parse, re, html as html_lib
@@ -3331,7 +3365,13 @@ async def meme_cmd(ctx, *, termo: str = ""):
     """!meme [termo] — manda um meme (pesquisa na web)."""
     busca = f"meme {termo.strip()}" if termo.strip() else "meme engraçado"
     async with ctx.typing():
-        url = await asyncio.to_thread(_buscar_imagem, busca)
+        url = None
+        if random.random() < 0.5:
+            url = await asyncio.to_thread(_buscar_youtube, busca)
+        if not url:
+            url = await asyncio.to_thread(_buscar_imagem, busca)
+        if not url:
+            url = await asyncio.to_thread(_buscar_youtube, busca)
     if url:
         await ctx.send(url)
     else:
@@ -3347,6 +3387,8 @@ async def gif_cmd(ctx, *, termo: str = ""):
         return
     async with ctx.typing():
         url = await asyncio.to_thread(_buscar_imagem, termo, True)
+        if not url:
+            url = await asyncio.to_thread(_buscar_youtube, f"gif {termo} meme engraçado")
     if url:
         await ctx.send(url)
     else:
