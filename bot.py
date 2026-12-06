@@ -454,7 +454,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
 # 06/12/2026) e recomendou o gemini-3.5-flash-lite. Por isso a lista
 # abaixo tenta o modelo novo primeiro e, se ele falhar, tenta os
 # outros — assim a IA não morre quando o Google aposenta um modelo.
-IA_MODELOS = ["gemini-3.5-flash-lite", "gemini-2.0-flash", "gemini-1.5-flash"]
+IA_MODELOS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]
 IA_MODELO = IA_MODELOS[0]
 INSTRUCAO_IA = (
     "Você é o bot oficial do servidor de Minecraft Bedrock "
@@ -522,19 +522,20 @@ else:
 
 
 def _trocar_modelo_ia():
-    """Troca para o próximo modelo da lista. Devolve False se acabou a lista."""
+    """Troca para o próximo modelo da lista (volta pro começo quando acaba,
+    pra nunca ficar preso num modelo morto). Devolve False se nenhum modelo
+    da lista conseguiu ser criado."""
     global ia_modelo, ia_indice_modelo, IA_MODELO
-    ia_indice_modelo += 1
-    if ia_indice_modelo >= len(IA_MODELOS):
-        return False
-    IA_MODELO = IA_MODELOS[ia_indice_modelo]
-    try:
-        ia_modelo = genai.GenerativeModel(IA_MODELO, system_instruction=INSTRUCAO_IA)
-        print(f"IA: trocando para o modelo {IA_MODELO}")
-        return True
-    except Exception as erro:
-        print(f"IA: não consegui trocar para {IA_MODELO}: {erro}")
-        return _trocar_modelo_ia()
+    for _ in range(len(IA_MODELOS)):
+        ia_indice_modelo = (ia_indice_modelo + 1) % len(IA_MODELOS)
+        IA_MODELO = IA_MODELOS[ia_indice_modelo]
+        try:
+            ia_modelo = genai.GenerativeModel(IA_MODELO, system_instruction=INSTRUCAO_IA)
+            print(f"IA: trocando para o modelo {IA_MODELO}")
+            return True
+        except Exception as erro:
+            print(f"IA: não consegui trocar para {IA_MODELO}: {erro}")
+    return False
 
 
 def _gerar_com_fallback(funcao):
@@ -542,7 +543,9 @@ def _gerar_com_fallback(funcao):
     No 429 a cota grátis daquele modelo estourou (500/dia) — cada modelo tem
     sua própria cota, então trocar de modelo dá mais 500."""
     global ia_modelo
-    while True:
+    tentativas = 0
+    while tentativas < len(IA_MODELOS):
+        tentativas += 1
         try:
             return funcao(ia_modelo)
         except Exception as erro:
@@ -552,6 +555,7 @@ def _gerar_com_fallback(funcao):
                 if _trocar_modelo_ia():
                     continue
             raise
+    raise RuntimeError("IA: todos os modelos falharam")
 
 # Histórico curto por canal, para a IA lembrar o contexto da conversa.
 historico = defaultdict(lambda: deque(maxlen=8))
