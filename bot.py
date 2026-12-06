@@ -833,6 +833,131 @@ async def _enviar_resposta(enviar, texto):
 ultimo_audio = {}  # anti-spam de áudio: user_id -> timestamp (15s)
 
 
+# Vozes e tons dos áudios (config "voz" e "tom" no config.json).
+VOZES = {
+    "antonio": ("pt-BR-AntonioNeural", "masculina"),
+    "francisca": ("pt-BR-FranciscaNeural", "feminina"),
+    "thalita": ("pt-BR-ThalitaNeural", "feminina"),
+}
+TONS = {"grave": "-12Hz", "normal": "+0Hz", "agudo": "+12Hz"}
+
+_TAXA_EFEITO = 22050  # Hz dos efeitos sonoros (WAV mono 16-bit)
+
+
+def _onda(freq, duracao, tipo="seno", volume=0.5, decaimento=None):
+    """Um trecho de som: seno ou quadrada, com envelope de decaimento."""
+    import math, struct
+    n = int(_TAXA_EFEITO * duracao)
+    dados = bytearray()
+    for i in range(n):
+        t = i / _TAXA_EFEITO
+        env = math.exp(-decaimento * t) if decaimento else 1.0
+        if tipo == "quadrada":
+            v = 1.0 if math.sin(2 * math.pi * freq * t) >= 0 else -1.0
+        else:
+            v = math.sin(2 * math.pi * freq * t)
+        dados += struct.pack("<h", int(max(-1.0, min(1.0, v * env * volume)) * 32767))
+    return bytes(dados)
+
+
+def _varredura(f0, f1, duracao, volume=0.5):
+    """Tom que desliza de uma frequência para outra (sirene, laser)."""
+    import math, struct
+    n = int(_TAXA_EFEITO * duracao)
+    dados = bytearray()
+    fase = 0.0
+    for i in range(n):
+        t = i / _TAXA_EFEITO
+        freq = f0 + (f1 - f0) * (t / duracao)
+        fase += 2 * math.pi * freq / _TAXA_EFEITO
+        dados += struct.pack("<h", int(math.sin(fase) * volume * 32767))
+    return bytes(dados)
+
+
+def _ruido(duracao, volume=0.4, decaimento=2.0):
+    """Ruído branco com decaimento (aplausos)."""
+    import math, random, struct
+    n = int(_TAXA_EFEITO * duracao)
+    dados = bytearray()
+    for i in range(n):
+        t = i / _TAXA_EFEITO
+        v = random.uniform(-1, 1) * math.exp(-decaimento * t)
+        dados += struct.pack("<h", int(v * volume * 32767))
+    return bytes(dados)
+
+
+def _misturar(*segmentos):
+    """Soma trechos de som (ex: acorde de buzina) num só."""
+    import struct
+    maxlen = max(len(seg) for seg in segmentos)
+    out = bytearray()
+    for i in range(0, maxlen, 2):
+        total = 0
+        for seg in segmentos:
+            if i + 2 <= len(seg):
+                total += struct.unpack_from("<h", seg, i)[0]
+        out += struct.pack("<h", max(-32767, min(32767, total)))
+    return bytes(out)
+
+
+EFEITOS = {
+    "aplausos": "palmas 👏",
+    "tambor": "rulo de tambor 🥁",
+    "sirene": "sirene 🚨",
+    "laser": "laser 🔫",
+    "apito": "apito 📣",
+    "sino": "sino 🔔",
+    "erro": "buzzer de erro ❌",
+    "vitoria": "fanfarra de vitória 🏆",
+    "triste": "trombone triste 😢",
+    "airhorn": "buzina 🎺",
+}
+
+
+def _efeito_segmentos(nome):
+    """Lista de trechos de som do efeito, ou None se não existir."""
+    if nome == "aplausos":
+        return [_ruido(1.8, volume=0.5, decaimento=1.2)]
+    if nome == "tambor":
+        return [_onda(70, 0.12, volume=0.8, decaimento=25) for _ in range(8)] + [_onda(55, 0.5, volume=0.9, decaimento=8)]
+    if nome == "sirene":
+        return [_varredura(600, 1200, 0.6), _varredura(1200, 600, 0.6)]
+    if nome == "laser":
+        return [_varredura(1200, 200, 0.5)]
+    if nome == "apito":
+        return [_onda(2000, 0.25, volume=0.4, decaimento=2), _onda(2500, 0.3, volume=0.4, decaimento=2)]
+    if nome == "sino":
+        return [_misturar(_onda(880, 1.5, volume=0.5, decaimento=2), _onda(1318, 1.5, volume=0.25, decaimento=3))]
+    if nome == "erro":
+        return [_onda(160, 0.7, tipo="quadrada", volume=0.35)]
+    if nome == "vitoria":
+        return [_onda(f, 0.25, volume=0.5, decaimento=2) for f in (523, 659, 784, 1047)]
+    if nome == "triste":
+        return [_onda(f, 0.4, volume=0.5, decaimento=1.5) for f in (392, 370, 349, 311)]
+    if nome == "airhorn":
+        return [_misturar(_onda(220, 1.0, tipo="quadrada", volume=0.25),
+                          _onda(277, 1.0, tipo="quadrada", volume=0.25),
+                          _onda(330, 1.0, tipo="quadrada", volume=0.25))]
+    return None
+
+
+def _efeito_bytes(nome):
+    """Gera o efeito sonoro como WAV e devolve BytesIO, ou None."""
+    import io, wave
+    segmentos = _efeito_segmentos((nome or "").strip().lower())
+    if not segmentos:
+        return None
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(_TAXA_EFEITO)
+        for seg in segmentos:
+            w.writeframes(seg)
+    buf.seek(0)
+    return buf
+
+
 def _tts_bytes(texto):
     """Gera áudio com TTS (voz em português) e devolve BytesIO, ou None.
     Tenta edge-tts (voz da Microsoft, grátis, sem chave) e depois gTTS
@@ -843,7 +968,9 @@ def _tts_bytes(texto):
         import edge_tts
 
         async def _gerar_edge():
-            comm = edge_tts.Communicate(texto, voice="pt-BR-AntonioNeural")
+            voz = VOZES.get(config.get("voz", "antonio"), VOZES["antonio"])[0]
+            tom = config.get("tom", "+0Hz")
+            comm = edge_tts.Communicate(texto, voice=voz, pitch=tom)
             buf = io.BytesIO()
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
@@ -867,8 +994,9 @@ def _tts_bytes(texto):
         return None
 
 
-async def _enviar_audio(enviar, texto, avisar=True):
-    """Gera o áudio do texto e manda como arquivo .mp3 (mensagem de áudio)."""
+async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
+    """Gera o áudio do texto e manda como arquivo .mp3 (mensagem de áudio).
+    Se passar um efeito, manda o efeito sonoro logo depois."""
     texto = (texto or "").strip()
     if not texto:
         return False
@@ -878,6 +1006,10 @@ async def _enviar_audio(enviar, texto, avisar=True):
             await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
         return False
     await enviar(file=discord.File(buf, filename="audio.mp3"))
+    if efeito:
+        buf_efeito = await asyncio.to_thread(_efeito_bytes, efeito)
+        if buf_efeito:
+            await enviar(file=discord.File(buf_efeito, filename="efeito.wav"))
     return True
 
 
@@ -1078,7 +1210,9 @@ async def postar_painel_setup(guild, canal):
             "✏️ **Modificar cargo** — muda nome e cor de um cargo\n"
             "🎫 **Tickets** — configura o sistema de tickets (parceria, suporte, etc.)\n"
             "😂 **Memes da IA** — liga/desliga os memes e GIFs que a IA manda\n"
-            "🔊 **Modo** — a IA responde falando (áudio) ou escrevendo (mensagem)"
+            "🔊 **Modo** — a IA responde falando (áudio) ou escrevendo (mensagem)\n"
+            "🎙️ **Voz** — muda a voz dos áudios (antonio/francisca/thalita)\n"
+            "🎵 **Tom** — muda o tom da voz (grave/normal/agudo)"
         ),
         color=discord.Color.purple(),
     )
@@ -1526,6 +1660,34 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(label="🎙️ Voz", style=discord.ButtonStyle.secondary)
+    async def voz(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        nomes = list(VOZES)
+        atual = config.get("voz", "antonio")
+        proxima = nomes[(nomes.index(atual) + 1) % len(nomes)] if atual in nomes else nomes[0]
+        config["voz"] = proxima
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            f"🎙️ Voz: {proxima} ({VOZES[proxima][1]}) — testa com `!audio oi` 🙂",
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="🎵 Tom", style=discord.ButtonStyle.secondary)
+    async def tom(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        nomes = list(TONS)
+        atual = {v: k for k, v in TONS.items()}.get(config.get("tom", "+0Hz"), "normal")
+        proximo = nomes[(nomes.index(atual) + 1) % len(nomes)]
+        config["tom"] = TONS[proximo]
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            f"🎵 Tom: {proximo} — testa com `!audio oi` 🙂",
+            ephemeral=True,
+        )
+
     @discord.ui.button(label="🧠 Aprendizado", style=discord.ButtonStyle.secondary)
     async def aprendizado(self, interaction, button):
         if not await self._checar(interaction):
@@ -1893,7 +2055,8 @@ def texto_ajuda():
         "`!mines <aposta> <1-9>` — aposta, se não for a bomba dobra\n"
         "\n**🎮 Diversão:**\n"
         "`!abracar @user` `!beijar @user` `!cafune @user` `!cocegas @user` `!soco @user` `!tapa @user`\n"
-        "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha | `!audio <texto>` — o bot fala o texto e manda como áudio\n"        "\n**🛡️ Moderação extra:**\n"
+        "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha | `!audio <texto>` — o bot fala o texto e manda como áudio\n"
+        "🎙️ `!voz <antonio|francisca|thalita>` — muda a voz dos áudios | `!tom <grave|normal|agudo>` — muda o tom da voz | `!efeito <nome>` — manda um efeito sonoro (aplausos, tambor, sirene, laser, apito, sino, erro, vitoria, triste, airhorn) | `!audio <texto> | <efeito>` — áudio com efeito no final — voz e tom também trocam no painel `!setup` (botões 🎙️ Voz e 🎵 Tom)\n"        "\n**🛡️ Moderação extra:**\n"
         "`!unban <id>` `!unmute @user` `!dar_cargo_todos @cargo` `!tirar_cargo_todos @cargo` `!say <texto>` `!limpar <n>` `!apagar` — apaga a mensagem respondida, a última de um player ou as últimas N (só staff)\n"
         "`!filtro on|off` — liga/desliga o filtro que apaga mensagens com palavrão | `!palavrao <palavra>` adiciona palavra proibida | `!palavroes` lista | `!tirar_palavrao <palavra>` tira (só staff)\n"
         "\n**🎫 Tickets:**\n"
@@ -1929,7 +2092,7 @@ def texto_ajuda():
 # --- Wiki (!wiki / /wiki) ---------------------------------------------------
 # Uma só fonte de verdade: cada comando aparece em exatamente uma categoria.
 # "quem" usa as mesmas permissões do !ajuda/README; "slash" diz se o comando
-# também existe com / (28 comandos slash no total, contando o /wiki).
+# também existe com / (31 comandos slash no total, contando o /wiki).
 _ACENTOS = str.maketrans(
     "áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ", "aaaaeeioooucAAAAEEIOOOUC"
 )
@@ -1994,6 +2157,9 @@ WIKI_CATEGORIAS = [
         {"nome": "google", "uso": "!google <termo>", "desc": "Pesquisa na web e manda os 3 primeiros resultados", "quem": "Todo mundo", "slash": True},
         {"nome": "foto", "uso": "!foto <descrição>", "desc": "Gera uma foto/imagem com IA", "quem": "Só Administrador", "slash": False},
         {"nome": "audio", "uso": "!audio <texto>", "desc": "O bot fala o texto e manda como áudio", "quem": "Todo mundo", "slash": True},
+        {"nome": "voz", "uso": "!voz <antonio|francisca|thalita>", "desc": "Muda a voz dos áudios da IA", "quem": "Staff", "slash": True},
+        {"nome": "tom", "uso": "!tom <grave|normal|agudo>", "desc": "Muda o tom (grave/normal/agudo) da voz", "quem": "Staff", "slash": True},
+        {"nome": "efeito", "uso": "!efeito <nome>", "desc": "Manda um efeito sonoro (aplausos, tambor, sirene...)", "quem": "Todo mundo", "slash": True},
         {"nome": "calc", "uso": "!calc <conta>", "desc": "Calcula uma conta", "quem": "Todo mundo", "slash": False},
     ]),
     ("moderacao", "🛡️ Moderação", [
@@ -4785,9 +4951,18 @@ async def gif_cmd(ctx, *, termo: str = ""):
 
 @bot.command(name="audio")
 async def audio_cmd(ctx, *, texto: str = ""):
-    """!audio <texto> — o bot fala o texto e manda como áudio."""
+    """!audio <texto> [| <efeito>] — o bot fala o texto e manda como áudio."""
     texto = texto.strip()
     if not texto:
+        await ctx.send("Escreve o que você quer que eu fale, ex: `!audio oi pessoal, bora jogar?` 🙂")
+        return
+    partes = texto.split("|", 1)
+    texto_falar = partes[0].strip()
+    efeito = partes[1].strip().lower() if len(partes) > 1 else None
+    if efeito and efeito not in EFEITOS:
+        await ctx.send(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)} — ex: `!audio oi | aplausos`")
+        return
+    if not texto_falar:
         await ctx.send("Escreve o que você quer que eu fale, ex: `!audio oi pessoal, bora jogar?` 🙂")
         return
     agora = time.time()
@@ -4796,7 +4971,50 @@ async def audio_cmd(ctx, *, texto: str = ""):
         return
     ultimo_audio[ctx.author.id] = agora
     async with ctx.typing():
-        await _enviar_audio(ctx.send, texto)
+        await _enviar_audio(ctx.send, texto_falar, efeito=efeito)
+
+
+@bot.command(name="voz")
+@commands.has_permissions(manage_guild=True)
+async def voz_cmd(ctx, nome: str = ""):
+    """!voz <antonio|francisca|thalita> — muda a voz dos áudios (só staff)."""
+    nome = nome.strip().lower()
+    if nome in VOZES:
+        config["voz"] = nome
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"🎙️ Voz mudada para {nome} ({VOZES[nome][1]}) — testa com `!audio oi` 🙂")
+    else:
+        atual = config.get("voz", "antonio")
+        opcoes = ", ".join(f"{n} ({d})" for n, (_, d) in VOZES.items())
+        await ctx.send(f"Voz atual: {atual} — opções: {opcoes} — ex: `!voz francisca`")
+
+
+@bot.command(name="tom")
+@commands.has_permissions(manage_guild=True)
+async def tom_cmd(ctx, nome: str = ""):
+    """!tom <grave|normal|agudo> — muda o tom da voz dos áudios (só staff)."""
+    nome = nome.strip().lower()
+    if nome in TONS:
+        config["tom"] = TONS[nome]
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"🎵 Tom {nome} ligado — testa com `!audio oi` 🙂")
+    else:
+        atual = {v: k for k, v in TONS.items()}.get(config.get("tom", "+0Hz"), "normal")
+        await ctx.send(f"Tom atual: {atual} — opções: grave, normal, agudo — ex: `!tom agudo`")
+
+
+@bot.command(name="efeito")
+async def efeito_cmd(ctx, *, nome: str = ""):
+    """!efeito <nome> — manda um efeito sonoro."""
+    nome = nome.strip().lower()
+    if not nome:
+        await ctx.send(f"Efeitos: {', '.join(EFEITOS)} — ex: `!efeito aplausos`")
+        return
+    buf = await asyncio.to_thread(_efeito_bytes, nome)
+    if not buf:
+        await ctx.send(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)}")
+        return
+    await ctx.send(file=discord.File(buf, filename="efeito.wav"))
 
 
 @bot.command(name="google")
@@ -4863,14 +5081,59 @@ async def slash_usarbot(interaction: discord.Interaction, comando: str):
 
 
 @bot.tree.command(name="audio", description="O bot fala o texto e manda como áudio")
-async def slash_audio(interaction: discord.Interaction, texto: str):
+async def slash_audio(interaction: discord.Interaction, texto: str, efeito: str = ""):
     await interaction.response.defer()
+    efeito = (efeito or "").strip().lower() or None
+    if efeito and efeito not in EFEITOS:
+        await interaction.followup.send(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)}")
+        return
     agora = time.time()
     if agora - ultimo_audio.get(interaction.user.id, 0) < 15:
         await interaction.followup.send("Calma aí, espera um pouquinho pra pedir outro áudio 😅")
         return
     ultimo_audio[interaction.user.id] = agora
-    await _enviar_audio(interaction.followup.send, texto)
+    await _enviar_audio(interaction.followup.send, texto, efeito=efeito)
+
+
+@bot.tree.command(name="voz", description="Muda a voz dos áudios (antonio, francisca ou thalita)")
+async def slash_voz(interaction: discord.Interaction, nome: str):
+    nome = (nome or "").strip().lower()
+    if not interaction.user.guild_permissions.manage_guild:
+        await interaction.response.send_message("Só a staff pode mudar a voz 🙂", ephemeral=True)
+        return
+    if nome in VOZES:
+        config["voz"] = nome
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(f"🎙️ Voz mudada para {nome} ({VOZES[nome][1]}) — testa com `!audio oi` 🙂")
+    else:
+        atual = config.get("voz", "antonio")
+        opcoes = ", ".join(f"{n} ({d})" for n, (_, d) in VOZES.items())
+        await interaction.response.send_message(f"Voz atual: {atual} — opções: {opcoes} — ex: `/voz francisca`")
+
+
+@bot.tree.command(name="tom", description="Muda o tom da voz (grave, normal ou agudo)")
+async def slash_tom(interaction: discord.Interaction, nome: str):
+    nome = (nome or "").strip().lower()
+    if not interaction.user.guild_permissions.manage_guild:
+        await interaction.response.send_message("Só a staff pode mudar o tom 🙂", ephemeral=True)
+        return
+    if nome in TONS:
+        config["tom"] = TONS[nome]
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(f"🎵 Tom {nome} ligado — testa com `!audio oi` 🙂")
+    else:
+        atual = {v: k for k, v in TONS.items()}.get(config.get("tom", "+0Hz"), "normal")
+        await interaction.response.send_message(f"Tom atual: {atual} — opções: grave, normal, agudo — ex: `/tom agudo`")
+
+
+@bot.tree.command(name="efeito", description="Manda um efeito sonoro")
+async def slash_efeito(interaction: discord.Interaction, nome: str):
+    nome = (nome or "").strip().lower()
+    buf = await asyncio.to_thread(_efeito_bytes, nome)
+    if not buf:
+        await interaction.response.send_message(f"Não conheço esse efeito 🙂 Efeitos: {', '.join(EFEITOS)}")
+        return
+    await interaction.response.send_message(file=discord.File(buf, filename="efeito.wav"))
 
 
 @bot.tree.command(name="google", description="Pesquisa na web e manda os resultados")
