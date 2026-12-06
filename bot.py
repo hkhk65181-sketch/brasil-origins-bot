@@ -650,6 +650,10 @@ def cor_de_texto(texto):
 # --- Painel de setup (canais e cargos) ------------------------------------
 async def postar_painel_setup(guild, canal):
     """Posta o painel com botões no canal escolhido como setup."""
+    # O select do Discord devolve um canal parcial (AppCommandChannel) sem .send:
+    # resolve o canal de verdade pelo id antes de mandar.
+    canal_real = guild.get_channel(getattr(canal, "id", None)) or canal
+    canal = canal_real
     embed = discord.Embed(
         title="⚙️ Painel de Setup — Brasil Origins",
         description=(
@@ -1123,7 +1127,7 @@ class RefazerCanalSelect(discord.ui.ChannelSelect):
                          channel_types=[discord.ChannelType.text])
 
     async def callback(self, interaction):
-        canal = self.values[0]
+        canal = self.guild.get_channel(self.values[0].id) if self.values else None
         if not canal:
             await interaction.response.send_message("Não achei esse canal.", ephemeral=True)
             return
