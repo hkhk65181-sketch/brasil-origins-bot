@@ -1779,10 +1779,222 @@ def texto_ajuda():
 
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n"
-        "Os comandos principais também funcionam com `/`: `/ajuda`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico`\n\n"
+        "`!wiki` — wiki com todos os comandos, por categoria | `!wiki <comando>` mostra os detalhes de um comando\n"
+        "Os comandos principais também funcionam com `/`: `/ajuda`, `/wiki`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico`\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
         "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
         "Parceria só é aceita com no mínimo 50 membros no servidor."
+    )
+
+
+# --- Wiki (!wiki / /wiki) ---------------------------------------------------
+# Uma só fonte de verdade: cada comando aparece em exatamente uma categoria.
+# "quem" usa as mesmas permissões do !ajuda/README; "slash" diz se o comando
+# também existe com / (27 comandos slash no total, contando o /wiki).
+_ACENTOS = str.maketrans(
+    "áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ", "aaaaeeioooucAAAAEEIOOOUC"
+)
+
+WIKI_CATEGORIAS = [
+    ("geral", "📖 Geral", [
+        {"nome": "ajuda", "uso": "!ajuda", "desc": "Mostra a lista de comandos", "quem": "Todo mundo", "slash": True},
+        {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
+    ]),
+    ("servidor", "🎮 Servidor", [
+        {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
+        {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
+        {"nome": "discord", "uso": "!discord", "desc": "Manda o convite do Discord", "quem": "Todo mundo", "slash": True},
+        {"nome": "regras", "uso": "!regras", "desc": "Mostra as regras básicas do servidor", "quem": "Todo mundo", "slash": False},
+        {"nome": "player", "uso": "!player <nick>", "desc": "Mostra as infos de um player (vale parte do nome, ex: lotuz)", "quem": "Todo mundo", "slash": False},
+        {"nome": "perfil", "uso": "!perfil [@alguém]", "desc": "Mostra o perfil: nível, XP, moedas e cargo maior", "quem": "Todo mundo", "slash": True},
+        {"nome": "ping", "uso": "!ping", "desc": "Mostra o tempo de resposta do bot", "quem": "Todo mundo", "slash": True},
+        {"nome": "botinfo", "uso": "!botinfo", "desc": "Informações sobre o bot", "quem": "Todo mundo", "slash": True},
+        {"nome": "rank", "uso": "!rank [@alguém]", "desc": "Mostra o nível e o XP (fala no servidor para ganhar XP)", "quem": "Todo mundo", "slash": False},
+        {"nome": "top", "uso": "!top", "desc": "Ranking de XP do servidor", "quem": "Todo mundo", "slash": False},
+        {"nome": "autoridade", "uso": "!autoridade [@alguém]", "desc": "Mostra o nível de autoridade do cargo de alguém", "quem": "Todo mundo", "slash": False},
+    ]),
+    ("ia", "🤖 IA e memória", [
+        {"nome": "ia", "uso": "!ia <pergunta>", "desc": "Pergunta para a IA do bot", "quem": "Todo mundo", "slash": True},
+        {"nome": "lembrar", "uso": "!lembrar <coisa>", "desc": "Salva uma memória para a IA lembrar", "quem": "Todo mundo", "slash": False},
+        {"nome": "memorias", "uso": "!memorias", "desc": "Lista as memórias salvas", "quem": "Todo mundo", "slash": False},
+        {"nome": "esquecer", "uso": "!esquecer <número>", "desc": "Apaga uma memória pelo número", "quem": "Todo mundo", "slash": False},
+        {"nome": "aprendizado", "uso": "!aprendizado on|off", "desc": "Liga ou desliga o aprendizado do bot", "quem": "Staff", "slash": False},
+        {"nome": "aprendizados", "uso": "!aprendizados", "desc": "Lista o que o bot aprendeu com o pessoal", "quem": "Todo mundo", "slash": False},
+        {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": False},
+        {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": False},
+        {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": False},
+        {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": False},
+        {"nome": "bloquear", "uso": "!bloquear @player", "desc": "A IA para de falar com esse player", "quem": "Staff", "slash": False},
+        {"nome": "desbloquear", "uso": "!desbloquear @player", "desc": "A IA volta a falar com o player", "quem": "Staff", "slash": False},
+        {"nome": "bloqueados", "uso": "!bloqueados", "desc": "Lista os players bloqueados pela IA", "quem": "Staff", "slash": False},
+    ]),
+    ("economia", "💰 Economia", [
+        {"nome": "daily", "uso": "!daily", "desc": "Resgata o bônus diário de Origins Coins", "quem": "Todo mundo", "slash": True},
+        {"nome": "saldo", "uso": "!saldo", "desc": "Vê seu saldo de Origins Coins", "quem": "Todo mundo", "slash": True},
+        {"nome": "ranking", "uso": "!ranking", "desc": "Top 10 de Origins Coins do servidor", "quem": "Todo mundo", "slash": True},
+        {"nome": "transferir", "uso": "!transferir @user <quantidade>", "desc": "Transfere moedas para alguém", "quem": "Todo mundo", "slash": False},
+        {"nome": "transacoes", "uso": "!transacoes", "desc": "Vê seu histórico de transações", "quem": "Todo mundo", "slash": False},
+        {"nome": "job", "uso": "!job", "desc": "Mostra os trabalhos disponíveis", "quem": "Todo mundo", "slash": False},
+        {"nome": "trabalhar", "uso": "!trabalhar", "desc": "Trabalha e ganha moedas", "quem": "Todo mundo", "slash": False},
+        {"nome": "minerar", "uso": "!minerar", "desc": "Entra na caverna e tenta achar minérios", "quem": "Todo mundo", "slash": True},
+        {"nome": "caixa", "uso": "!caixa", "desc": "Abre uma caixa misteriosa (100 🪙)", "quem": "Todo mundo", "slash": False},
+        {"nome": "comprar", "uso": "!comprar cafe|energetico|ver", "desc": "Compra na loja ou vê seu inventário", "quem": "Todo mundo", "slash": False},
+        {"nome": "mines", "uso": "!mines <aposta> <1-9>", "desc": "Aposta em minas: se não for a bomba, dobra", "quem": "Todo mundo", "slash": False},
+    ]),
+    ("diversao", "🎲 Diversão", [
+        {"nome": "abracar", "uso": "!abracar @user", "desc": "Abraça alguém", "quem": "Todo mundo", "slash": True},
+        {"nome": "beijar", "uso": "!beijar @user", "desc": "Dá um beijo em alguém", "quem": "Todo mundo", "slash": True},
+        {"nome": "cafune", "uso": "!cafune @user", "desc": "Faz cafuné em alguém", "quem": "Todo mundo", "slash": True},
+        {"nome": "cocegas", "uso": "!cocegas @user", "desc": "Faz cócegas em alguém", "quem": "Todo mundo", "slash": True},
+        {"nome": "soco", "uso": "!soco @user", "desc": "Dá um soco em alguém (de brincadeira)", "quem": "Todo mundo", "slash": True},
+        {"nome": "tapa", "uso": "!tapa @user", "desc": "Dá um tapa em alguém (de brincadeira)", "quem": "Todo mundo", "slash": True},
+        {"nome": "ppt", "uso": "!ppt <pedra|papel|tesoura>", "desc": "Pedra, papel ou tesoura contra o bot", "quem": "Todo mundo", "slash": True},
+        {"nome": "velha", "uso": "!velha @user", "desc": "Jogo da velha contra alguém", "quem": "Todo mundo", "slash": True},
+        {"nome": "meme", "uso": "!meme [termo]", "desc": "Manda um meme pesquisado na web", "quem": "Todo mundo", "slash": True},
+        {"nome": "gif", "uso": "!gif <termo>", "desc": "Manda um GIF (Tenor, GIPHY, GIFER e Pixabay, nunca +18)", "quem": "Todo mundo", "slash": True},
+        {"nome": "google", "uso": "!google <termo>", "desc": "Pesquisa na web e manda os 3 primeiros resultados", "quem": "Todo mundo", "slash": True},
+        {"nome": "foto", "uso": "!foto <descrição>", "desc": "Gera uma foto/imagem com IA", "quem": "Só Administrador", "slash": False},
+        {"nome": "calc", "uso": "!calc <conta>", "desc": "Calcula uma conta", "quem": "Todo mundo", "slash": False},
+    ]),
+    ("moderacao", "🛡️ Moderação", [
+        {"nome": "warn", "uso": "!warn @alguém <motivo>", "desc": "Avisa um player", "quem": "Staff", "slash": False},
+        {"nome": "avisos", "uso": "!avisos [@alguém]", "desc": "Lista os avisos de alguém", "quem": "Todo mundo", "slash": False},
+        {"nome": "mute", "uso": "!mute @alguém <minutos>", "desc": "Silencia alguém por alguns minutos", "quem": "Staff", "slash": False},
+        {"nome": "kick", "uso": "!kick @alguém", "desc": "Expulsa alguém do servidor", "quem": "Staff", "slash": False},
+        {"nome": "ban", "uso": "!ban @alguém", "desc": "Bane alguém do servidor", "quem": "Staff", "slash": False},
+        {"nome": "unban", "uso": "!unban <id>", "desc": "Desbane alguém pelo ID", "quem": "Staff", "slash": False},
+        {"nome": "unmute", "uso": "!unmute @alguém", "desc": "Tira o mute de alguém", "quem": "Staff", "slash": False},
+        {"nome": "limpar", "uso": "!limpar <n>", "desc": "Apaga as últimas N mensagens", "quem": "Staff", "slash": False},
+        {"nome": "apagar", "uso": "!apagar", "desc": "Apaga a mensagem respondida, a última de um player ou as últimas N", "quem": "Staff", "slash": False},
+        {"nome": "filtro", "uso": "!filtro on|off", "desc": "Liga ou desliga o filtro que apaga palavrão", "quem": "Staff", "slash": False},
+        {"nome": "palavrao", "uso": "!palavrao <palavra>", "desc": "Adiciona uma palavra proibida no filtro", "quem": "Staff", "slash": False},
+        {"nome": "palavroes", "uso": "!palavroes", "desc": "Lista as palavras proibidas", "quem": "Staff", "slash": False},
+        {"nome": "tirar_palavrao", "uso": "!tirar_palavrao <palavra>", "desc": "Tira uma palavra proibida do filtro", "quem": "Staff", "slash": False},
+        {"nome": "say", "uso": "!say <texto>", "desc": "Faz o bot falar um texto no canal", "quem": "Staff", "slash": False},
+        {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": False},
+        {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": False},
+        {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": False},
+    ]),
+    ("tickets", "🎫 Tickets e tópicos", [
+        {"nome": "ticket", "uso": "!ticket <parceria|suporte|denuncia|outros> [motivo]", "desc": "Abre um ticket", "quem": "Todo mundo", "slash": True},
+        {"nome": "fechar", "uso": "!fechar", "desc": "Fecha o ticket (só quem abriu ou a staff)", "quem": "Todo mundo", "slash": False},
+        {"nome": "atender", "uso": "!atender", "desc": "A staff atende o ticket com a saudação", "quem": "Staff", "slash": False},
+        {"nome": "saudacao", "uso": "!saudacao <texto>", "desc": "Define a frase de atendimento dos tickets", "quem": "Staff", "slash": False},
+        {"nome": "ticket_limpar", "uso": "!ticket_limpar", "desc": "Limpa registros de tickets presos", "quem": "Staff", "slash": False},
+        {"nome": "topico", "uso": "!topico <titulo>", "desc": "Cria um tópico neste canal", "quem": "Todo mundo", "slash": True},
+        {"nome": "topicos", "uso": "!topicos", "desc": "Lista os tópicos abertos no canal", "quem": "Todo mundo", "slash": False},
+    ]),
+    ("configuracao", "⚙️ Configuração", [
+        {"nome": "setup", "uso": "!setup [#canal]", "desc": "Abre o painel de setup: canais, cargos, tickets e mais", "quem": "Staff (Gerenciar Servidor)", "slash": False},
+        {"nome": "autorole", "uso": "!autorole @cargo", "desc": "Define o cargo automático para quem entrar", "quem": "Staff", "slash": False},
+        {"nome": "boasvindas", "uso": "!boasvindas #canal [msg]", "desc": "Define o canal e a mensagem de boas-vindas", "quem": "Staff", "slash": False},
+        {"nome": "canal_midia", "uso": "!canal_midia #canal", "desc": "Define o canal onde vão os memes", "quem": "Staff", "slash": False},
+        {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": False},
+        {"nome": "xingar", "uso": "!xingar on|off|livre", "desc": "Liga ou desliga o modo xingar da IA", "quem": "Só o dono", "slash": False},
+        {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
+        {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": False},
+        {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @everyone revive", "desc": "Agenda uma mensagem para uma hora", "quem": "Staff", "slash": False},
+        {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": False},
+        {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": False},
+        {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": False},
+        {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": False},
+        {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": True},
+        {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": False},
+    ]),
+]
+
+WIKI_ALIASES = {
+    "geral": "geral", "inicio": "geral",
+    "servidor": "servidor", "server": "servidor", "info": "servidor", "infos": "servidor",
+    "ia": "ia", "memoria": "ia", "memorias": "ia", "aprendizado": "ia", "aprender": "ia",
+    "economia": "economia", "eco": "economia", "moedas": "economia", "coins": "economia", "dinheiro": "economia", "trabalho": "economia",
+    "diversao": "diversao", "fun": "diversao", "jogos": "diversao", "brincadeira": "diversao", "memes": "diversao",
+    "moderacao": "moderacao", "mod": "moderacao", "staff": "moderacao", "punicao": "moderacao",
+    "ticket": "tickets", "tickets": "tickets", "suporte": "tickets",
+    "configuracao": "configuracao", "config": "configuracao", "utilidades": "configuracao", "util": "configuracao",
+}
+
+
+def _wiki_normalizar(texto):
+    """Minúsculas, sem ! ou / no começo e sem acento — "Diversão" vira "diversao"."""
+    return (texto or "").strip().lstrip("!/").lower().translate(_ACENTOS).strip()
+
+
+def _wiki_todos():
+    return [e for _, _, entradas in WIKI_CATEGORIAS for e in entradas]
+
+
+def _wiki_achar_comando(nome):
+    nome = _wiki_normalizar(nome)
+    for e in _wiki_todos():
+        if e["nome"] == nome:
+            return e
+    return None
+
+
+def _wiki_detalhe(e):
+    slash = f"Também com `/`: `/{e['nome']}`" if e["slash"] else "Só com `!` (sem versão `/`)"
+    return (
+        f"**📖 Wiki — `!{e['nome']}`**\n"
+        f"{e['desc']}\n"
+        f"Uso: `{e['uso']}`\n"
+        f"Quem pode usar: {e['quem']}\n"
+        f"{slash}"
+    )
+
+
+def _wiki_categoria(chave):
+    for c, titulo, entradas in WIKI_CATEGORIAS:
+        if c == chave:
+            linhas = [f"**📖 Wiki — {titulo} ({len(entradas)} comandos)**"]
+            for e in entradas:
+                linhas.append(f"`!{e['nome']}` — {e['desc']}")
+            linhas.append("Detalhes de um comando: `!wiki <comando>` — ex: `!wiki daily`")
+            return "\n".join(linhas)
+    return ""
+
+
+def texto_wiki(termo=""):
+    """Texto da wiki, usado pelo !wiki e pelo /wiki. Nunca devolve vazio."""
+    termo_norm = _wiki_normalizar(termo)
+    if not termo_norm:
+        total = len(_wiki_todos())
+        linhas = [
+            f"**📖 Wiki do Brasil Origins — {total} comandos**",
+            "Usa `!wiki <categoria>` para ver os comandos de uma categoria, ou `!wiki <comando>` para ver os detalhes de um comando. Também funciona com `/wiki`.",
+            "",
+        ]
+        for chave, titulo, entradas in WIKI_CATEGORIAS:
+            # "ia" é também o nome do comando !ia — no índice mostra o atalho
+            # !wiki memoria, senão o índice levaria ao detalhe do comando.
+            mostrar = "memoria" if chave == "ia" else chave
+            linhas.append(f"**{titulo}** ({len(entradas)}) — `!wiki {mostrar}`")
+        linhas.append("")
+        linhas.append("Exemplos: `!wiki economia` • `!wiki daily` • `!wiki moderacao`")
+        return "\n".join(linhas)
+    comando = _wiki_achar_comando(termo_norm)
+    if comando:
+        return _wiki_detalhe(comando)
+    chaves = [c for c, _, _ in WIKI_CATEGORIAS]
+    if termo_norm in chaves:
+        return _wiki_categoria(termo_norm)
+    if termo_norm in WIKI_ALIASES:
+        return _wiki_categoria(WIKI_ALIASES[termo_norm])
+    achados = [
+        e for e in _wiki_todos()
+        if termo_norm in _wiki_normalizar(e["nome"]) or termo_norm in _wiki_normalizar(e["desc"])
+    ]
+    if len(achados) == 1:
+        return _wiki_detalhe(achados[0])
+    if achados:
+        linhas = [f"**📖 Wiki — achei {len(achados)} comando(s) com \"{termo.strip()}\":**"]
+        for e in achados[:10]:
+            linhas.append(f"`!{e['nome']}` — {e['desc']}")
+        linhas.append("Detalhes: `!wiki <comando>`")
+        return "\n".join(linhas)
+    return (
+        f"Não achei nenhum comando com \"{termo.strip()}\" na wiki 🙂\n"
+        "Vê todas as categorias com `!wiki` — ex: `!wiki economia`, `!wiki diversao`, `!wiki moderacao`."
     )
 
 
@@ -1790,6 +2002,12 @@ def texto_ajuda():
 async def ajuda(ctx):
     """Mostra os comandos do bot."""
     await ctx.send(texto_ajuda())
+
+
+@bot.command(name="wiki")
+async def wiki(ctx, *, termo: str = ""):
+    """!wiki — wiki com todos os comandos. !wiki <categoria> ou !wiki <comando>."""
+    await ctx.send(texto_wiki(termo))
 
 
 @bot.command(name="ip")
@@ -3817,6 +4035,11 @@ async def on_message(message):
 @bot.tree.command(name="ajuda", description="Mostra todos os comandos do bot")
 async def slash_ajuda(interaction: discord.Interaction):
     await interaction.response.send_message(texto_ajuda())
+
+
+@bot.tree.command(name="wiki", description="Wiki: mostra todos os comandos, por categoria ou por comando")
+async def slash_wiki(interaction: discord.Interaction, termo: str = ""):
+    await interaction.response.send_message(texto_wiki(termo))
 
 
 @bot.tree.command(name="ip", description="IP e porta do servidor Minecraft")

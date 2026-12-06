@@ -7,6 +7,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 ## O que ele já faz
 
 - `!ajuda` — lista os comandos
+- `!wiki` — wiki com todos os 89 comandos por categoria (`!wiki economia`, `!wiki moderacao`...), ou os detalhes de um comando (`!wiki daily`); também funciona com `/wiki`
 - `!ip` — IP `bosmp.bedrock.net.br` e porta `20273`
 - `!site` — https://brasilorigins.pages.dev
 - `!discord` — convite https://discord.gg/sT9xtzjyUD
