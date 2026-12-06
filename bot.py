@@ -1320,17 +1320,49 @@ async def foto_cmd(ctx, *, descricao: str = ""):
         await ctx.send("Não posso gerar esse tipo de foto.")
         return
     await ctx.send(f"🎨 Gerando sua foto: *{descricao}* ...")
+    dados = None
+    # 1º tenta o Gemini (usa a mesma chave da IA do bot, sem serviço novo).
+    if GEMINI_API_KEY:
+        def _gerar_gemini():
+            modelos_img = ["gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation"]
+            for nome_modelo in modelos_img:
+                try:
+                    modelo_img = genai.GenerativeModel(nome_modelo)
+                    resp = modelo_img.generate_content(
+                        descricao,
+                        generation_config={"response_modalities": ["TEXT", "IMAGE"]},
+                    )
+                    for parte in getattr(resp, "parts", []) or []:
+                        inline = getattr(parte, "inline_data", None)
+                        if inline and getattr(inline, "data", None):
+                            return inline.data
+                except Exception as erro_img:
+                    print(f"Foto Gemini {nome_modelo} falhou: {erro_img}")
+            return None
+        try:
+            dados = await asyncio.to_thread(_gerar_gemini)
+        except Exception as erro:
+            print(f"Erro ao gerar foto no Gemini: {erro}")
+    # 2º tenta o Pollinations (grátis, mas tem limite de 1 foto a cada 45s por IP).
+    if not dados:
+        try:
+            import urllib.parse, urllib.request
+            url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(descricao)
+            def _baixar():
+                req = urllib.request.Request(url, headers={"User-Agent": "BrasilOriginsBot/1.0"})
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    return resp.read()
+            dados = await asyncio.to_thread(_baixar)
+            if dados and len(dados) < 1000:
+                dados = None
+        except Exception as erro:
+            print(f"Erro ao gerar foto no Pollinations: {erro}")
+            dados = None
+    if not dados:
+        await ctx.send("Não consegui gerar a foto agora, tenta de novo em um pouquinho 🙂")
+        return
     try:
-        import urllib.parse, urllib.request, io
-        url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(descricao)
-        def _baixar():
-            req = urllib.request.Request(url, headers={"User-Agent": "BrasilOriginsBot/1.0"})
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                return resp.read()
-        dados = await asyncio.to_thread(_baixar)
-        if not dados or len(dados) < 1000:
-            await ctx.send("Não consegui gerar a foto agora, tenta de novo 🙂")
-            return
+        import io
         arquivo = discord.File(io.BytesIO(dados), filename="foto.png")
         await ctx.send(f"🎨 Foto gerada por {ctx.author.mention}: *{descricao}*", file=arquivo)
     except Exception as erro:
