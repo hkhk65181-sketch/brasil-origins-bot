@@ -1,0 +1,117 @@
+# Bot do Brasil Origins — Discord
+
+Bot oficial do servidor, feito com discord.py (Python).
+Ele **não** usa a conta `@brasilorigins` — ele tem a conta própria dele,
+então não corre risco de banimento por usar conta de usuário como bot.
+
+## O que ele já faz
+
+- `!ajuda` — lista os comandos
+- `!ip` — IP `bosmp.bedrock.net.br` e porta `20273`
+- `!site` — https://brasilorigins.pages.dev
+- `!discord` — convite https://discord.gg/sT9xtzjyUD
+- `!regras` — regras básicas
+- `!ia <pergunta>` — pergunta para a IA do bot (ex: `!ia como eu entro no servidor?`)
+- Quando marcam ele, ele responde com a IA — conversa de verdade, lembra o contexto do canal, sabe as infos do Brasil Origins
+- Dá boas-vindas para quem entrar (no canal `#boas-vindas`, se existir)
+
+## Memória
+
+- `!lembrar <coisa>` — salva uma memória, ex: `!lembrar o evento é sábado às 20h`
+- Também funciona escrever `lembra que ...`, `guarda que ...` ou `anota que ...`
+- `!memorias` — lista as memórias salvas
+- `!esquecer <número>` — apaga uma memória
+- A IA usa as memórias salvas quando responde. Elas ficam no arquivo `memorias.json`, na mesma pasta do bot — enquanto o bot estiver online, ele lembra. Se fizer um deploy novo no Railway, as memórias voltam para a versão que está salva no GitHub.
+
+## Setup — criar/refazer canais e criar/modificar cargos
+
+- `!setup` — só quem tem permissão de **Gerenciar Servidor**. Mostra uma lista para escolher qual chat vai ser o canal de setup dela.
+- `!setup #canal` — define direto aquele canal como setup.
+- No canal de setup, ela posta um painel com 4 botões (só a staff consegue usar):
+  - **Criar canal** — cria um canal de texto ou de voz, com categoria opcional
+  - **Refazer canal** — escolhe um canal, apaga ele e cria um novo igual, com as mesmas permissões
+  - **Criar cargo** — cria um cargo novo, com nome e cor
+  - **Modificar cargo** — escolhe um cargo e muda o nome e a cor dele
+
+Para isso funcionar, o bot precisa das permissões **Gerenciar Canais** e **Gerenciar Cargos** no servidor, e o cargo do bot precisa estar acima dos cargos que ele vai mexer, na lista de cargos do servidor. Marca essas permissões no **OAuth2 > URL Generator** quando convidar o bot de novo, ou nas configurações do servidor, no cargo do bot.
+
+## A IA dele
+
+O bot usa o **Gemini 2.5 Flash**, do Google — uma IA boa e rápida em
+português. A chave é grátis no plano do Google AI Studio, com limite
+de uso por dia/minuto. Se passar do limite, o bot avisa que travou e
+volta depois — ele não para de funcionar, os comandos `!ip`, `!site`
+etc. continuam.
+
+Para ligar a IA:
+
+1. Abre https://aistudio.google.com/app/apikey e loga com a conta Google
+2. Clica em **Create API key** e copia a chave
+3. Coloca no `.env`, junto com o token do Discord:
+
+```
+DISCORD_TOKEN=cola_o_token_aqui
+GEMINI_API_KEY=cola_a_chave_da_ia_aqui
+```
+
+**NUNCA manda a chave da IA no chat, igual ao token do Discord.**
+Quem tiver ela pode usar a sua cota da IA.
+
+Sem a `GEMINI_API_KEY`, o bot liga normal, mas só com as respostas
+prontas — ele mesmo avisa que a IA tá desligada.
+
+## Passo 1 — Criar o bot no Discord (você faz, precisa da sua conta)
+
+1. Abre https://discord.com/developers/applications e loga
+2. Clica em **New Application**, dá um nome (ex: `Brasil Origins Bot`) e cria
+3. No menu da esquerda, vai em **Bot**
+   - Clica em **Reset Token** e copia o token
+   - **NUNCA manda esse token no chat, nem cola no site.** Quem tiver ele controla o bot.
+   - Ativa **Message Content Intent** (e **Server Members Intent**, para as boas-vindas)
+4. No menu, vai em **OAuth2 > URL Generator**
+   - Em **Scopes**, marca `bot`
+   - Em **Bot Permissions**, marca: Send Messages, Read Message History, Embed Links, Add Reactions
+   - Copia a URL gerada embaixo, abre ela no navegador e escolhe o servidor **Brasil Origins #500** para convidar o bot
+
+## Passo 2 — Rodar o bot
+
+No computador ou celular com Python:
+
+```bash
+pip install -U discord.py python-dotenv
+```
+
+Cria um arquivo chamado `.env` na mesma pasta do `bot.py`, com:
+
+```
+DISCORD_TOKEN=cola_o_token_aqui
+```
+
+Depois roda:
+
+```bash
+python bot.py
+```
+
+Se aparecer `Bot online como ...`, deu certo. Enquanto o computador/celular
+estiver ligado e o `bot.py` rodando, o bot fica online.
+
+## Passo 3 — Deixar online 24h (opcional)
+
+Rodar no seu PC só deixa ele online enquanto o PC estiver ligado.
+Para ficar 24h, hospeda o código num serviço como Railway, Render ou Replit,
+colocando o `DISCORD_TOKEN` nas variáveis de ambiente do serviço
+(nunca no código e nunca no chat).
+
+## Arquivos
+
+- `bot.py` — o código do bot
+- `requirements.txt` — as bibliotecas que ele precisa
+- `.env` — **você cria**, com o token (não vai junto com o código)
+
+## Para mudar depois
+
+- Nome do bot: muda no Developer Portal, na aplicação
+- Foto do bot: em **Bot**, no Developer Portal
+- Comandos e respostas: edita o `bot.py` — me fala o que você quer que ele
+  responda que eu ajusto o código
