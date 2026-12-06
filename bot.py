@@ -1032,6 +1032,9 @@ async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
     print("IA:", "ligada" if ia_modelo else "desligada")
     print(f"Memórias salvas: {len(memorias)}")
+    if not getattr(bot, "_loop_agendamentos_iniciado", False):
+        bot._loop_agendamentos_iniciado = True
+        asyncio.create_task(_loop_agendamentos())
     await bot.change_presence(
         activity=discord.Game(name="Brasil Origins | !ajuda")
     )
@@ -1158,6 +1161,8 @@ async def ajuda(ctx):
         "`!avisos [@alguém]` — lista os avisos\n"
         "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
         "`!sorteio <minutos> <prêmio>` — sorteio com reação (só staff)\n"
+        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"
+        "`!agendamentos` — lista agendamentos | `!cancelar_agendamento <n>` — cancela\n"
         "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n\n"
@@ -1417,7 +1422,11 @@ async def top_cmd(ctx):
 async def warn_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
     """!warn @alguém <motivo> — avisa um player (só staff)."""
     if not pode_agir_sobre(ctx.author, membro):
-        await ctx.send("Você não pode avisar essa pessoa — o cargo dela é maior ou igual ao seu.")
+        numero_alvo, nome_alvo = nivel_autoridade(membro)
+        if numero_alvo >= 900:
+            await ctx.send(f"Você não pode avisar {membro.display_name} — ele é {nome_alvo}, só quem tem cargo maior que ele pode.")
+        else:
+            await ctx.send("Você não pode avisar essa pessoa — o cargo dela é maior ou igual ao seu.")
         return
     chave = str(membro.id)
     lista = avisos_dados.get(chave, [])
@@ -1444,7 +1453,11 @@ async def avisos_cmd(ctx, membro: discord.Member = None):
 async def mute_cmd(ctx, membro: discord.Member, minutos: int = 10, *, motivo: str = "sem motivo"):
     """!mute @alguém <minutos> — silencia (só staff)."""
     if not pode_agir_sobre(ctx.author, membro):
-        await ctx.send("Você não pode silenciar essa pessoa — o cargo dela é maior ou igual ao seu.")
+        numero_alvo, nome_alvo = nivel_autoridade(membro)
+        if numero_alvo >= 900:
+            await ctx.send(f"Você não pode silenciar {membro.display_name} — ele é {nome_alvo}, só quem tem cargo maior que ele pode.")
+        else:
+            await ctx.send("Você não pode silenciar essa pessoa — o cargo dela é maior ou igual ao seu.")
         return
     try:
         await membro.timeout(discord.utils.utcnow() + __import__("datetime").timedelta(minutes=minutos), reason=motivo)
@@ -1458,7 +1471,11 @@ async def mute_cmd(ctx, membro: discord.Member, minutos: int = 10, *, motivo: st
 async def kick_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
     """!kick @alguém — expulsa (só staff)."""
     if not pode_agir_sobre(ctx.author, membro):
-        await ctx.send("Você não pode expulsar essa pessoa — o cargo dela é maior ou igual ao seu.")
+        numero_alvo, nome_alvo = nivel_autoridade(membro)
+        if numero_alvo >= 900:
+            await ctx.send(f"Você não pode expulsar {membro.display_name} — ele é {nome_alvo}, só quem tem cargo maior que ele pode.")
+        else:
+            await ctx.send("Você não pode expulsar essa pessoa — o cargo dela é maior ou igual ao seu.")
         return
     await membro.kick(reason=motivo)
     await ctx.send(f"👢 {membro.display_name} foi expulso: {motivo}")
@@ -1469,7 +1486,11 @@ async def kick_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
 async def ban_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
     """!ban @alguém — bane (só staff)."""
     if not pode_agir_sobre(ctx.author, membro):
-        await ctx.send("Você não pode banir essa pessoa — o cargo dela é maior ou igual ao seu.")
+        numero_alvo, nome_alvo = nivel_autoridade(membro)
+        if numero_alvo >= 900:
+            await ctx.send(f"Você não pode banir {membro.display_name} — ele é {nome_alvo}, só quem tem cargo maior que ele pode.")
+        else:
+            await ctx.send("Você não pode banir essa pessoa — o cargo dela é maior ou igual ao seu.")
         return
     await membro.ban(reason=motivo)
     await ctx.send(f"🔨 {membro.display_name} foi banido: {motivo}")
@@ -1505,6 +1526,136 @@ async def sorteio_cmd(ctx, minutos: int = 10, *, premio: str = "prêmio"):
         await ctx.send(f"🎉 O ganhador do sorteio **{premio}** é {ganhador.mention}! Parabéns!")
 
     asyncio.create_task(_sortear())
+
+
+# --- Mensagens agendadas -------------------------------------------------
+# !agendar amanhã 07:00 | @everyone revive
+# O bot guarda em agendamentos.json e manda na hora, mesmo que reinicie
+# (desde que o deploy não apague o arquivo — igual às memórias).
+ARQUIVO_AGENDAMENTOS = os.path.join(PASTA_DADOS, "agendamentos.json")
+agendamentos = carregar_json(ARQUIVO_AGENDAMENTOS, [])
+try:
+    from zoneinfo import ZoneInfo
+    FUSO_BR = ZoneInfo("America/Sao_Paulo")
+except Exception:
+    FUSO_BR = None
+
+
+def _parse_quando(texto):
+    """'amanhã 07:00', 'hoje 07:00', '07:00', '06/12 07:00' -> datetime."""
+    texto = (texto or "").strip().lower()
+    agora = datetime.now(FUSO_BR) if FUSO_BR else datetime.now()
+    partes = texto.split()
+    if not partes:
+        return None
+    dia = agora.date()
+    hora_txt = partes[-1]
+    if partes[0] == "amanhã" or partes[0] == "amanha":
+        dia = dia + timedelta(days=1)
+    elif partes[0] == "hoje":
+        pass
+    elif "/" in partes[0]:
+        try:
+            d, m = [int(x) for x in partes[0].split("/")[:2]]
+            ano = agora.year
+            if len(partes[0].split("/")) == 3:
+                ano = int(partes[0].split("/")[2])
+            dia = datetime(ano, m, d).date()
+        except Exception:
+            return None
+    try:
+        h, mi = [int(x) for x in hora_txt.split(":")]
+        quando = datetime(dia.year, dia.month, dia.day, h, mi)
+        if FUSO_BR:
+            quando = quando.replace(tzinfo=FUSO_BR)
+    except Exception:
+        return None
+    if quando <= agora and partes[0] not in ("amanhã", "amanha") and "/" not in partes[0]:
+        # "07:00" e já passou hoje -> amanhã.
+        quando = quando + timedelta(days=1)
+    return quando
+
+
+async def _loop_agendamentos():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            agora = datetime.now(FUSO_BR) if FUSO_BR else datetime.now()
+            mudou = False
+            for ag in list(agendamentos):
+                try:
+                    quando = datetime.fromisoformat(ag["quando"])
+                except Exception:
+                    continue
+                if quando <= agora:
+                    canal = bot.get_channel(ag["canal_id"])
+                    if canal:
+                        texto = ag["texto"]
+                        if "@everyone" in texto or "@here" in texto:
+                            await canal.send(texto, allowed_mentions=discord.AllowedMentions(everyone=True))
+                        else:
+                            await canal.send(texto)
+                    agendamentos.remove(ag)
+                    mudou = True
+            if mudou:
+                salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
+        except Exception as erro:
+            print(f"Erro no loop de agendamentos: {erro}")
+        await asyncio.sleep(30)
+
+
+@bot.command(name="agendar")
+@commands.has_permissions(manage_guild=True)
+async def agendar_cmd(ctx, *, resto: str = ""):
+    """!agendar amanhã 07:00 | mensagem — agenda uma mensagem (só staff)."""
+    if "|" not in resto:
+        await ctx.send(
+            "Usa assim: `!agendar amanhã 07:00 | @everyone revive`\n"
+            "Vale também: `hoje 18:00`, `07:00` (amanhã se já passou) ou `06/12 07:00`."
+        )
+        return
+    quando_txt, mensagem = [p.strip() for p in resto.split("|", 1)]
+    quando = _parse_quando(quando_txt)
+    if not quando or not mensagem:
+        await ctx.send("Não entendi a data/hora. Ex: `!agendar amanhã 07:00 | @everyone revive`")
+        return
+    agendamentos.append({
+        "id": len(agendamentos) + 1,
+        "canal_id": ctx.channel.id,
+        "autor": ctx.author.display_name,
+        "texto": mensagem,
+        "quando": quando.isoformat(),
+    })
+    salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
+    await ctx.send(
+        f"📅 Agendado para **{quando.strftime('%d/%m/%Y às %H:%M')}** neste canal:\n{mensagem}"
+    )
+
+
+@bot.command(name="agendamentos")
+@commands.has_permissions(manage_guild=True)
+async def agendamentos_cmd(ctx):
+    """!agendamentos — lista as mensagens agendadas."""
+    if not agendamentos:
+        await ctx.send("Não tem nenhuma mensagem agendada.")
+        return
+    linhas = []
+    for i, ag in enumerate(agendamentos, 1):
+        quando = datetime.fromisoformat(ag["quando"])
+        linhas.append(f"**{i}.** {quando.strftime('%d/%m %H:%M')} — {ag['texto'][:80]} (por {ag.get('autor', '?')})")
+    await ctx.send("📅 **Mensagens agendadas**\n" + "\n".join(linhas))
+
+
+@bot.command(name="cancelar_agendamento")
+@commands.has_permissions(manage_guild=True)
+async def cancelar_agendamento_cmd(ctx, numero: int = 0):
+    """!cancelar_agendamento <número> — cancela um agendamento."""
+    if numero < 1 or numero > len(agendamentos):
+        await ctx.send("Número inválido. Vê a lista com `!agendamentos`.")
+        return
+    ag = agendamentos.pop(numero - 1)
+    salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
+    await ctx.send(f"Agendamento cancelado: {ag['texto'][:80]}")
 
 
 @bot.command(name="ia")

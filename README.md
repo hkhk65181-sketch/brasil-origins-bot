@@ -30,6 +30,8 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Moderação:** `!warn @alguém <motivo>`, `!avisos`, `!mute @alguém <minutos>`, `!kick @alguém`, `!ban @alguém` — só staff, e sempre respeitando a hierarquia.
 - **Sorteio:** `!sorteio <minutos> <prêmio>` — cria um sorteio com reação 🎉 e sorteia um participante no final (só staff).
 - **Fotos:** `!foto <descrição>` — gera uma foto/imagem com IA, ex: `!foto um dragão roxo no céu`. Só Administrador (e o dono) pode usar.
+- **Mensagens agendadas:** `!agendar amanhã 07:00 | @everyone revive` — o bot manda a mensagem na hora marcada, no canal onde você agendou. Vale `hoje 18:00`, `07:00` ou `06/12 07:00`. `!agendamentos` lista, `!cancelar_agendamento <número>` cancela.
+- **Proteção de ADM:** ninguém consegue punir (warn/mute/kick/ban) um Administrador — só quem tem cargo maior que ele. O bot obedece o ADM, e só desobedece se o alvo tiver cargo maior que o de quem pediu.
 
 - A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
 - Ela reconhece nick por parte do nome: `lotuz` acha `Hk lotuz.bbmodel`. Também tem o comando `!player <nick>` para ver as infos de um player.
