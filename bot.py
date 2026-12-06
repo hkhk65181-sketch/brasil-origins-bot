@@ -487,12 +487,11 @@ INSTRUCAO_IA = (
     "usa o apelido, o nick e o usuário que te passarem no contexto — "
     "um apelido pode ser só parte do nome, ex: 'lotuz' é o "
     "'Hk lotuz.bbmodel'. Não inventa IP, preço, data "
-    "de evento ou regra que não te passaram. Não faz parceria "
-    "sozinho e não promete nada em nome da staff — se pedirem "
-    "parceria, diz para falar com a staff. Dentro de um ticket, você "
-    "conversa direto com a pessoa: se for parceria, pergunta o nome "
-    "do servidor dela, quantos membros tem e o que ela oferece, anota "
-    "tudo e diz que a staff vai ver; se for suporte, tenta resolver "
+    "de evento ou regra que não te passaram. Nunca aceita nem recusa "
+    "parceria sozinho: dentro de um ticket de parceria o sistema já "
+    "pergunta nome, membros e oferta e só aceita com no mínimo 50 "
+    "membros — você não promete nada em nome da staff. Dentro de um "
+    "ticket, você conversa direto com a pessoa: se for suporte, tenta resolver "
     "e, se não souber, diz que a staff vai ajudar. NUNCA manda falar com "
     "a staff para mudar nome de canal ou cargo: se quem pediu é "
     "dono ou administrador, isso é trabalho seu, você mesma faz. "
@@ -702,6 +701,119 @@ def eh_ticket(canal):
     return bool(cat and cat.name.lower() == cfg.get("categoria", "Tickets").lower())
 
 
+# --- Parceria: só aceita com nome + oferta + no mínimo 50 membros --------
+ARQUIVO_PARCERIAS = os.path.join(PASTA_DADOS, "parcerias.json")
+parcerias = carregar_json(ARQUIVO_PARCERIAS, {})
+MIN_MEMBROS_PARCERIA = 50
+
+
+def _numero_membros(texto):
+    """Extrai o número de membros de uma mensagem, ex: 'tem 80 membros'."""
+    import re
+    m = re.search(r"(\d{1,6})\s*(membros?|players?|jogadores?|pessoas?)", texto.lower())
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(?:tem|temos|somos|conta com|com)\s+(\d{1,6})", texto.lower())
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _estado_parceria(canal_id):
+    return parcerias.get(str(canal_id), {})
+
+
+def _salvar_parceria(canal_id, estado):
+    parcerias[str(canal_id)] = estado
+    salvar_json(ARQUIVO_PARCERIAS, parcerias)
+
+
+async def processar_parceria_ticket(message):
+    """Conversa da parceria dentro do ticket: pergunta nome, membros e oferta,
+    e só aceita se tiver nome, oferta e no mínimo 50 membros.
+    Retorna True quando respondeu (a IA não precisa falar)."""
+    canal = message.channel
+    estado = _estado_parceria(canal.id)
+    texto = message.content.strip()
+    if estado.get("decidido"):
+        return False  # já decidido: deixa a IA/staff conversarem
+
+    etapa = estado.get("etapa", 0)
+    if etapa == 0:
+        # Primeira resposta: nome do servidor (e já aproveita o nº de membros, se mandou junto)
+        estado["nome"] = texto[:80]
+        n = _numero_membros(texto)
+        if n is not None:
+            estado["membros"] = n
+            etapa = 2 if n >= MIN_MEMBROS_PARCERIA else 1
+        else:
+            etapa = 1
+        if etapa == 1 and n is not None and n < MIN_MEMBROS_PARCERIA:
+            estado["decidido"] = True
+            estado["aceito"] = False
+            _salvar_parceria(canal.id, estado)
+            await canal.send(
+                f"❌ **Parceria recusada.** O servidor **{estado['nome']}** tem só "
+                f"**{n} membros** — pra fazer parceria com o Brasil Origins precisa "
+                f"de no mínimo **{MIN_MEMBROS_PARCERIA} membros**. Quando crescer, "
+                "abre outro ticket que a gente vê de novo 🙂"
+            )
+            return True
+        estado["etapa"] = etapa
+        _salvar_parceria(canal.id, estado)
+        if etapa == 1:
+            await canal.send(f"Beleza, servidor **{estado['nome']}** anotado ✅ Quantos membros ele tem?")
+        else:
+            await canal.send(
+                f"Beleza, servidor **{estado['nome']}** com **{n} membros** ✅ "
+                "O que você oferece na parceria? Manda também o convite do seu servidor (discord.gg/...) 🙂"
+            )
+        return True
+
+    if etapa == 1:
+        n = _numero_membros(texto)
+        if n is None:
+            await canal.send("Não entendi quantos membros tem — me diz só o número, tipo `80 membros` 🙂")
+            return True
+        estado["membros"] = n
+        if n < MIN_MEMBROS_PARCERIA:
+            estado["decidido"] = True
+            estado["aceito"] = False
+            _salvar_parceria(canal.id, estado)
+            await canal.send(
+                f"❌ **Parceria recusada.** O servidor **{estado.get('nome', 'seu servidor')}** tem só "
+                f"**{n} membros** — pra fazer parceria com o Brasil Origins precisa "
+                f"de no mínimo **{MIN_MEMBROS_PARCERIA} membros**. Quando crescer, "
+                "abre outro ticket que a gente vê de novo 🙂"
+            )
+            return True
+        estado["etapa"] = 2
+        _salvar_parceria(canal.id, estado)
+        await canal.send(
+            f"✅ **{n} membros** — passou no mínimo de {MIN_MEMBROS_PARCERIA}! "
+            "O que você oferece na parceria? Manda também o convite do seu servidor (discord.gg/...) 🙂"
+        )
+        return True
+
+    # etapa 2: oferta (e convite, se mandou)
+    estado["oferta"] = texto[:500]
+    estado["decidido"] = True
+    estado["aceito"] = True
+    _salvar_parceria(canal.id, estado)
+    cfg = config_ticket()
+    cargo = ""
+    if cfg.get("cargo_suporte_id"):
+        cargo = f" <@&{cfg['cargo_suporte_id']}>"
+    await canal.send(
+        f"✅ **Parceria aceita!**\n"
+        f"**Servidor:** {estado.get('nome')}\n"
+        f"**Membros:** {estado.get('membros')}\n"
+        f"**Oferece:** {estado.get('oferta')}\n\n"
+        f"A staff já foi avisada e vai combinar os detalhes com você 🙂{cargo}"
+    )
+    return True
+
+
 async def criar_ticket(guild, membro, tipo, motivo=""):
     """Cria um canal privado de ticket para o membro."""
     cfg = config_ticket()
@@ -732,7 +844,8 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
             f"**Motivo:** {motivo or 'não informado'}\n\n"
             "Eu vou conversando com você aqui e a staff também vê tudo. "
             "Se for parceria, me conta o nome do seu servidor, quantos "
-            "membros tem e o que você oferece — eu anoto e chamo a staff."
+            "membros tem e o que você oferece. Pra parceria ser aceita "
+            "precisa ter **no mínimo 50 membros** no servidor."
         ),
         color=discord.Color.green(),
     )
@@ -1249,11 +1362,13 @@ async def ajuda(ctx):
         "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
 
         "`!agendamentos` — lista agendamentos | `!cancelar_agendamento <n>` — cancela\n"
-        "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"
+        "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"        "`!topico <titulo>` — cria um tópico neste canal | `!topicos` — lista os tópicos\n"
+
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
-        "Dentro de um ticket eu converso com você direto, sem precisar me marcar."
+        "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
+        "Parceria só é aceita com no mínimo 50 membros no servidor."
     )
     await ctx.send(texto)
 
@@ -1376,6 +1491,41 @@ async def fechar_cmd(ctx):
         await ctx.channel.delete(reason=f"Ticket fechado por {ctx.author}")
     except Exception:
         pass
+
+
+@bot.command(name="topico")
+@commands.has_permissions(manage_messages=True)
+async def topico_cmd(ctx, *, titulo: str = ""):
+    """!topico <titulo> — cria um tópico (thread) neste canal, ou um post se for fórum."""
+    titulo = titulo.strip()
+    if not titulo:
+        await ctx.send("Escreve o título do tópico, ex: `!topico Sugestões de eventos`")
+        return
+    try:
+        if isinstance(ctx.channel, discord.ForumChannel):
+            thread = await ctx.channel.create_thread(name=titulo[:100], content=f"Tópico criado por {ctx.author.mention} 🙂")
+            await ctx.send(f"Tópico criado: {thread.mention} ✅")
+        elif isinstance(ctx.channel, discord.TextChannel):
+            thread = await ctx.channel.create_thread(
+                name=titulo[:100], type=discord.ChannelType.public_thread, auto_archive_duration=1440,
+            )
+            await thread.send(f"Tópico **{titulo}** criado por {ctx.author.mention} 🙂")
+            await ctx.send(f"Tópico criado: {thread.mention} ✅")
+        else:
+            await ctx.send("Não dá pra criar tópico nesse tipo de canal 🙂")
+    except Exception as erro:
+        await ctx.send(f"Não consegui criar o tópico: {erro}")
+
+
+@bot.command(name="topicos")
+async def topicos_cmd(ctx):
+    """!topicos — lista os tópicos abertos neste canal."""
+    threads = getattr(ctx.channel, "threads", [])
+    if not threads:
+        await ctx.send("Não tem tópico aberto aqui 🙂 Cria um com `!topico <titulo>`")
+        return
+    linhas = [f"• {t.mention} — {t.name}" for t in threads[:20]]
+    await ctx.send("🧵 **Tópicos abertos aqui:**\n" + "\n".join(linhas))
 
 
 @bot.command(name="player")
@@ -2020,6 +2170,8 @@ async def on_message(message):
             for t in TIPOS_TICKET:
                 if t in message.channel.topic.lower():
                     tipo_ticket = t
+        if tipo_ticket == "parceria" and await processar_parceria_ticket(message):
+            return
         async with message.channel.typing():
             resposta = await responder_com_ia(
                 message.channel.id,
