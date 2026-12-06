@@ -1235,7 +1235,7 @@ async def ajuda(ctx):
         "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
         "`!sorteio <minutos> <prêmio>` — sorteio com reação (só staff)\n"
         "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"
-        "`!regras` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
+        "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
 
         "`!agendamentos` — lista agendamentos | `!cancelar_agendamento <n>` — cancela\n"
         "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"
@@ -1849,9 +1849,9 @@ async def proibir_cmd(ctx, *, texto: str = ""):
         await ctx.send("Isso já tá anotado como regra 🙂")
 
 
-@bot.command(name="regras")
+@bot.command(name="regras_bot")
 async def regras_cmd(ctx):
-    """!regras — lista as proibições salvas."""
+    """!regras_bot — lista as proibições salvas."""
     if not regras:
         await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
         return
@@ -1864,7 +1864,7 @@ async def regras_cmd(ctx):
 async def esquecer_regra_cmd(ctx, numero: int = 0):
     """!esquecer_regra <número> — apaga uma regra (só staff)."""
     if numero < 1 or numero > len(regras):
-        await ctx.send("Número inválido. Vê a lista com `!regras`.")
+        await ctx.send("Número inválido. Vê a lista com `!regras_bot`.")
         return
     regra = regras.pop(numero - 1)
     salvar_json(ARQUIVO_REGRAS, regras)
