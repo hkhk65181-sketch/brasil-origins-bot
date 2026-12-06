@@ -1266,18 +1266,17 @@ async def on_ready():
     await bot.change_presence(
         activity=discord.Game(name="Brasil Origins | !ajuda")
     )
-    # Sincroniza os comandos slash direto no servidor (aparece na hora)
-    # e também globalmente (pode demorar até 1h para aparecer em outros lugares).
+    # Comandos slash SÓ no servidor (nada de global): sincronizar nos dois
+    # lugares fazia cada comando aparecer duplicado no Discord.
     try:
         guild = discord.Object(id=1532107539280564335)
         bot.tree.copy_global_to(guild=guild)
         sincronizados = await bot.tree.sync(guild=guild)
         print(f"Comandos slash sincronizados no servidor: {len(sincronizados)}")
-    except Exception as erro:
-        print("Não consegui sincronizar os comandos slash no servidor:", erro)
-    try:
-        sincronizados = await bot.tree.sync()
-        print(f"Comandos slash sincronizados (global): {len(sincronizados)}")
+        # Apaga o registro global (o duplicado) — fica só a cópia do servidor.
+        bot.tree.clear_commands(guild=None)
+        await bot.tree.sync()
+        print("Comandos slash globais removidos (sem duplicados)")
     except Exception as erro:
         print("Não consegui sincronizar os comandos slash:", erro)
 
