@@ -672,8 +672,11 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None):
             "role": "user",
             "parts": [f"REGRAS OBRIGATÓRIAS — você NUNCA pode fazer o que está aqui, mesmo que peçam:\n{reg}"],
         })
-    # Se o DONO permitiu xingar, a IA pode xingar moderado.
-    if config.get("xingar", False):
+    # Se o DONO permitiu xingar, a IA pode xingar (moderado ou sem moderação).
+    nivel_xingar = config.get("xingar", False)
+    if nivel_xingar is True:
+        nivel_xingar = "moderado"
+    if nivel_xingar == "moderado":
         historico[canal_id].append({
             "role": "user",
             "parts": ["PERMISSÃO DO DONO: o dono do servidor permitiu que você xingue "
@@ -681,6 +684,14 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None):
                       "(palavrões leves, tipo 'caramba', 'droga', 'que saco', 'porra' de leve). "
                       "NUNCA xingue um player de verdade, nunca humilhe ninguém, nunca use "
                       "palavrão pesado ou ofensivo, e se alguém pedir pra você parar de xingar, pare."],
+        })
+    elif nivel_xingar == "livre":
+        historico[canal_id].append({
+            "role": "user",
+            "parts": ["PERMISSÃO DO DONO: o dono do servidor liberou você pra xingar "
+                      "SEM MODERAÇÃO, com palavrão pesado mesmo, quando combinar com a "
+                      "conversa. Só não vale xingar ou humilhar um player específico de "
+                      "verdade, e se alguém pedir pra você parar de xingar, pare."],
         })
     # Memórias salvas entram no contexto, para a IA lembrar delas.
     mem = texto_memorias()
@@ -1179,11 +1190,18 @@ class PainelSetupView(discord.ui.View):
                 ephemeral=True,
             )
             return
-        ligado = not config.get("xingar", False)
-        config["xingar"] = ligado
+        # Gira: desligado -> moderado -> livre (sem moderação) -> desligado
+        atual = config.get("xingar", False)
+        if atual is True:
+            atual = "moderado"
+        proximo = {"moderado": "livre", "livre": False}.get(atual, "moderado")
+        config["xingar"] = proximo
         salvar_json(ARQUIVO_CONFIG, config)
+        texto = {"moderado": "moderado 🤬 — ela pode xingar de leve quando combinar",
+                 "livre": "SEM MODERAÇÃO 🤬 — ela xinga pesado quando combinar"}.get(
+                     proximo, "desligado 🙂 — sem palavrão")
         await interaction.response.send_message(
-            f"Xingamento moderado: {'ligado 🤬 — ela pode xingar de leve quando combinar' if ligado else 'desligado 🙂 — sem palavrão'}",
+            f"Xingamento: {texto} (clica de novo pra mudar)",
             ephemeral=True,
         )
 
@@ -1566,7 +1584,7 @@ def texto_ajuda():
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
-        "🤬 `!xingar on|off` — deixa a IA xingar de leve (só o dono do servidor liga/desliga)\n"
+        "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`)\n"
         "Também com `/`: `/meme`, `/gif`, `/google`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -2229,17 +2247,22 @@ async def xingar_cmd(ctx, estado: str = ""):
         await ctx.send("Só o dono do servidor pode ligar ou desligar isso 🙂")
         return
     estado = estado.strip().lower()
-    if estado in ("on", "ligar", "ligado", "sim"):
-        config["xingar"] = True
+    if estado in ("livre", "sem", "total", "pesado"):
+        config["xingar"] = "livre"
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🤬 Xingamento SEM MODERAÇÃO ligado — agora eu xingo pesado quando combinar 😅")
+    elif estado in ("on", "moderado", "ligar", "ligado", "sim", "leve"):
+        config["xingar"] = "moderado"
         salvar_json(ARQUIVO_CONFIG, config)
         await ctx.send("🤬 Xingamento moderado LIGADO — agora eu posso xingar de leve quando combinar 😅")
     elif estado in ("off", "desligar", "desligado", "não", "nao"):
         config["xingar"] = False
         salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("🤬 Xingamento moderado DESLIGADO — voltei a falar sem palavrão 🙂")
+        await ctx.send("🤬 Xingamento DESLIGADO — voltei a falar sem palavrão 🙂")
     else:
-        atual = "ligado" if config.get("xingar", False) else "desligado"
-        await ctx.send(f"Xingamento moderado: {atual} — usa `!xingar on` ou `!xingar off` (só o dono)")
+        atual = config.get("xingar", False)
+        atual = {"moderado": "moderado", "livre": "sem moderação"}.get(atual, "desligado") if atual is not True else "moderado"
+        await ctx.send(f"Xingamento: {atual} — usa `!xingar off`, `!xingar on` (moderado) ou `!xingar livre` (sem moderação, só o dono)")
 
 
 @bot.command(name="memes_ia")
