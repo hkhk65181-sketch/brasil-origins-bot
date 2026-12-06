@@ -3502,7 +3502,7 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     await _enviar_resposta(ctx.send, resposta)
 
 
-@bot.command(name="lembrar")
+@bot.event
 async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
     if message.author.bot:
