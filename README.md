@@ -34,6 +34,8 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Regras ("não faça"):** quando você fala pra ela não fazer alguma coisa, vira regra salva e vale sempre — ela não volta a fazer. `!proibir <coisa>` cria uma regra, `!regras_bot` lista, `!esquecer_regra <número>` apaga.
 - **Tópicos:** `!topico <titulo>` cria um tópico (thread) no canal — ou um post, se o canal for um fórum. `!topicos` lista os tópicos abertos no canal.
 - **Parceria nos tickets:** dentro de um ticket de parceria, ela pergunta o nome do servidor, quantos membros tem e o que oferece. Só aceita se tiver **no mínimo 50 membros** — com menos, ela recusa e explica o motivo. Quando aceita, avisa a staff (cargo de suporte) no ticket.
+- **Economia (Origins Coins, estilo Lobão):** `!daily` (bônus diário com streak), `!saldo`, `!ranking`, `!transferir @user <qtd>`, `!transacoes`, `!job` / `!trabalhar` (mineiro, fazendeiro, pescador, construtor, caçador, cavaleiro), `!minerar`, `!caixa` (caixa misteriosa, 100 🪙), `!comprar cafe|energetico|ver` (loja e inventário), `!mines <aposta> <1-9>` (aposta, se não for a bomba dobra).
+- **Diversão e RP (estilo Lobão):** `!abracar`, `!beijar`, `!cafune`, `!cocegas`, `!soco`, `!tapa` (todos com @user), `!ppt <pedra|papel|tesoura>` contra o bot e `!velha @user` (jogo da velha com botões).
 - **Proteção de ADM:** ninguém consegue punir (warn/mute/kick/ban) um Administrador — só quem tem cargo maior que ele. O bot obedece o ADM, e só desobedece se o alvo tiver cargo maior que o de quem pediu.
 
 - A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`

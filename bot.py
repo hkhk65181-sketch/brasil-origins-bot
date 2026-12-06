@@ -1386,7 +1386,15 @@ async def ajuda(ctx):
         "`!avisos [@alguém]` — lista os avisos\n"
         "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
         "`!sorteio <minutos> <prêmio>` — sorteio com reação (só staff)\n"
-        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
+        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"        "\n**💰 Economia (Origins Coins):**\n"
+        "`!daily` — bônus diário | `!saldo` — seu saldo | `!ranking` — top 10\n"
+        "`!transferir @user <qtd>` — transfere moedas | `!transacoes` — histórico\n"
+        "`!job` — trabalhos | `!trabalhar` — trabalha e ganha | `!minerar` — acha minérios\n"
+        "`!caixa` — caixa misteriosa (100 🪙) | `!comprar cafe|energetico|ver` — loja\n"
+        "`!mines <aposta> <1-9>` — aposta, se não for a bomba dobra\n"
+        "\n**🎮 Diversão:**\n"
+        "`!abracar @user` `!beijar @user` `!cafune @user` `!cocegas @user` `!soco @user` `!tapa @user`\n"
+        "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
         "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
@@ -1639,6 +1647,367 @@ async def foto_cmd(ctx, *, descricao: str = ""):
     except Exception as erro:
         print(f"Erro ao gerar foto: {erro}")
         await ctx.send("Não consegui gerar a foto agora, tenta de novo em um pouquinho 🙂")
+
+
+# --- Economia: Origins Coins (estilo Lobão) ------------------------------
+ARQUIVO_ECONOMIA = os.path.join(PASTA_DADOS, "economia.json")
+economia = carregar_json(ARQUIVO_ECONOMIA, {})
+JOBS = {
+    "mineiro": (80, 150), "fazendeiro": (60, 120), "pescador": (70, 130),
+    "construtor": (90, 160), "caçador": (100, 180), "cavaleiro": (70, 140),
+}
+
+
+def _eco(user_id):
+    uid = str(user_id)
+    dados = economia.setdefault(uid, {"saldo": 0, "job": None, "streak": 0,
+                                      "ultimo_daily": "", "ultimo_work": 0,
+                                      "ultimo_minerar": 0, "transacoes": [], "inventario": {}})
+    return dados
+
+
+def _salvar_eco():
+    salvar_json(ARQUIVO_ECONOMIA, economia)
+
+
+def _dar_moedas(user_id, valor, motivo=""):
+    dados = _eco(user_id)
+    dados["saldo"] = dados.get("saldo", 0) + valor
+    if motivo:
+        dados.setdefault("transacoes", []).append(f"{'+' if valor >= 0 else ''}{valor} — {motivo}")
+        dados["transacoes"] = dados["transacoes"][-20:]
+    _salvar_eco()
+    return dados["saldo"]
+
+
+@bot.command(name="daily")
+async def daily_cmd(ctx):
+    """!daily — resgata o bônus diário de Origins Coins (com streak)."""
+    import datetime
+    dados = _eco(ctx.author.id)
+    hoje = datetime.date.today().isoformat()
+    if dados.get("ultimo_daily") == hoje:
+        await ctx.send("Você já resgatou o daily hoje 🙂 Volta amanhã!")
+        return
+    ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    dados["streak"] = dados.get("streak", 0) + 1 if dados.get("ultimo_daily") == ontem else 1
+    valor = 100 + min(dados["streak"] - 1, 7) * 25
+    dados["ultimo_daily"] = hoje
+    _dar_moedas(ctx.author.id, valor, f"daily (streak {dados['streak']} dias)")
+    await ctx.send(f"🎁 Daily resgatado: **{valor} Origins Coins**! Streak: {dados['streak']} dia(s) 🔥 Saldo: {dados['saldo']}")
+
+
+@bot.command(name="saldo")
+async def saldo_cmd(ctx, membro: discord.Member = None):
+    """!saldo [@user] — vê o saldo de Origins Coins."""
+    alvo = membro or ctx.author
+    dados = _eco(alvo.id)
+    await ctx.send(f"💰 {alvo.display_name}: **{dados.get('saldo', 0)} Origins Coins**" + (f" | Trabalho: {dados.get('job')}" if dados.get("job") else ""))
+
+
+@bot.command(name="ranking")
+async def ranking_cmd(ctx):
+    """!ranking — top 10 de Origins Coins do servidor."""
+    pares = sorted(((int(uid), d.get("saldo", 0)) for uid, d in economia.items()), key=lambda x: -x[1])[:10]
+    if not pares or pares[0][1] <= 0:
+        await ctx.send("Ninguém tem Origins Coins ainda 🙂 Resgata com `!daily`!")
+        return
+    linhas = []
+    for i, (uid, saldo) in enumerate(pares, 1):
+        membro = ctx.guild.get_member(uid)
+        linhas.append(f"**{i}.** {membro.display_name if membro else 'alguém'} — {saldo} 🪙")
+    await ctx.send("🏆 **Ranking de Origins Coins**\n" + "\n".join(linhas))
+
+
+@bot.command(name="transferir")
+async def transferir_cmd(ctx, membro: discord.Member, quantidade: int):
+    """!transferir @user <quantidade> — transfere Origins Coins."""
+    if membro.id == ctx.author.id:
+        await ctx.send("Você não pode transferir pra você mesmo 🙂")
+        return
+    if quantidade <= 0:
+        await ctx.send("A quantidade tem que ser maior que 0 🙂")
+        return
+    dados = _eco(ctx.author.id)
+    if dados.get("saldo", 0) < quantidade:
+        await ctx.send(f"Saldo insuficiente — você tem {dados.get('saldo', 0)} 🪙")
+        return
+    _dar_moedas(ctx.author.id, -quantidade, f"transferiu para {membro.display_name}")
+    _dar_moedas(membro.id, quantidade, f"recebeu de {ctx.author.display_name}")
+    await ctx.send(f"💸 {ctx.author.mention} transferiu **{quantidade} Origins Coins** para {membro.mention}!")
+
+
+@bot.command(name="transacoes")
+async def transacoes_cmd(ctx):
+    """!transacoes — vê o histórico de transações."""
+    dados = _eco(ctx.author.id)
+    hist = dados.get("transacoes", [])
+    if not hist:
+        await ctx.send("Você ainda não tem transações 🙂")
+        return
+    await ctx.send("🧾 **Suas últimas transações:**\n" + "\n".join(f"• {t}" for t in hist[-10:]))
+
+
+@bot.command(name="job")
+async def job_cmd(ctx, *, nome: str = ""):
+    """!job — vê os trabalhos | !job <nome> — escolhe um trabalho."""
+    nome = nome.strip().lower()
+    if not nome:
+        linhas = [f"• **{j}** — paga {a} a {b} 🪙 por trabalho" for j, (a, b) in JOBS.items()]
+        await ctx.send("💼 **Trabalhos disponíveis** (escolhe com `!job <nome>`):\n" + "\n".join(linhas))
+        return
+    if nome not in JOBS:
+        await ctx.send(f"Não tem esse trabalho 🙂 Trabalhos: {', '.join(JOBS)}")
+        return
+    dados = _eco(ctx.author.id)
+    dados["job"] = nome
+    _salvar_eco()
+    await ctx.send(f"💼 Agora você é **{nome}**! Trabalha com `!trabalhar` 🙂")
+
+
+@bot.command(name="trabalhar")
+async def trabalhar_cmd(ctx):
+    """!trabalhar — trabalha no seu emprego e ganha Origins Coins (1h de espera)."""
+    dados = _eco(ctx.author.id)
+    if not dados.get("job"):
+        await ctx.send("Primeiro escolhe um trabalho com `!job` 🙂")
+        return
+    agora = time.time()
+    if agora - dados.get("ultimo_work", 0) < 3600:
+        falta = int((3600 - (agora - dados["ultimo_work"])) // 60) + 1
+        await ctx.send(f"Você já trabalhou agora há pouco 🙂 Volta em {falta} min.")
+        return
+    a, b = JOBS[dados["job"]]
+    valor = random.randint(a, b)
+    dados["ultimo_work"] = agora
+    _dar_moedas(ctx.author.id, valor, f"trabalhou como {dados['job']}")
+    await ctx.send(f"💼 Você trabalhou como **{dados['job']}** e ganhou **{valor} Origins Coins**! Saldo: {dados['saldo']}")
+
+
+@bot.command(name="minerar")
+async def minerar_cmd(ctx):
+    """!minerar — entra na caverna e tenta achar minérios (10 min de espera)."""
+    dados = _eco(ctx.author.id)
+    agora = time.time()
+    if agora - dados.get("ultimo_minerar", 0) < 600:
+        falta = int((600 - (agora - dados["ultimo_minerar"])) // 60) + 1
+        await ctx.send(f"A caverna ainda tá vazia 🙂 Volta em {falta} min.")
+        return
+    dados["ultimo_minerar"] = agora
+    minerio, valor = random.choice([
+        ("🪨 Pedra", 5), ("⛏️ Ferro", 20), ("🥇 Ouro", 50),
+        ("💎 Diamante", 150), ("🪨 Pedra", 5), ("⛏️ Ferro", 20), ("🪨 Pedra", 5),
+    ])
+    _dar_moedas(ctx.author.id, valor, f"minerou {minerio}")
+    await ctx.send(f"⛏️ Você achou **{minerio}** e ganhou **{valor} Origins Coins**! Saldo: {dados['saldo']}")
+
+
+@bot.command(name="caixa")
+async def caixa_cmd(ctx):
+    """!caixa — abre uma caixa misteriosa (custa 100 Origins Coins)."""
+    dados = _eco(ctx.author.id)
+    if dados.get("saldo", 0) < 100:
+        await ctx.send(f"A caixa custa 100 🪙 e você tem {dados.get('saldo', 0)} 🙂")
+        return
+    premio = random.choice([0, 50, 100, 150, 200, 300, 500])
+    _dar_moedas(ctx.author.id, -100 + premio, "caixa misteriosa")
+    await ctx.send(f"🎁 Você abriu a caixa e ganhou **{premio} Origins Coins**! Saldo: {dados['saldo']}")
+
+
+@bot.command(name="comprar")
+async def comprar_cmd(ctx, *, item: str = ""):
+    """!comprar cafe|energetico — compra um item | !comprar ver — vê o inventário."""
+    item = item.strip().lower()
+    dados = _eco(ctx.author.id)
+    if item == "ver":
+        inv = dados.get("inventario", {})
+        if not inv:
+            await ctx.send("Seu inventário tá vazio 🙂 Compra com `!comprar cafe` ou `!comprar energetico`")
+            return
+        linhas = [f"• {nome}: {qtd}x" for nome, qtd in inv.items()]
+        await ctx.send("🎒 **Seu inventário:**\n" + "\n".join(linhas))
+        return
+    precos = {"cafe": ("☕ Café", 30), "café": ("☕ Café", 30), "energetico": ("⚡ Energético", 50), "energético": ("⚡ Energético", 50)}
+    if item not in precos:
+        await ctx.send("Loja: `!comprar cafe` (30 🪙) | `!comprar energetico` (50 🪙) | `!comprar ver` (inventário)")
+        return
+    nome_item, preco = precos[item]
+    if dados.get("saldo", 0) < preco:
+        await ctx.send(f"Você tem {dados.get('saldo', 0)} 🪙 e o {nome_item} custa {preco} 🙂")
+        return
+    _dar_moedas(ctx.author.id, -preco, f"comprou {nome_item}")
+    inv = dados.setdefault("inventario", {})
+    inv[nome_item] = inv.get(nome_item, 0) + 1
+    _salvar_eco()
+    await ctx.send(f"Você comprou **{nome_item}** por {preco} 🪙! Saldo: {dados['saldo']}")
+
+
+@bot.command(name="mines")
+async def mines_cmd(ctx, aposta: int, celula: int = 0):
+    """!mines <aposta> <célula 1-9> — aposta num quadrado: se não for a bomba, dobra."""
+    dados = _eco(ctx.author.id)
+    if aposta <= 0:
+        await ctx.send("A aposta tem que ser maior que 0 🙂")
+        return
+    if dados.get("saldo", 0) < aposta:
+        await ctx.send(f"Saldo insuficiente — você tem {dados.get('saldo', 0)} 🪙")
+        return
+    if celula < 1 or celula > 9:
+        await ctx.send("Escolhe uma célula de 1 a 9, ex: `!mines 50 5` 💣")
+        return
+    bomba = random.randint(1, 9)
+    if celula == bomba:
+        _dar_moedas(ctx.author.id, -aposta, "perdeu no mines")
+        await ctx.send(f"💣 BOOM! A bomba tava no **{bomba}**... Você perdeu **{aposta} 🪙**. Saldo: {dados['saldo']}")
+    else:
+        _dar_moedas(ctx.author.id, aposta, "ganhou no mines")
+        await ctx.send(f"💎 Ufa! A bomba tava no **{bomba}**, você escolheu o **{celula}** e ganhou **{aposta} 🪙**! Saldo: {dados['saldo']}")
+
+
+# --- Diversão e RP (estilo Lobão) -------------------------------------------
+def _rp(ctx, alvo, frases):
+    return random.choice(frases).format(autor=ctx.author.mention, alvo=alvo.mention)
+
+
+@bot.command(name="abracar")
+async def abracar_cmd(ctx, membro: discord.Member = None):
+    """!abracar @user — abraça alguém."""
+    if not membro:
+        await ctx.send("Marca quem você quer abraçar, ex: `!abracar @alguém` 🙂")
+        return
+    await ctx.send(_rp(ctx, membro, ["🤗 {autor} abraçou {alvo}!", "🫂 {autor} deu um abraço apertado em {alvo}!", "🤗 {autor} abraçou {alvo} com carinho!"]))
+
+
+@bot.command(name="beijar")
+async def beijar_cmd(ctx, membro: discord.Member = None):
+    """!beijar @user — beija alguém."""
+    if not membro:
+        await ctx.send("Marca quem você quer beijar, ex: `!beijar @alguém` 🙂")
+        return
+    await ctx.send(_rp(ctx, membro, ["😘 {autor} beijou {alvo}!", "💋 {autor} deu um beijo em {alvo}!"]))
+
+
+@bot.command(name="cafune")
+async def cafune_cmd(ctx, membro: discord.Member = None):
+    """!cafune @user — faz cafuné em alguém."""
+    if not membro:
+        await ctx.send("Marca em quem você quer fazer cafuné 🙂")
+        return
+    await ctx.send(_rp(ctx, membro, ["🥰 {autor} fez cafuné em {alvo}!", "😌 {autor} fez um cafuné relaxante em {alvo}!"]))
+
+
+@bot.command(name="cocegas")
+async def cocegas_cmd(ctx, membro: discord.Member = None):
+    """!cocegas @user — faz cócegas em alguém."""
+    if not membro:
+        await ctx.send("Marca em quem você quer fazer cócegas 🙂")
+        return
+    await ctx.send(_rp(ctx, membro, ["😂 {autor} fez cócegas em {alvo}!", "🤣 {autor} fez {alvo} rir de cócegas!"]))
+
+
+@bot.command(name="soco")
+async def soco_cmd(ctx, membro: discord.Member = None):
+    """!soco @user — dá um soco em alguém (de brincadeira)."""
+    if not membro:
+        await ctx.send("Marca em quem você quer dar um soco 🙂")
+        return
+    await ctx.send(_rp(ctx, membro, ["🥊 {autor} deu um soco em {alvo}!", "💥 {autor} acertou um soco em {alvo}!"]))
+
+
+@bot.command(name="tapa")
+async def tapa_cmd(ctx, membro: discord.Member = None):
+    """!tapa @user — dá um tapa em alguém (de brincadeira)."""
+    if not membro:
+        await ctx.send("Marca em quem você quer dar um tapa 🙂")
+        return
+    await ctx.send(_rp(ctx, membro, ["👋 {autor} deu um tapa em {alvo}!", "💢 {autor} deu um tapão em {alvo}!"]))
+
+
+@bot.command(name="ppt")
+async def ppt_cmd(ctx, *, escolha: str = ""):
+    """!ppt <pedra|papel|tesoura> — joga pedra, papel ou tesoura contra o bot."""
+    escolha = escolha.strip().lower()
+    opcoes = {"pedra": "🪨", "papel": "📄", "tesoura": "✂️"}
+    if escolha not in opcoes:
+        await ctx.send("Escolhe pedra, papel ou tesoura, ex: `!ppt pedra` 🙂")
+        return
+    bot_escolha = random.choice(list(opcoes))
+    ganha = {"pedra": "tesoura", "papel": "pedra", "tesoura": "papel"}
+    if escolha == bot_escolha:
+        resultado = "Empate! 🤝"
+    elif ganha[escolha] == bot_escolha:
+        resultado = "Você ganhou! 🎉"
+    else:
+        resultado = "Eu ganhei! 😎"
+    await ctx.send(f"{opcoes[escolha]} Você: **{escolha}** | Eu: **{bot_escolha}** {opcoes[bot_escolha]} — {resultado}")
+
+
+class VelhaView(discord.ui.View):
+    def __init__(self, jogador_x, jogador_o):
+        super().__init__(timeout=300)
+        self.tabuleiro = [""] * 9
+        self.jogadores = {"X": jogador_x, "O": jogador_o}
+        self.vez = "X"
+        for i in range(9):
+            self.add_item(VelhaBotao(i))
+
+    def texto(self):
+        linhas = []
+        for r in range(3):
+            linhas.append(" | ".join(self.tabuleiro[r * 3 + c] or "⬜" for c in range(3)))
+        return "\n".join(linhas)
+
+    def vencedor(self):
+        v = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
+        for a, b, c in v:
+            if self.tabuleiro[a] and self.tabuleiro[a] == self.tabuleiro[b] == self.tabuleiro[c]:
+                return self.tabuleiro[a]
+        return None
+
+
+class VelhaBotao(discord.ui.Button):
+    def __init__(self, pos):
+        super().__init__(label="⬜", style=discord.ButtonStyle.secondary, row=pos // 3)
+        self.pos = pos
+
+    async def callback(self, interaction):
+        view = self.view
+        jogador = view.jogadores[view.vez]
+        if interaction.user.id != jogador.id:
+            await interaction.response.send_message("Não é a sua vez 🙂", ephemeral=True)
+            return
+        if view.tabuleiro[self.pos]:
+            await interaction.response.send_message("Essa casa já tá ocupada 🙂", ephemeral=True)
+            return
+        view.tabuleiro[self.pos] = view.vez
+        self.label = "❌" if view.vez == "X" else "⭕"
+        self.disabled = True
+        self.style = discord.ButtonStyle.primary if view.vez == "X" else discord.ButtonStyle.success
+        ganhador = view.vencedor()
+        if ganhador:
+            for item in view.children:
+                item.disabled = True
+            await interaction.response.edit_message(
+                content=f"{view.texto()}\n🏆 **{view.jogadores[ganhador].mention} venceu o jogo da velha!** 🎉", view=view)
+            return
+        if all(view.tabuleiro):
+            for item in view.children:
+                item.disabled = True
+            await interaction.response.edit_message(content=f"{view.texto()}\n🤝 **Empate!**", view=view)
+            return
+        view.vez = "O" if view.vez == "X" else "X"
+        await interaction.response.edit_message(
+            content=f"{view.texto()}\nVez de **{view.jogadores[view.vez].mention}** ({view.vez})", view=view)
+
+
+@bot.command(name="velha")
+async def velha_cmd(ctx, membro: discord.Member = None):
+    """!velha @user — inicia um jogo da velha contra alguém."""
+    if not membro or membro.id == ctx.author.id or membro.bot:
+        await ctx.send("Marca alguém pra jogar com você, ex: `!velha @alguém` 🙂")
+        return
+    view = VelhaView(ctx.author, membro)
+    await ctx.send(f"⭕❌ **Jogo da velha:** {ctx.author.mention} (❌) vs {membro.mention} (⭕)\n{view.texto()}\nVez de **{ctx.author.mention}** (X)", view=view)
 
 
 @bot.command(name="autoridade")
