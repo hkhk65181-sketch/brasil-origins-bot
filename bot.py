@@ -420,6 +420,8 @@ INSTRUCAO_IA = (
     "criou, apagou ou mudou alguma coisa se você não fez de verdade: "
     "se pedirem para agendar uma mensagem, diga para usar "
     "`!agendar amanhã 07:00 | @everyone revive`. "
+    "Nunca diga que você marcou ou mencionou alguém se você só escreveu "
+    "o nome em texto: marcar de verdade é com @ e só o comando faz isso. "
     "Nunca diga que você é um player, nem que você é o mentalista — "
     "o mentalista é quem pediu para ser chamado assim. SÓ fala o nome de "
     "um player se a pessoa que perguntou citou o nome/apelido dele na "
@@ -1735,6 +1737,49 @@ async def executar_agendamento_natural(guild, autor, pergunta, canal):
             f"neste canal:\n{mensagem}")
 
 
+async def executar_marcar_natural(guild, autor, pergunta, canal):
+    """'Marca o luan', 'mencione o luan', 'chama o luan', 'dá um ping nele'.
+
+    A IA só escrevia o nome em texto comum, então não pingava ninguém
+    e ainda inventava que tinha marcado. Agora o código acha o player
+    e manda a menção de verdade (membro.mention = <@id>).
+    Devolve texto ou None se não for um pedido de marcar.
+    """
+    texto_baixo = pergunta.lower().strip()
+    gatilhos = ("marca ", "marque ", "mencione ", "menciona ", "chama ", "chame ", "ping ", "dá um ping", "da um ping", "de um ping")
+    if not any(g in texto_baixo for g in gatilhos):
+        return None
+    # "marca ele" / "chama ele" sem nome: usa o último player citado no canal.
+    # Sem histórico disso aqui, pede o nome.
+    resto = texto_baixo
+    for g in gatilhos:
+        if g in resto:
+            resto = resto.split(g, 1)[1].strip()
+            break
+    # Tira palavras que não são o nome.
+    resto = resto.replace("o player", "").replace("player", "").replace("com nick de", "").replace("com o nick", "").replace("de ", "", 1).strip()
+    nome = resto.split()[0] if resto.split() else ""
+    nome = nome.strip("@,.")
+    if nome in ("ele", "ela", "nele", "nela", ""):
+        return "Quem eu marco? Escreve o nome, ex: `marca o luan`"
+    membro = _achar_membro(guild, nome)
+    if not membro:
+        return f"Não achei nenhum player chamado '{nome}' no servidor."
+    extra = ""
+    # "marca o luan chama ele de careca" -> resto depois do nome.
+    partes = resto.split(None, 1)
+    if len(partes) > 1:
+        extra = partes[1].strip()
+        # Tira "chama ele de" / "chame ele de" do extra.
+        for prefixo in ("chama ele de ", "chame ele de ", "chama de ", "chame de "):
+            if extra.startswith(prefixo):
+                extra = extra[len(prefixo):].strip()
+                break
+    if extra:
+        return f"{membro.mention} {extra}"
+    return f"{membro.mention} Chega mais, o pessoal tava te chamando por aqui."
+
+
 @bot.command(name="ia")
 async def ia_cmd(ctx, *, pergunta: str = ""):
     """!ia <pergunta> — pergunta para a IA."""
@@ -1755,6 +1800,10 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     ultima_ia[ctx.author.id] = agora
     # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
     async with ctx.typing():
+        feito = await executar_marcar_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
+        if feito:
+            await ctx.send(feito)
+            return
         feito = await executar_agendamento_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
         if feito:
             await ctx.send(feito)
@@ -1775,6 +1824,12 @@ async def on_message(message):
 
     # XP por falar no servidor (1 vez por minuto por pessoa).
     await dar_xp(message.author)
+
+    # Quem disser que é o mentalista vira o mentalista salvo (e não a IA).
+    if "mentalista" in texto_baixo and any(p in texto_baixo for p in ("eu sou", "eu que sou", "me chame", "me chama", "sou o mentalista", "sou eu")):
+        salvar_memoria(f"O mentalista do servidor é {message.author.display_name} (@{message.author.name})", message.author.display_name)
+        await message.channel.send(f"Anotado: o mentalista é você, {message.author.display_name} 👑")
+        return
 
     # "lembra que ..." / "guarda que ..." salva memória sem precisar de comando.
     texto_baixo = message.content.strip().lower()
@@ -1844,6 +1899,10 @@ async def on_message(message):
         ultima_ia[message.author.id] = agora
         async with message.channel.typing():
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
+            feito = await executar_marcar_natural(message.guild, message.author, pergunta, message.channel)
+            if feito:
+                await message.channel.send(feito)
+                return
             feito = await executar_agendamento_natural(message.guild, message.author, pergunta, message.channel)
             if feito:
                 await message.channel.send(feito)
