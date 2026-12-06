@@ -7,7 +7,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 ## O que ele já faz
 
 - `!ajuda` — lista os comandos
-- `!wiki` — wiki com todos os 89 comandos por categoria (`!wiki economia`, `!wiki moderacao`...), ou os detalhes de um comando (`!wiki daily`); também funciona com `/wiki`
+- `!wiki` — wiki com todos os 90 comandos por categoria (`!wiki economia`, `!wiki moderacao`...), ou os detalhes de um comando (`!wiki daily`); também funciona com `/wiki`
 - `!ip` — IP `bosmp.bedrock.net.br` e porta `20273`
 - `!site` — https://brasilorigins.pages.dev
 - `!discord` — convite https://discord.gg/sT9xtzjyUD
@@ -44,6 +44,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Parceria nos tickets:** dentro de um ticket de parceria, ela pergunta o nome do servidor, quantos membros tem e o que oferece. Só aceita se tiver **no mínimo 50 membros** — com menos, ela recusa e explica o motivo. Quando aceita, avisa a staff (cargo de suporte) no ticket.
 - **Economia (Origins Coins, estilo Lobão):** `!daily` (bônus diário com streak), `!saldo`, `!ranking`, `!transferir @user <qtd>`, `!transacoes`, `!job` / `!trabalhar` (mineiro, fazendeiro, pescador, construtor, caçador, cavaleiro), `!minerar`, `!caixa` (caixa misteriosa, 100 🪙), `!comprar cafe|energetico|ver` (loja e inventário), `!mines <aposta> <1-9>` (aposta, se não for a bomba dobra).
 - **Diversão e RP (estilo Lobão):** `!abracar`, `!beijar`, `!cafune`, `!cocegas`, `!soco`, `!tapa` (todos com @user), `!ppt <pedra|papel|tesoura>` contra o bot e `!velha @user` (jogo da velha com botões).
+- **Áudio:** `!audio <texto>` (também `/audio`) — o bot fala o texto e manda como áudio; também funciona pedindo pra IA ("manda um áudio falando oi"). Voz em português, grátis, sem chave (edge-tts, com gTTS de reserva).
 - **Moderação extra (estilo Lobão):** `!unban <id>`, `!unmute @user`, `!dar_cargo_todos @cargo`, `!tirar_cargo_todos @cargo`, `!say <texto>`, `!limpar <n>`, `!apagar` (apaga a mensagem respondida, a última de um player ou as últimas N — também falando com a IA, ex: `apaga a mensagem do luan`), filtro de palavrões (`!filtro on|off`, `!palavrao <palavra>`, `!palavroes`, `!tirar_palavrao <palavra>`) — o bot apaga sozinho mensagens com palavras proibidas.
 - **Tickets:** `!atender` (staff atende com a saudação), `!saudacao <texto>` (define a frase de atendimento), `!audit` (auditoria dos tickets), `!ticket_limpar` (limpa registros de tickets presos).
 - **Configuração (estilo Lobão):** `!autorole @cargo` (cargo automático pra quem entrar), `!boasvindas #canal [mensagem]` (boas-vindas, usa {user}).

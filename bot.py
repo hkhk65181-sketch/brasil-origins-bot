@@ -830,6 +830,87 @@ async def _enviar_resposta(enviar, texto):
         await enviar(texto)
 
 
+ultimo_audio = {}  # anti-spam de áudio: user_id -> timestamp (15s)
+
+
+def _tts_bytes(texto):
+    """Gera áudio com TTS (voz em português) e devolve BytesIO, ou None.
+    Tenta edge-tts (voz da Microsoft, grátis, sem chave) e depois gTTS
+    (Google, grátis, sem chave) — se um estiver bloqueado, o outro tenta."""
+    import io
+    try:
+        import asyncio
+        import edge_tts
+
+        async def _gerar_edge():
+            comm = edge_tts.Communicate(texto, voice="pt-BR-AntonioNeural")
+            buf = io.BytesIO()
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    buf.write(chunk["data"])
+            buf.seek(0)
+            return buf
+
+        buf = asyncio.run(_gerar_edge())
+        if buf.getbuffer().nbytes > 0:
+            return buf
+    except Exception as erro:
+        print(f"edge-tts falhou: {erro}")
+    try:
+        from gtts import gTTS
+        buf = io.BytesIO()
+        gTTS(text=texto, lang="pt").write_to_fp(buf)
+        buf.seek(0)
+        return buf
+    except Exception as erro:
+        print(f"Erro no TTS: {erro}")
+        return None
+
+
+async def _enviar_audio(enviar, texto):
+    """Gera o áudio do texto e manda como arquivo .mp3 (mensagem de áudio)."""
+    texto = (texto or "").strip()
+    if not texto:
+        return False
+    buf = await asyncio.to_thread(_tts_bytes, texto[:500])
+    if not buf:
+        await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
+        return False
+    await enviar(file=discord.File(buf, filename="audio.mp3"))
+    return True
+
+
+async def _responder_audio_ia(canal, pergunta, autor, guild, autor_id=None):
+    """Se pediram áudio pra IA ('manda um áudio falando oi'), gera a resposta
+    e manda como áudio MP3. Devolve True se mandou, False se não era pedido
+    de áudio. Se sobrar um texto depois do pedido, fala esse texto direto."""
+    texto_baixo = pergunta.lower()
+    if "audio" not in texto_baixo and "áudio" not in texto_baixo:
+        return False
+    if not any(p in texto_baixo for p in ("manda", "fala", "diz", "grava", "canta")):
+        return False
+    if autor_id is not None:
+        agora = time.time()
+        if agora - ultimo_audio.get(autor_id, 0) < 15:
+            await canal.send("Calma aí, espera um pouquinho pra pedir outro áudio 😅")
+            return True
+        ultimo_audio[autor_id] = agora
+    resto = texto_baixo
+    for t in ("manda um áudio", "manda um audio", "manda áudio", "manda audio",
+              "fala em áudio", "fala em audio", "diz em áudio", "diz em audio",
+              "em áudio", "em audio", "um áudio", "um audio", "falando", "dizendo",
+              "áudio", "audio", "manda", "fala", "diz", "grava", "canta"):
+        resto = resto.replace(t, "")
+    resto = resto.strip(" :,-.!?").strip()
+    if resto:
+        texto_falar = resto
+    else:
+        texto_falar = await responder_com_ia(canal.id, pergunta, autor, guild, autor_id)
+        if not texto_falar:
+            return False
+    return await _enviar_audio(canal.send, texto_falar)
+
+
 async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None):
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
@@ -1786,7 +1867,7 @@ def texto_ajuda():
         "`!mines <aposta> <1-9>` — aposta, se não for a bomba dobra\n"
         "\n**🎮 Diversão:**\n"
         "`!abracar @user` `!beijar @user` `!cafune @user` `!cocegas @user` `!soco @user` `!tapa @user`\n"
-        "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha\n"        "\n**🛡️ Moderação extra:**\n"
+        "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha | `!audio <texto>` — o bot fala o texto e manda como áudio\n"        "\n**🛡️ Moderação extra:**\n"
         "`!unban <id>` `!unmute @user` `!dar_cargo_todos @cargo` `!tirar_cargo_todos @cargo` `!say <texto>` `!limpar <n>` `!apagar` — apaga a mensagem respondida, a última de um player ou as últimas N (só staff)\n"
         "`!filtro on|off` — liga/desliga o filtro que apaga mensagens com palavrão | `!palavrao <palavra>` adiciona palavra proibida | `!palavroes` lista | `!tirar_palavrao <palavra>` tira (só staff)\n"
         "\n**🎫 Tickets:**\n"
@@ -1811,7 +1892,7 @@ def texto_ajuda():
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n"
         "`!wiki` — wiki com todos os comandos, por categoria | `!wiki <comando>` mostra os detalhes de um comando\n"
-        "Os comandos principais também funcionam com `/`: `/ajuda`, `/wiki`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico`\n\n"
+        "Os comandos principais também funcionam com `/`: `/ajuda`, `/wiki`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico`, `/audio`\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
         "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
         "Parceria só é aceita com no mínimo 50 membros no servidor."
@@ -1821,7 +1902,7 @@ def texto_ajuda():
 # --- Wiki (!wiki / /wiki) ---------------------------------------------------
 # Uma só fonte de verdade: cada comando aparece em exatamente uma categoria.
 # "quem" usa as mesmas permissões do !ajuda/README; "slash" diz se o comando
-# também existe com / (27 comandos slash no total, contando o /wiki).
+# também existe com / (28 comandos slash no total, contando o /wiki).
 _ACENTOS = str.maketrans(
     "áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ", "aaaaeeioooucAAAAEEIOOOUC"
 )
@@ -1885,6 +1966,7 @@ WIKI_CATEGORIAS = [
         {"nome": "gif", "uso": "!gif <termo>", "desc": "Manda um GIF (Tenor, GIPHY, GIFER e Pixabay, nunca +18)", "quem": "Todo mundo", "slash": True},
         {"nome": "google", "uso": "!google <termo>", "desc": "Pesquisa na web e manda os 3 primeiros resultados", "quem": "Todo mundo", "slash": True},
         {"nome": "foto", "uso": "!foto <descrição>", "desc": "Gera uma foto/imagem com IA", "quem": "Só Administrador", "slash": False},
+        {"nome": "audio", "uso": "!audio <texto>", "desc": "O bot fala o texto e manda como áudio", "quem": "Todo mundo", "slash": True},
         {"nome": "calc", "uso": "!calc <conta>", "desc": "Calcula uma conta", "quem": "Todo mundo", "slash": False},
     ]),
     ("moderacao", "🛡️ Moderação", [
@@ -3875,6 +3957,8 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
         if meme:
             await _enviar_resposta(ctx.send, meme)
             return
+        if await _responder_audio_ia(ctx.channel, pergunta, ctx.author.display_name, ctx.guild, ctx.author.id):
+            return
         resposta = await responder_com_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild, ctx.author.id)
         resposta = await _anexar_gif_reacao(resposta)
         if not (resposta or "").strip():
@@ -4054,6 +4138,8 @@ async def on_message(message):
             if meme:
                 await _enviar_resposta(message.channel.send, meme)
                 return
+            if await _responder_audio_ia(message.channel, pergunta, message.author.display_name, message.guild, message.author.id):
+                return
             resposta = await responder_com_ia(
                 message.channel.id, pergunta, message.author.display_name, message.guild,
                 message.author.id,
@@ -4104,6 +4190,8 @@ async def slash_ia(interaction: discord.Interaction, pergunta: str):
     )
     if meme:
         await _enviar_resposta(interaction.followup.send, meme)
+        return
+    if await _responder_audio_ia(interaction.channel, pergunta, interaction.user.display_name, interaction.guild, interaction.user.id):
         return
     resposta = await responder_com_ia(
         interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild,
@@ -4649,6 +4737,22 @@ async def gif_cmd(ctx, *, termo: str = ""):
         await ctx.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
 
 
+@bot.command(name="audio")
+async def audio_cmd(ctx, *, texto: str = ""):
+    """!audio <texto> — o bot fala o texto e manda como áudio."""
+    texto = texto.strip()
+    if not texto:
+        await ctx.send("Escreve o que você quer que eu fale, ex: `!audio oi pessoal, bora jogar?` 🙂")
+        return
+    agora = time.time()
+    if agora - ultimo_audio.get(ctx.author.id, 0) < 15:
+        await ctx.send("Calma aí, espera um pouquinho pra pedir outro áudio 😅")
+        return
+    ultimo_audio[ctx.author.id] = agora
+    async with ctx.typing():
+        await _enviar_audio(ctx.send, texto)
+
+
 @bot.command(name="google")
 async def google_cmd(ctx, *, termo: str = ""):
     """!google <termo> — pesquisa na web e manda os 3 primeiros resultados."""
@@ -4710,6 +4814,17 @@ async def slash_usarbot(interaction: discord.Interaction, comando: str):
         return
     await interaction.response.send_message("Mandando o comando 🙂", ephemeral=True)
     await interaction.channel.send(texto)
+
+
+@bot.tree.command(name="audio", description="O bot fala o texto e manda como áudio")
+async def slash_audio(interaction: discord.Interaction, texto: str):
+    await interaction.response.defer()
+    agora = time.time()
+    if agora - ultimo_audio.get(interaction.user.id, 0) < 15:
+        await interaction.followup.send("Calma aí, espera um pouquinho pra pedir outro áudio 😅")
+        return
+    ultimo_audio[interaction.user.id] = agora
+    await _enviar_audio(interaction.followup.send, texto)
 
 
 @bot.tree.command(name="google", description="Pesquisa na web e manda os resultados")
