@@ -1753,7 +1753,7 @@ def texto_ajuda():
         "\n**⚙️ Configuração:**\n"
         "`!autorole @cargo` — cargo automático | `!boasvindas #canal [msg]` — boas-vindas\n"
         "\n**🔧 Utilidades:**\n"
-        "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>` `!usarbot <comando>` — manda um comando de outro bot no chat (só o dono, ex: `!usarbot lobao daily`)\n"        "\n**😂 Memes e pesquisa:**\n"
+        "`!afk [motivo]` `!lembrete <min> <texto>` `!perfil [@user]` `!ping` `!botinfo` `!calc <conta>` `!usarbot <comando>` — manda um comando de outro bot no chat (só o dono, ex: `!usarbot lobao daily`)\n"        "📢 `!bump` — como dar bump no DISBOARD | `!bump_lembrete on #canal` — avisa a cada 2h que tá na hora do bump (só staff)\n"        "\n**😂 Memes e pesquisa:**\n"
         "`!meme [termo]` — manda um meme | `!gif <termo>` — manda um GIF (do Tenor, GIPHY, GIFER e Pixabay, nunca conteúdo adulto) | `!google <termo>` — pesquisa na web\n"
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
@@ -2801,6 +2801,54 @@ async def usarbot_cmd(ctx, *, texto: str = ""):
     await ctx.send(texto)
 
 
+@bot.command(name="bump")
+async def bump_cmd(ctx):
+    """!bump — explica como dar bump no DISBOARD (só uma pessoa consegue)."""
+    guild = ctx.guild
+    disboard = None
+    if guild:
+        disboard = discord.utils.find(lambda m: m.bot and "disboard" in m.name.lower(), guild.members)
+    if disboard:
+        await ctx.send(
+            "📢 **Bump do DISBOARD** — o bot do DISBOARD já tá no servidor ✅\n"
+            "Pra dar bump, digita `/bump` em qualquer canal — o servidor sobe pro topo da lista do DISBOARD.\n"
+            "Só dá pra dar bump **1 vez a cada 2 horas**. Se tentar antes, o DISBOARD avisa quanto falta.\n"
+            "⚠️ Um bot não consegue dar bump por outro bot — tem que ser uma pessoa digitando `/bump` 🙂\n"
+            "Quer que eu lembre a cada 2h? Liga com `!bump_lembrete on #canal` (só staff)."
+        )
+    else:
+        await ctx.send(
+            "📢 **Bump do DISBOARD** — o bot do DISBOARD ainda não tá no servidor.\n"
+            "Pra divulgar o servidor no DISBOARD:\n"
+            "1️⃣ Entra em **disboard.org**, loga com o Discord e adiciona o servidor\n"
+            "2️⃣ Clica em **Add Bot** pra convidar o bot do DISBOARD\n"
+            "3️⃣ Depois é só digitar `/bump` no chat — 1 vez a cada 2 horas.\n"
+            "⚠️ Um bot não consegue dar bump por outro bot — tem que ser uma pessoa digitando `/bump` 🙂"
+        )
+
+
+@bot.command(name="bump_lembrete")
+@commands.has_permissions(manage_guild=True)
+async def bump_lembrete_cmd(ctx, estado: str = "", canal: discord.TextChannel = None):
+    """!bump_lembrete on|off [#canal] — lembra de dar bump a cada 2h (só staff)."""
+    import time
+    estado = (estado or "").lower()
+    if estado not in ("on", "off"):
+        cfg = config.get("bump_lembrete") or {}
+        status = "ligado ✅" if cfg.get("ativo") else "desligado"
+        await ctx.send(f"Lembrete de bump: {status}\nUso: `!bump_lembrete on #canal` ou `!bump_lembrete off`")
+        return
+    if estado == "off":
+        config["bump_lembrete"] = {"ativo": False, "canal_id": None, "ultimo": 0}
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("Lembrete de bump desligado 🙂")
+        return
+    canal = canal or ctx.channel
+    config["bump_lembrete"] = {"ativo": True, "canal_id": canal.id, "ultimo": time.time()}
+    salvar_json(ARQUIVO_CONFIG, config)
+    await ctx.send(f"Lembrete de bump ligado ✅ A cada 2 horas vou avisar no {canal.mention} que tá na hora de dar `/bump`!")
+
+
 @bot.command(name="autoridade")
 async def autoridade_cmd(ctx, membro: discord.Member = None):
     """!autoridade [@alguém] — mostra o nível de autoridade do cargo."""
@@ -3025,6 +3073,21 @@ async def _loop_agendamentos():
                     mudou = True
             if mudou:
                 salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
+            # Lembrete de bump do DISBOARD a cada 2h (só uma pessoa pode dar /bump).
+            bump_cfg = config.get("bump_lembrete") or {}
+            if bump_cfg.get("ativo") and bump_cfg.get("canal_id"):
+                import time
+                ultimo = bump_cfg.get("ultimo") or 0
+                if time.time() - ultimo >= 2 * 3600:
+                    canal_bump = bot.get_channel(bump_cfg["canal_id"])
+                    if canal_bump:
+                        await canal_bump.send(
+                            "⏰ **Hora do bump!** Quem puder, usa `/bump` (bot do DISBOARD) "
+                            "pra divulgar o servidor 👀 — só dá pra dar bump 1 vez a cada 2 horas."
+                        )
+                        bump_cfg["ultimo"] = time.time()
+                        config["bump_lembrete"] = bump_cfg
+                        salvar_json(ARQUIVO_CONFIG, config)
         except Exception as erro:
             print(f"Erro no loop de agendamentos: {erro}")
         await asyncio.sleep(30)
