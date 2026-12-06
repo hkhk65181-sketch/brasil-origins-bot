@@ -587,13 +587,16 @@ async def _responder_meme_ia(canal_id, pergunta, autor, guild):
     devolve 'legenda + URL da imagem' ou None."""
     if not config.get("ia_memes", True):
         return None
+    # Primeiro verifica se pediram meme/GIF de verdade — só aí vale a regra
+    # do chat de mídia. Antes ela rodava antes dessa checagem e o aviso
+    # disparava pra qualquer menção ao bot, até pra "Fds" e "Ué".
+    achado = _termo_meme(pergunta)
+    if not achado:
+        return None
     canal = guild.get_channel(canal_id) if guild is not None else None
     pode, midia = _pode_mandar_midia(canal, guild)
     if not pode:
         return f"Os memes e GIFs só vão no {midia.mention} 📺 — manda lá!"
-    achado = _termo_meme(pergunta)
-    if not achado:
-        return None
     eh_gif, termo = achado
     if eh_gif:
         # GIF com som: vídeo do YouTube (som + imagem) + GIF (imagem)
