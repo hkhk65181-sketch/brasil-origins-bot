@@ -1825,6 +1825,8 @@ async def on_message(message):
     # XP por falar no servidor (1 vez por minuto por pessoa).
     await dar_xp(message.author)
 
+    texto_baixo = message.content.strip().lower()
+
     # Quem disser que é o mentalista vira o mentalista salvo (e não a IA).
     if "mentalista" in texto_baixo and any(p in texto_baixo for p in ("eu sou", "eu que sou", "me chame", "me chama", "sou o mentalista", "sou eu")):
         salvar_memoria(f"O mentalista do servidor é {message.author.display_name} (@{message.author.name})", message.author.display_name)
@@ -1832,7 +1834,6 @@ async def on_message(message):
         return
 
     # "lembra que ..." / "guarda que ..." salva memória sem precisar de comando.
-    texto_baixo = message.content.strip().lower()
     for gatilho in ("lembra que ", "guarda que ", "anota que ", "lembre que "):
         if texto_baixo.startswith(gatilho):
             texto = message.content.strip()[len(gatilho):].strip()
