@@ -23,6 +23,18 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - `!esquecer <número>` — apaga uma memória
 - A IA usa as memórias salvas quando responde. Elas ficam no arquivo `memorias.json`, na mesma pasta do bot — enquanto o bot estiver online, ele lembra. Se fizer um deploy novo no Railway, as memórias voltam para a versão que está salva no GitHub.
 
+## IA com visão do servidor e que executa
+
+- A IA recebe a lista de membros (nome, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
+- Quem tem cargo de **Administrador** (ou Gerenciar Servidor/Canais/Cargos) pode pedir para ela mexer em canal/cargo falando, ex:
+  - `!ia cria um canal de texto chamado avisos`
+  - `@Brasil Origins cria o cargo VIP na cor roxa`
+  - `@Brasil Origins muda a cor do cargo VIP para azul`
+  - `@Brasil Origins renomeia o canal chat-br para conversa`
+  - `@Brasil Origins dá o cargo VIP para @fulano`
+- Só quem tem permissão consegue — qualquer outra pessoa recebe um "não pode".
+- Limite do Discord: o bot não consegue mexer em cargos acima do cargo dele, nem no cargo de dono, nem dar cargo de Administrador para ninguém. O cargo do bot precisa estar no topo, acima dos cargos que ela vai mexer.
+
 ## Setup — criar/refazer canais e criar/modificar cargos
 
 - `!setup` — só quem tem permissão de **Gerenciar Servidor**. Mostra uma lista para escolher qual chat vai ser o canal de setup dela.

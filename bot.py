@@ -26,6 +26,20 @@ Novidades:
   modificar cargo. O bot precisa das permissões "Gerenciar Canais"
   e "Gerenciar Cargos", e o cargo do bot precisa estar acima dos
   cargos que ele vai mexer.
+- IA com visão do servidor: quando respondem, a IA recebe a lista
+  de membros (nome, cargos, quando entrou, online/offline), canais
+  e cargos do servidor, então ela sabe responder sobre os players.
+- IA que executa: quem tem cargo de Administrador (ou Gerenciar
+  Servidor/Canais/Cargos) pode pedir falando, ex: "@Brasil Origins
+  cria um canal de texto chamado avisos", "cria o cargo VIP na cor
+  roxa", "muda a cor do cargo VIP para azul", "renomeia o canal
+  chat-br para conversa", "dá o cargo VIP para @fulano".
+  A IA entende o pedido e executa. Só funciona para quem tem
+  permissão — qualquer outra pessoa recebe um "não pode".
+  Limite do Discord: o bot não consegue mexer em cargos acima do
+  cargo dele, nem no cargo de dono, nem dar cargo de Administrador
+  para ninguém. O cargo do bot precisa estar no topo, acima dos
+  cargos que ela vai mexer.
 
 O bot NÃO usa a conta @brasilorigins — ele tem a conta própria dele.
 """
@@ -99,6 +113,212 @@ def texto_memorias():
     return "\n".join(linhas)
 
 
+# --- Visão do servidor para a IA ------------------------------------------
+def info_servidor(guild):
+    """Texto com tudo que a IA pode saber do servidor: membros, canais, cargos."""
+    if guild is None:
+        return ""
+    membros = []
+    for m in sorted(guild.members, key=lambda x: (x.bot, x.display_name.lower()))[:120]:
+        cargos = ", ".join(c.name for c in m.roles if c.name != "@everyone") or "sem cargo"
+        entrou = m.joined_at.strftime("%d/%m/%Y") if m.joined_at else "?"
+        status = str(m.status) if hasattr(m, "status") else "?"
+        membros.append(
+            f"- {m.display_name} (@{m.name}, id {m.id})"
+            f"{' [BOT]' if m.bot else ''} | {status} | cargos: {cargos} | entrou: {entrou}"
+        )
+    canais = [f"#{c.name} ({'voz' if isinstance(c, discord.VoiceChannel) else 'texto'})" for c in guild.channels]
+    cargos = [f"{c.name} (id {c.id}, {len(c.members)} pessoas)" for c in guild.roles if c.name != "@everyone"]
+    return (
+        f"Servidor: {guild.name} (id {guild.id}), {guild.member_count} membros, "
+        f"criado em {guild.created_at.strftime('%d/%m/%Y')}.\n"
+        f"Canais ({len(canais)}): {', '.join(canais)}\n"
+        f"Cargos ({len(cargos)}): {', '.join(cargos)}\n"
+        f"Membros ({len(membros)} listados):\n" + "\n".join(membros)
+    )
+
+
+PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
+                  "renomeia", "renomear", "apaga", "apagar", "exclui", "excluir",
+                  "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar")
+
+
+def pode_administrar(member, acao):
+    """Só Administrador, ou quem tem as permissões da ação, pode pedir pela IA."""
+    if member is None:
+        return False
+    perms = member.guild_permissions
+    if perms.administrator:
+        return True
+    if acao in ("criar_canal", "renomear_canal", "refazer_canal", "apagar_canal"):
+        return perms.manage_channels and perms.manage_guild
+    if acao in ("criar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo"):
+        return perms.manage_roles and perms.manage_guild
+    return perms.manage_guild
+
+
+def _achar_canal(guild, nome):
+    nome = (nome or "").strip().lower().lstrip("#").replace(" ", "-")
+    return discord.utils.get(guild.text_channels + guild.voice_channels, name=nome)
+
+
+def _achar_cargo(guild, nome):
+    nome = (nome or "").strip()
+    for c in guild.roles:
+        if c.name.lower() == nome.lower():
+            return c
+    return None
+
+
+def _achar_membro(guild, texto):
+    texto = (texto or "").strip()
+    numeros = re.findall(r"\d{15,25}", texto)
+    if numeros:
+        m = guild.get_member(int(numeros[0]))
+        if m:
+            return m
+    texto_limpo = texto.lstrip("@").lower()
+    for m in guild.members:
+        if m.display_name.lower() == texto_limpo or m.name.lower() == texto_limpo:
+            return m
+    return None
+
+
+async def interpretar_pedido_admin(pergunta):
+    """Usa a IA para transformar um pedido em linguagem normal num JSON de ação.
+
+    Devolve um dict como {"acao": "criar_canal", "nome": "avisos", "tipo": "texto"}
+    ou {"acao": "nenhuma"}. Ações possíveis: criar_canal, renomear_canal,
+    refazer_canal, apagar_canal, criar_cargo, modificar_cargo, apagar_cargo,
+    dar_cargo, tirar_cargo.
+    """
+    if ia_modelo is None:
+        return {"acao": "nenhuma"}
+    prompt = (
+        "Transforma o pedido abaixo num JSON, só o JSON, sem explicação.\n"
+        "Ações possíveis: criar_canal, renomear_canal, refazer_canal, apagar_canal, "
+        "criar_cargo, modificar_cargo, apagar_cargo, dar_cargo, tirar_cargo, nenhuma.\n"
+        "Campos: acao, nome (nome do canal ou cargo), novo_nome, tipo (texto ou voz "
+        "para canal), cor (nome ou #hex para cargo), membro (nome ou menção para "
+        "dar/tirar cargo).\n"
+        "Exemplos: 'cria um canal de texto chamado avisos' -> "
+        '{"acao": "criar_canal", "nome": "avisos", "tipo": "texto"}; '
+        "'cria o cargo VIP na cor roxa' -> "
+        '{"acao": "criar_cargo", "nome": "VIP", "cor": "roxo"}; '
+        "'muda a cor do cargo VIP para azul' -> "
+        '{"acao": "modificar_cargo", "nome": "VIP", "cor": "azul"}; '
+        "'renomeia o canal chat-br para conversa' -> "
+        '{"acao": "renomear_canal", "nome": "chat-br", "novo_nome": "conversa"}; '
+        "'dá o cargo VIP para @fulano' -> "
+        '{"acao": "dar_cargo", "nome": "VIP", "membro": "fulano"}; '
+        "se não for um pedido de criar/modificar/apagar canal ou cargo, "
+        '{"acao": "nenhuma"}.'
+        f"Pedido: {pergunta}"
+    )
+
+    def _chamar():
+        return ia_modelo.generate_content(prompt).text
+
+    try:
+        texto = await asyncio.to_thread(_chamar)
+        inicio = texto.find("{")
+        fim = texto.rfind("}") + 1
+        if inicio < 0 or fim <= inicio:
+            return {"acao": "nenhuma"}
+        dados = json.loads(texto[inicio:fim])
+        return dados if isinstance(dados, dict) else {"acao": "nenhuma"}
+    except Exception as erro:
+        print(f"Não consegui interpretar o pedido: {erro}")
+        return {"acao": "nenhuma"}
+
+
+async def executar_pedido_admin(guild, autor, pergunta):
+    """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
+    texto_baixo = pergunta.lower()
+    if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
+        return None
+    if "canal" not in texto_baixo and "cargo" not in texto_baixo:
+        return None
+    pedido = await interpretar_pedido_admin(pergunta)
+    acao = pedido.get("acao") or "nenhuma"
+    if acao == "nenhuma":
+        return None
+    if not pode_administrar(autor, acao):
+        return ("Você não tem permissão para isso 🙂 Só quem tem cargo de "
+                "Administrador (ou Gerenciar Servidor/Canais/Cargos) pode pedir "
+                "para eu mexer em canais e cargos.")
+    nome = (pedido.get("nome") or "").strip()
+    try:
+        if acao == "criar_canal":
+            tipo = (pedido.get("tipo") or "texto").lower()
+            if tipo in ("voz", "voice"):
+                canal = await guild.create_voice_channel(nome.lower().replace(" ", "-"))
+            else:
+                canal = await guild.create_text_channel(nome.lower().replace(" ", "-"))
+            return f"Canal criado: {canal.mention} ✅"
+        if acao == "renomear_canal":
+            canal = _achar_canal(guild, nome)
+            if not canal:
+                return f"Não achei o canal #{nome}."
+            novo = (pedido.get("novo_nome") or "").strip().lower().replace(" ", "-")
+            await canal.edit(name=novo)
+            return f"Canal renomeado para #{novo} ✅"
+        if acao == "refazer_canal":
+            canal = _achar_canal(guild, nome)
+            if not canal:
+                return f"Não achei o canal #{nome}."
+            posicao, categoria = canal.position, canal.category
+            novo = await canal.clone(reason=f"Refazer, pedido por {autor}")
+            await canal.delete(reason=f"Refazer, pedido por {autor}")
+            await novo.edit(position=posicao, category=categoria)
+            return f"Canal refeito: {novo.mention} ✅"
+        if acao == "apagar_canal":
+            canal = _achar_canal(guild, nome)
+            if not canal:
+                return f"Não achei o canal #{nome}."
+            await canal.delete(reason=f"Apagar, pedido por {autor}")
+            return f"Canal #{nome} apagado ✅"
+        if acao == "criar_cargo":
+            cor = cor_de_texto(str(pedido.get("cor") or "")) or discord.Color.default()
+            cargo = await guild.create_role(name=nome, colour=cor, mentionable=True)
+            return f"Cargo criado: {cargo.mention} ✅"
+        if acao == "modificar_cargo":
+            cargo = _achar_cargo(guild, nome)
+            if not cargo:
+                return f"Não achei o cargo {nome}."
+            novo_nome = (pedido.get("novo_nome") or "").strip()
+            cor = cor_de_texto(str(pedido.get("cor") or ""))
+            await cargo.edit(name=novo_nome or cargo.name,
+                             colour=cor if cor else cargo.colour)
+            return f"Cargo modificado: {cargo.mention} ✅"
+        if acao == "apagar_cargo":
+            cargo = _achar_cargo(guild, nome)
+            if not cargo:
+                return f"Não achei o cargo {nome}."
+            await cargo.delete(reason=f"Apagar, pedido por {autor}")
+            return f"Cargo {nome} apagado ✅"
+        if acao in ("dar_cargo", "tirar_cargo"):
+            cargo = _achar_cargo(guild, nome)
+            membro = _achar_membro(guild, str(pedido.get("membro") or ""))
+            if not cargo:
+                return f"Não achei o cargo {nome}."
+            if not membro:
+                return "Não achei esse membro. Marca ele com @ na mensagem."
+            if acao == "dar_cargo":
+                await membro.add_roles(cargo, reason=f"Pedido por {autor}")
+                return f"Cargo {cargo.mention} dado para {membro.mention} ✅"
+            await membro.remove_roles(cargo, reason=f"Pedido por {autor}")
+            return f"Cargo {cargo.mention} tirado de {membro.mention} ✅"
+    except discord.Forbidden:
+        return ("Não consegui fazer isso — meu cargo está abaixo do cargo/canal "
+                "que eu tentei mexer, ou falta permissão. Sobe o cargo do bot "
+                "no topo da lista de cargos do servidor.")
+    except Exception as erro:
+        return f"Não consegui fazer isso: {erro}"
+    return None
+
+
+
 # --- IA (Gemini, plano grátis do Google AI Studio) -------------------------
 IA_MODELO = "gemini-2.5-flash"
 ia_modelo = None
@@ -152,7 +372,7 @@ SITE = "https://brasilorigins.pages.dev"
 CONVITE_DISCORD = "https://discord.gg/sT9xtzjyUD"
 
 
-async def responder_com_ia(canal_id, pergunta, autor):
+async def responder_com_ia(canal_id, pergunta, autor, guild=None):
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
         return None
@@ -162,6 +382,13 @@ async def responder_com_ia(canal_id, pergunta, autor):
         historico[canal_id].append({
             "role": "user",
             "parts": [f"Memórias salvas sobre o Brasil Origins (usa elas quando fizer sentido):\n{mem}"],
+        })
+    # Informações do servidor entram no contexto, para a IA saber dos players.
+    info = info_servidor(guild)
+    if info:
+        historico[canal_id].append({
+            "role": "user",
+            "parts": [f"Informações atuais do servidor (usa elas para responder sobre players, canais e cargos):\n{info}"],
         })
     historico[canal_id].append({"role": "user", "parts": [f"{autor}: {pergunta}"]})
     conversa = list(historico[canal_id])
@@ -486,6 +713,11 @@ async def ajuda(ctx):
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
         "`!ia <pergunta>` — pergunta para a IA do bot\n"
+        "A IA vê os membros, canais e cargos do servidor, então pode\n"
+        "responder sobre os players. Quem tem cargo de Administrador\n"
+        "também pode pedir para ela mexer em canal/cargo falando, ex:\n"
+        "`!ia cria um canal de texto chamado avisos` ou marcando ela:\n"
+        "`@Brasil Origins cria o cargo VIP na cor roxa`\n"
         "`!lembrar <coisa>` — salva uma memória (a IA vai lembrar)\n"
         "`!memorias` — lista as memórias salvas\n"
         "`!esquecer <número>` — apaga uma memória\n"
@@ -602,8 +834,13 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
         await ctx.send("Calma aí, espera 5 segundinhos e pergunta de novo 😅")
         return
     ultima_ia[ctx.author.id] = agora
+    # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
     async with ctx.typing():
-        resposta = await responder_com_ia(ctx.channel.id, pergunta, ctx.author.display_name)
+        feito = await executar_pedido_admin(ctx.guild, ctx.author, pergunta)
+        if feito:
+            await ctx.send(feito)
+            return
+        resposta = await responder_com_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild)
     await ctx.send(resposta)
 
 
@@ -653,8 +890,13 @@ async def on_message(message):
             return  # anti-spam silencioso quando marcam muitas vezes seguidas
         ultima_ia[message.author.id] = agora
         async with message.channel.typing():
+            # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
+            feito = await executar_pedido_admin(message.guild, message.author, pergunta)
+            if feito:
+                await message.channel.send(feito)
+                return
             resposta = await responder_com_ia(
-                message.channel.id, pergunta, message.author.display_name
+                message.channel.id, pergunta, message.author.display_name, message.guild
             )
         await message.channel.send(resposta)
         return
