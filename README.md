@@ -25,7 +25,10 @@ então não corre risco de banimento por usar conta de usuário como bot.
 
 ## IA com visão do servidor e que executa
 
-- A IA recebe a lista de membros (nome, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
+- A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
+- Ela reconhece nick por parte do nome: `lotuz` acha `Hk lotuz.bbmodel`. Também tem o comando `!player <nick>` para ver as infos de um player.
+- Ela só fala o IP e a porta quando perguntarem sobre entrar no servidor ou sobre o IP — não repete o IP em toda resposta.
+- As listas de canal e cargo no setup agora são os seletores nativos do Discord: dá para digitar e procurar qualquer canal ou cargo, não só os 25 primeiros.
 - Quem tem cargo de **Administrador** (ou Gerenciar Servidor/Canais/Cargos) pode pedir para ela mexer em canal/cargo falando, ex:
   - `!ia cria um canal de texto chamado avisos`
   - `@Brasil Origins cria o cargo VIP na cor roxa`

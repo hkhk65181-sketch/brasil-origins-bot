@@ -119,12 +119,13 @@ def info_servidor(guild):
     if guild is None:
         return ""
     membros = []
-    for m in sorted(guild.members, key=lambda x: (x.bot, x.display_name.lower()))[:120]:
+    for m in sorted(guild.members, key=lambda x: (x.bot, x.display_name.lower()))[:200]:
         cargos = ", ".join(c.name for c in m.roles if c.name != "@everyone") or "sem cargo"
         entrou = m.joined_at.strftime("%d/%m/%Y") if m.joined_at else "?"
         status = str(m.status) if hasattr(m, "status") else "?"
+        nick = m.nick or "-"
         membros.append(
-            f"- {m.display_name} (@{m.name}, id {m.id})"
+            f"- Apelido no servidor: {m.display_name} | nick: {nick} | usuário: @{m.name} (id {m.id})"
             f"{' [BOT]' if m.bot else ''} | {status} | cargos: {cargos} | entrou: {entrou}"
         )
     canais = [f"#{c.name} ({'voz' if isinstance(c, discord.VoiceChannel) else 'texto'})" for c in guild.channels]
@@ -180,6 +181,7 @@ def _achar_cargo(guild, nome):
 
 
 def _achar_membro(guild, texto):
+    """Acha um membro por id, menção, apelido, nick ou nome — exato ou parcial."""
     texto = (texto or "").strip()
     numeros = re.findall(r"\d{15,25}", texto)
     if numeros:
@@ -187,10 +189,47 @@ def _achar_membro(guild, texto):
         if m:
             return m
     texto_limpo = texto.lstrip("@").lower()
+    if not texto_limpo:
+        return None
+    # 1. Exato: apelido, nick ou nome de usuário.
     for m in guild.members:
-        if m.display_name.lower() == texto_limpo or m.name.lower() == texto_limpo:
+        if (m.display_name.lower() == texto_limpo
+                or (m.nick and m.nick.lower() == texto_limpo)
+                or m.name.lower() == texto_limpo):
             return m
+    # 2. Parcial: o texto está dentro do apelido, nick ou nome.
+    # Ex: "lotuz" acha "Hk lotuz.bbmodel", "hk" acha "Hk Lotuz OWENER".
+    candidatos = []
+    for m in guild.members:
+        nomes = [m.display_name.lower(), m.name.lower()]
+        if m.nick:
+            nomes.append(m.nick.lower())
+        if any(texto_limpo in n for n in nomes):
+            candidatos.append(m)
+    if len(candidatos) == 1:
+        return candidatos[0]
+    if candidatos:
+        # Prefere o que começa com o texto.
+        for m in candidatos:
+            if m.display_name.lower().startswith(texto_limpo):
+                return m
+        return candidatos[0]
     return None
+
+
+def info_membro(membro):
+    """Texto com as infos de um player, para a IA responder sobre ele."""
+    if membro is None:
+        return ""
+    cargos = ", ".join(c.name for c in membro.roles if c.name != "@everyone") or "sem cargo"
+    entrou = membro.joined_at.strftime("%d/%m/%Y %H:%M") if membro.joined_at else "?"
+    conta = membro.created_at.strftime("%d/%m/%Y") if membro.created_at else "?"
+    return (
+        f"Player: apelido no servidor {membro.display_name}, nick {membro.nick or '-'}, "
+        f"usuário @{membro.name} (id {membro.id}), {'bot' if membro.bot else 'pessoa'}, "
+        f"status {membro.status}, cargos: {cargos}, entrou no servidor em {entrou}, "
+        f"conta criada em {conta}."
+    )
 
 
 async def interpretar_pedido_admin(pergunta, canal_atual=None):
@@ -365,8 +404,15 @@ INSTRUCAO_IA = (
     "site https://brasilorigins.pages.dev, "
     "Discord https://discord.gg/sT9xtzjyUD. "
     "O servidor é Bedrock, última versão, entra por celular, "
-    "console ou PC. Responde em no máximo 3 frases curtas, "
-    "salvo se pedirem explicação. Não inventa IP, preço, data "
+    "console ou PC. IMPORTANTE: só fala o IP, a porta, o site e o "
+    "convite do Discord quando a pessoa perguntar sobre entrar no "
+    "servidor, sobre o IP, o site ou o Discord. NÃO repete o IP e a "
+    "porta em toda resposta — se a pergunta for outra coisa, responde "
+    "só aquilo, sem colar o IP no final. Responde em no máximo 3 frases curtas, "
+    "salvo se pedirem explicação. Quando perguntarem sobre um player, "
+    "usa o apelido, o nick e o usuário que te passarem no contexto — "
+    "um apelido pode ser só parte do nome, ex: 'lotuz' é o "
+    "'Hk lotuz.bbmodel'. Não inventa IP, preço, data "
     "de evento ou regra que não te passaram. Não faz parceria "
     "sozinho e não promete nada em nome da staff — se pedirem "
     "parceria, diz para falar com a staff. Dentro de um ticket, você "
@@ -464,6 +510,18 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None):
             "role": "user",
             "parts": [f"Informações atuais do servidor (usa elas para responder sobre players, canais e cargos):\n{info}"],
         })
+    # Se a pergunta citar um nick/apelido, destaca as infos daquele player.
+    if guild is not None:
+        palavras = re.findall(r"[A-Za-zÀ-ÿ0-9_.]{3,}", pergunta)
+        vistos = set()
+        for palavra in palavras:
+            membro = _achar_membro(guild, palavra)
+            if membro and membro.id not in vistos:
+                vistos.add(membro.id)
+                historico[canal_id].append({
+                    "role": "user",
+                    "parts": [f"Player citado na pergunta: {info_membro(membro)}"],
+                })
     historico[canal_id].append({"role": "user", "parts": [f"{autor}: {pergunta}"]})
     conversa = list(historico[canal_id])
 
@@ -696,32 +754,33 @@ class ConfigurarTicketView(discord.ui.View):
         )
 
 
-class ConfigurarTicketCanalSelect(discord.ui.Select):
+class ConfigurarTicketCanalSelect(discord.ui.ChannelSelect):
     def __init__(self, guild):
         self.guild = guild
-        opcoes = [discord.SelectOption(label=f"#{c.name}", value=str(c.id)) for c in guild.text_channels[:25]]
-        super().__init__(placeholder="Escolhe o canal do painel de tickets", options=opcoes)
+        # Select nativo do Discord: dá pra digitar e procurar qualquer canal,
+        # não só os 25 primeiros da lista.
+        super().__init__(placeholder="Digita e escolhe o canal do painel de tickets",
+                         channel_types=[discord.ChannelType.text])
 
     async def callback(self, interaction):
+        canal = self.values[0]
         cfg = config_ticket()
-        cfg["canal_painel_id"] = int(self.values[0])
+        cfg["canal_painel_id"] = canal.id
         salvar_config_ticket(cfg)
-        canal = self.guild.get_channel(cfg["canal_painel_id"])
         await interaction.response.send_message(f"Canal do painel: {canal.mention} ✅", ephemeral=True)
 
 
-class ConfigurarTicketCargoSelect(discord.ui.Select):
+class ConfigurarTicketCargoSelect(discord.ui.RoleSelect):
     def __init__(self, guild):
         self.guild = guild
-        cargos = [c for c in guild.roles if not c.managed and c.name != "@everyone"][:25]
-        opcoes = [discord.SelectOption(label=c.name, value=str(c.id)) for c in cargos]
-        super().__init__(placeholder="Escolhe o cargo de suporte (vê os tickets)", options=opcoes)
+        # Select nativo do Discord: dá pra digitar e procurar qualquer cargo.
+        super().__init__(placeholder="Digita e escolhe o cargo de suporte (vê os tickets)")
 
     async def callback(self, interaction):
+        cargo = self.values[0]
         cfg = config_ticket()
-        cfg["cargo_suporte_id"] = int(self.values[0])
+        cfg["cargo_suporte_id"] = cargo.id
         salvar_config_ticket(cfg)
-        cargo = self.guild.get_role(cfg["cargo_suporte_id"])
         await interaction.response.send_message(f"Cargo de suporte: {cargo.mention} ✅", ephemeral=True)
 
 
@@ -856,18 +915,14 @@ class RefazerCanalView(discord.ui.View):
         self.add_item(RefazerCanalSelect(guild))
 
 
-class RefazerCanalSelect(discord.ui.Select):
+class RefazerCanalSelect(discord.ui.ChannelSelect):
     def __init__(self, guild):
         self.guild = guild
-        opcoes = [
-            discord.SelectOption(label=c.name, value=str(c.id), description=f"#{c.name}")
-            for c in guild.text_channels[:25]
-        ]
-        super().__init__(placeholder="Escolhe o canal para refazer", options=opcoes)
+        super().__init__(placeholder="Digita e escolhe o canal para refazer",
+                         channel_types=[discord.ChannelType.text])
 
     async def callback(self, interaction):
-        canal_id = int(self.values[0])
-        canal = self.guild.get_channel(canal_id)
+        canal = self.values[0]
         if not canal:
             await interaction.response.send_message("Não achei esse canal.", ephemeral=True)
             return
@@ -897,19 +952,13 @@ class ModificarCargoView(discord.ui.View):
         self.add_item(ModificarCargoSelect(guild))
 
 
-class ModificarCargoSelect(discord.ui.Select):
+class ModificarCargoSelect(discord.ui.RoleSelect):
     def __init__(self, guild):
         self.guild = guild
-        cargos = [c for c in guild.roles if not c.managed and c.name != "@everyone"][:25]
-        opcoes = [
-            discord.SelectOption(label=c.name, value=str(c.id))
-            for c in cargos
-        ]
-        super().__init__(placeholder="Escolhe o cargo para modificar", options=opcoes)
+        super().__init__(placeholder="Digita e escolhe o cargo para modificar")
 
     async def callback(self, interaction):
-        cargo_id = int(self.values[0])
-        cargo = self.guild.get_role(cargo_id)
+        cargo = self.values[0]
         if not cargo:
             await interaction.response.send_message("Não achei esse cargo.", ephemeral=True)
             return
@@ -955,19 +1004,15 @@ class EscolherCanalSetupView(discord.ui.View):
         self.add_item(EscolherCanalSetupSelect(guild))
 
 
-class EscolherCanalSetupSelect(discord.ui.Select):
+class EscolherCanalSetupSelect(discord.ui.ChannelSelect):
     def __init__(self, guild):
         self.guild = guild
-        opcoes = [
-            discord.SelectOption(label=f"#{c.name}", value=str(c.id))
-            for c in guild.text_channels[:25]
-        ]
-        super().__init__(placeholder="Escolhe o chat que vai ser o setup", options=opcoes)
+        super().__init__(placeholder="Digita e escolhe o chat que vai ser o setup",
+                         channel_types=[discord.ChannelType.text])
 
     async def callback(self, interaction):
-        canal_id = int(self.values[0])
-        canal = self.guild.get_channel(canal_id)
-        config["canal_setup_id"] = canal_id
+        canal = self.values[0]
+        config["canal_setup_id"] = canal.id
         salvar_json(ARQUIVO_CONFIG, config)
         await interaction.response.send_message(
             f"Canal de setup definido: {canal.mention} ✅ Vou postar o painel lá.",
@@ -1018,6 +1063,7 @@ async def ajuda(ctx):
         "`!setup [#canal]` — só staff: escolhe o canal de setup e posta "
         "o painel para criar/refazer canais e criar/modificar cargos, "
         "e configurar os tickets\n"
+        "`!player <nick>` — mostra as infos de um player, ex: `!player lotuz`\n"
         "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n\n"
@@ -1145,6 +1191,20 @@ async def fechar_cmd(ctx):
         await ctx.channel.delete(reason=f"Ticket fechado por {ctx.author}")
     except Exception:
         pass
+
+
+@bot.command(name="player")
+async def player_cmd(ctx, *, nick: str = ""):
+    """!player <nick> — mostra as infos de um player pelo apelido/nick."""
+    nick = nick.strip()
+    if not nick:
+        await ctx.send("Escreve o nick, tipo: `!player lotuz`")
+        return
+    membro = _achar_membro(ctx.guild, nick)
+    if not membro:
+        await ctx.send(f"Não achei nenhum player com o nick '{nick}' no servidor.")
+        return
+    await ctx.send(f"👤 **{membro.display_name}**\n{info_membro(membro)}")
 
 
 @bot.command(name="ia")
