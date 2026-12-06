@@ -114,7 +114,7 @@ def texto_memorias():
 
 
 # --- Visão do servidor para a IA ------------------------------------------
-def info_servidor(guild):
+def info_servidor(guild, incluir_membros=True):
     """Texto com tudo que a IA pode saber do servidor: membros, canais, cargos."""
     if guild is None:
         return ""
@@ -130,13 +130,15 @@ def info_servidor(guild):
         )
     canais = [f"#{c.name} ({'voz' if isinstance(c, discord.VoiceChannel) else 'texto'})" for c in guild.channels]
     cargos = [f"{c.name} (id {c.id}, {len(c.members)} pessoas)" for c in guild.roles if c.name != "@everyone"]
-    return (
+    base = (
         f"Servidor: {guild.name} (id {guild.id}), {guild.member_count} membros, "
         f"criado em {guild.created_at.strftime('%d/%m/%Y')}.\n"
         f"Canais ({len(canais)}): {', '.join(canais)}\n"
         f"Cargos ({len(cargos)}): {', '.join(cargos)}\n"
-        f"Membros ({len(membros)} listados):\n" + "\n".join(membros)
     )
+    if not incluir_membros:
+        return base
+    return base + f"Membros ({len(membros)} listados):\n" + "\n".join(membros)
 
 
 PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
@@ -419,7 +421,11 @@ INSTRUCAO_IA = (
     "se pedirem para agendar uma mensagem, diga para usar "
     "`!agendar amanhã 07:00 | @everyone revive`. "
     "Nunca diga que você é um player, nem que você é o mentalista — "
-    "o mentalista é quem pediu para ser chamado assim. Responde em no máximo 3 frases curtas, "
+    "o mentalista é quem pediu para ser chamado assim. SÓ fala o nome de "
+    "um player se a pessoa que perguntou citou o nome/apelido dele na "
+    "pergunta, ou se perguntou sobre os players em geral. NUNCA cita o "
+    "nome de alguém do nada, nem diz que alguém falou ou fez alguma "
+    "coisa se essa pessoa não falou nada no chat. Responde em no máximo 3 frases curtas, "
     "salvo se pedirem explicação. Quando perguntarem sobre um player, "
     "usa o apelido, o nick e o usuário que te passarem no contexto — "
     "um apelido pode ser só parte do nome, ex: 'lotuz' é o "
@@ -515,15 +521,22 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None):
             "parts": [f"Memórias salvas sobre o Brasil Origins (usa elas quando fizer sentido):\n{mem}"],
         })
     # Informações do servidor entram no contexto, para a IA saber dos players.
-    info = info_servidor(guild)
+    # Mas a lista de membros só entra se a pergunta for sobre players —
+    # senão a IA pega um nome aleatório da lista e cita do nada.
+    pergunta_baixa = pergunta.lower()
+    sobre_players = any(p in pergunta_baixa for p in (
+        "player", "jogador", "membro", "nick", "apelido", "quem", "online",
+        "cargo", "top", "rank", "mentalista", "ele", "ela", "dele", "dela"))
+    info = info_servidor(guild, incluir_membros=sobre_players)
     if info:
         historico[canal_id].append({
             "role": "user",
             "parts": [f"Informações atuais do servidor (usa elas para responder sobre players, canais e cargos):\n{info}"],
         })
     # Se a pergunta citar um nick/apelido, destaca as infos daquele player.
-    if guild is not None:
-        palavras = re.findall(r"[A-Za-zÀ-ÿ0-9_.]{3,}", pergunta)
+    if guild is not None and sobre_players:
+        palavras_comuns = {"quem", "qual", "quais", "como", "onde", "quando", "isso", "essa", "esse", "esta", "para", "pelo", "pela", "com", "sem", "mais", "muito", "agora", "hoje", "ontem", "fala", "diz", "sabe", "top", "rank"}
+        palavras = [p for p in re.findall(r"[A-Za-zÀ-ÿ0-9_.]{4,}", pergunta) if p.lower() not in palavras_comuns]
         vistos = set()
         for palavra in palavras:
             membro = _achar_membro(guild, palavra)
