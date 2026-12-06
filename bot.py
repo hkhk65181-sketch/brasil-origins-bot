@@ -867,17 +867,29 @@ def _tts_bytes(texto):
         return None
 
 
-async def _enviar_audio(enviar, texto):
+async def _enviar_audio(enviar, texto, avisar=True):
     """Gera o áudio do texto e manda como arquivo .mp3 (mensagem de áudio)."""
     texto = (texto or "").strip()
     if not texto:
         return False
     buf = await asyncio.to_thread(_tts_bytes, texto[:500])
     if not buf:
-        await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
+        if avisar:
+            await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
         return False
     await enviar(file=discord.File(buf, filename="audio.mp3"))
     return True
+
+
+async def _enviar_resposta_modo(enviar, resposta):
+    """Manda a resposta da IA no modo configurado no setup: 'audio' (a IA
+    responde falando, como áudio MP3) ou 'mensagem' (texto normal).
+    Se o áudio falhar, cai para texto."""
+    if config.get("modo", "mensagem") == "audio":
+        texto, _gif = _separar_gif(resposta or "")
+        if texto and await _enviar_audio(enviar, texto, avisar=False):
+            return
+    await _enviar_resposta(enviar, resposta)
 
 
 async def _responder_audio_ia(canal, pergunta, autor, guild, autor_id=None):
@@ -1065,7 +1077,8 @@ async def postar_painel_setup(guild, canal):
             "🎖️ **Criar cargo** — cria um cargo novo\n"
             "✏️ **Modificar cargo** — muda nome e cor de um cargo\n"
             "🎫 **Tickets** — configura o sistema de tickets (parceria, suporte, etc.)\n"
-            "😂 **Memes da IA** — liga/desliga os memes e GIFs que a IA manda"
+            "😂 **Memes da IA** — liga/desliga os memes e GIFs que a IA manda\n"
+            "🔊 **Modo** — a IA responde falando (áudio) ou escrevendo (mensagem)"
         ),
         color=discord.Color.purple(),
     )
@@ -1500,6 +1513,19 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(label="🔊 Modo", style=discord.ButtonStyle.secondary)
+    async def modo(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        atual = config.get("modo", "mensagem")
+        proximo = "mensagem" if atual == "audio" else "audio"
+        config["modo"] = proximo
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            f"Modo de resposta: {'ÁUDIO 🔊 — agora eu respondo falando (áudio) em vez de escrever' if proximo == 'audio' else 'MENSAGEM 💬 — agora eu respondo escrevendo normal'}",
+            ephemeral=True,
+        )
+
     @discord.ui.button(label="🧠 Aprendizado", style=discord.ButtonStyle.secondary)
     async def aprendizado(self, interaction, button):
         if not await self._checar(interaction):
@@ -1880,7 +1906,8 @@ def texto_ajuda():
         "A IA também manda meme/GIF quando pedirem pra ela (pesquisa na web e no YouTube) — desliga no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off`\n"
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
-        "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
+        "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"
+        "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
         "Também com `/`: `/meme`, `/gif`, `/google`, `/usarbot`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -2004,6 +2031,7 @@ WIKI_CATEGORIAS = [
         {"nome": "canal_midia", "uso": "!canal_midia #canal", "desc": "Define o canal onde vão os memes", "quem": "Staff", "slash": False},
         {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": False},
         {"nome": "xingar", "uso": "!xingar on|off|livre", "desc": "Liga ou desliga o modo xingar da IA", "quem": "Só o dono", "slash": False},
+        {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": False},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": False},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @everyone revive", "desc": "Agenda uma mensagem para uma hora", "quem": "Staff", "slash": False},
@@ -2778,6 +2806,24 @@ async def xingar_cmd(ctx, estado: str = ""):
         atual = config.get("xingar", False)
         atual = {"moderado": "moderado", "livre": "sem moderação"}.get(atual, "desligado") if atual is not True else "moderado"
         await ctx.send(f"Xingamento: {atual} — usa `!xingar off`, `!xingar on` (moderado) ou `!xingar livre` (sem moderação, só o dono)")
+
+
+@bot.command(name="modo")
+@commands.has_permissions(manage_guild=True)
+async def modo_cmd(ctx, estado: str = ""):
+    """!modo audio|mensagem — escolhe se a IA responde falando ou escrevendo (só staff)."""
+    estado = estado.strip().lower()
+    if estado in ("audio", "áudio", "voz", "falar", "falando"):
+        config["modo"] = "audio"
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🔊 Modo ÁUDIO ligado — agora eu respondo falando (áudio) em vez de escrever 🙂")
+    elif estado in ("mensagem", "texto", "escrever", "escrita", "msg"):
+        config["modo"] = "mensagem"
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("💬 Modo MENSAGEM ligado — agora eu respondo escrevendo normal 🙂")
+    else:
+        atual = config.get("modo", "mensagem")
+        await ctx.send(f"Modo atual: {'ÁUDIO 🔊' if atual == 'audio' else 'MENSAGEM 💬'} — usa `!modo audio` ou `!modo mensagem` (ou troca no painel `!setup`, botão 🔊 Modo)")
 
 
 @bot.command(name="memes_ia")
@@ -3963,7 +4009,7 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
         resposta = await _anexar_gif_reacao(resposta)
         if not (resposta or "").strip():
             resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-    await _enviar_resposta(ctx.send, resposta)
+    await _enviar_resposta_modo(ctx.send, resposta)
 
 
 @bot.event
@@ -4072,7 +4118,7 @@ async def on_message(message):
             if not (resposta or "").strip():
                 resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
         if resposta:
-            await _enviar_resposta(message.channel.send, resposta)
+            await _enviar_resposta_modo(message.channel.send, resposta)
         return
 
     # Player bloqueado: a IA ignora, nem responde quando marcam ela.
@@ -4147,7 +4193,7 @@ async def on_message(message):
             resposta = await _anexar_gif_reacao(resposta)
             if not (resposta or "").strip():
                 resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-        await _enviar_resposta(message.channel.send, resposta)
+        await _enviar_resposta_modo(message.channel.send, resposta)
         return
 
     # Importante: sem isso os comandos !ip, !ajuda etc. não funcionam.
@@ -4200,7 +4246,7 @@ async def slash_ia(interaction: discord.Interaction, pergunta: str):
     resposta = await _anexar_gif_reacao(resposta)
     if not (resposta or "").strip():
         resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-    await _enviar_resposta(interaction.followup.send, resposta or "Não consegui responder agora 🙂")
+    await _enviar_resposta_modo(interaction.followup.send, resposta or "Não consegui responder agora 🙂")
 
 
 @bot.tree.command(name="daily", description="Resgata o bônus diário de Origins Coins")
