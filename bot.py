@@ -145,6 +145,15 @@ def texto_regras():
     return "\n".join(linhas)
 
 
+# --- Players bloqueados: a IA não fala com eles ---------------------------
+ARQUIVO_BLOQUEADOS = os.path.join(PASTA_DADOS, "bloqueados.json")
+bloqueados = carregar_json(ARQUIVO_BLOQUEADOS, [])
+
+
+def esta_bloqueado(user_id):
+    return str(user_id) in [str(b.get("id")) for b in bloqueados]
+
+
 GATILHOS_PROIBICAO = (
     "não faça", "nao faça", "nunca faça", "nunca mais faça", "nunca mais faz",
     "não faz", "nao faz", "não fale", "nao fale", "não fala", "nao fala",
@@ -1234,7 +1243,9 @@ async def ajuda(ctx):
         "`!avisos [@alguém]` — lista os avisos\n"
         "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
         "`!sorteio <minutos> <prêmio>` — sorteio com reação (só staff)\n"
-        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"
+        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
+        "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
+
         "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
 
         "`!agendamentos` — lista agendamentos | `!cancelar_agendamento <n>` — cancela\n"
@@ -1871,10 +1882,52 @@ async def esquecer_regra_cmd(ctx, numero: int = 0):
     await ctx.send(f"Regra apagada: {regra.get('texto', '')}")
 
 
+@bot.command(name="bloquear")
+@commands.has_permissions(manage_guild=True)
+async def bloquear_cmd(ctx, membro: discord.Member):
+    """!bloquear @player — a IA para de falar com esse player (só staff)."""
+    if not pode_agir_sobre(ctx.author, membro):
+        await ctx.send("Você não pode bloquear essa pessoa — o cargo dela é maior ou igual ao seu.")
+        return
+    if esta_bloqueado(membro.id):
+        await ctx.send(f"{membro.display_name} já tá bloqueado 🙂")
+        return
+    bloqueados.append({"id": str(membro.id), "nome": membro.display_name, "por": ctx.author.display_name})
+    salvar_json(ARQUIVO_BLOQUEADOS, bloqueados)
+    await ctx.send(f"🔇 Não vou mais falar com {membro.display_name}.")
+
+
+@bot.command(name="desbloquear")
+@commands.has_permissions(manage_guild=True)
+async def desbloquear_cmd(ctx, membro: discord.Member):
+    """!desbloquear @player — a IA volta a falar com esse player (só staff)."""
+    global bloqueados
+    antes = len(bloqueados)
+    bloqueados = [b for b in bloqueados if str(b.get("id")) != str(membro.id)]
+    if len(bloqueados) == antes:
+        await ctx.send(f"{membro.display_name} não tava bloqueado.")
+        return
+    salvar_json(ARQUIVO_BLOQUEADOS, bloqueados)
+    await ctx.send(f"🔊 Voltei a falar com {membro.display_name}.")
+
+
+@bot.command(name="bloqueados")
+@commands.has_permissions(manage_guild=True)
+async def bloqueados_cmd(ctx):
+    """!bloqueados — lista os players que a IA ignora (só staff)."""
+    if not bloqueados:
+        await ctx.send("Ninguém tá bloqueado.")
+        return
+    linhas = [f"**{i + 1}.** {b.get('nome', b.get('id'))} (por {b.get('por', '?')})" for i, b in enumerate(bloqueados)]
+    await ctx.send("🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
+
+
 @bot.command(name="ia")
 async def ia_cmd(ctx, *, pergunta: str = ""):
     """!ia <pergunta> — pergunta para a IA."""
     pergunta = pergunta.strip()
+    if esta_bloqueado(ctx.author.id):
+        return
     if not pergunta:
         await ctx.send("Escreve a pergunta junto, tipo: `!ia como eu entro no servidor?`")
         return
@@ -1976,6 +2029,11 @@ async def on_message(message):
             )
         if resposta:
             await message.channel.send(resposta)
+        return
+
+    # Player bloqueado: a IA ignora, nem responde quando marcam ela.
+    if esta_bloqueado(message.author.id):
+        await bot.process_commands(message)
         return
 
     # Se marcaram o bot, responde com a IA (ou com a resposta pronta, se a IA estiver off).
