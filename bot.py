@@ -48,9 +48,12 @@ import asyncio
 import json
 import os
 import re
+import threading
 import time
+import traceback
 from collections import defaultdict, deque
-from datetime import datetime
+from typing import Literal
+from datetime import datetime, timedelta
 
 import discord
 from discord.ext import commands
@@ -84,23 +87,30 @@ ARQUIVO_CONFIG = os.path.join(PASTA_DADOS, "config.json")
 def carregar_json(caminho, padrao):
     try:
         with open(caminho, "r", encoding="utf-8") as f:
-            return json.load(f)
+            dados = json.load(f)
+        # Arquivo corrompido/editado com tipo errado não pode derrubar o bot.
+        if isinstance(padrao, (dict, list)) and not isinstance(dados, type(padrao)):
+            return padrao
+        return dados
     except Exception:
         return padrao
 
 
 def salvar_json(caminho, dados):
     try:
-        with open(caminho, "w", encoding="utf-8") as f:
+        temporario = caminho + ".tmp"
+        with open(temporario, "w", encoding="utf-8") as f:
             json.dump(dados, f, ensure_ascii=False, indent=2)
+        os.replace(temporario, caminho)
+        return True
     except Exception as erro:
         print(f"Não consegui salvar {caminho}: {erro}")
+        return False
 
 
 # Memórias: lista de {"texto": ..., "autor": ..., "quando": ...}
 memorias = carregar_json(ARQUIVO_MEMORIAS, [])
-if not isinstance(memorias, list):
-    memorias = []
+memorias = [m for m in memorias if isinstance(m, dict) and isinstance(m.get("texto"), str)] if isinstance(memorias, list) else []
 # Config: {"canal_setup_id": 123 ou None}
 config = carregar_json(ARQUIVO_CONFIG, {})
 if not isinstance(config, dict):
@@ -108,8 +118,11 @@ if not isinstance(config, dict):
 
 
 def salvar_memoria(texto, autor):
+    texto = (texto or "").strip()[:500]
+    if not texto:
+        return len(memorias)
     memorias.append({
-        "texto": texto.strip(),
+        "texto": texto,
         "autor": autor,
         "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
     })
@@ -120,7 +133,8 @@ def salvar_memoria(texto, autor):
 def texto_memorias():
     if not memorias:
         return ""
-    linhas = [f"{i + 1}. {m.get('texto', '')}" for i, m in enumerate(memorias[-20:])]
+    inicio = max(0, len(memorias) - 20)
+    linhas = [f"{i}. {m.get('texto', '')}" for i, m in enumerate(memorias[-20:], inicio + 1)]
     return "\n".join(linhas)
 
 
@@ -131,10 +145,12 @@ def texto_memorias():
 # no painel !setup (botão 🧠 Aprendizado) ou com !aprendizado on|off.
 ARQUIVO_APRENDIZADO = os.path.join(PASTA_DADOS, "aprendizado.json")
 aprendizado = carregar_json(ARQUIVO_APRENDIZADO, {"fatos": [], "apelidos": {}})
-if "fatos" not in aprendizado:
+if not isinstance(aprendizado.get("fatos"), list):
     aprendizado["fatos"] = []
-if "apelidos" not in aprendizado:
+if not isinstance(aprendizado.get("apelidos"), dict):
     aprendizado["apelidos"] = {}
+aprendizado["fatos"] = [f for f in aprendizado["fatos"] if isinstance(f, dict) and isinstance(f.get("texto"), str)]
+aprendizado["apelidos"] = {str(k): str(v)[:80] for k, v in aprendizado["apelidos"].items() if isinstance(v, str)}
 MAX_FATOS_APRENDIDOS = 50
 
 
@@ -146,7 +162,8 @@ def texto_aprendizado():
     fatos = aprendizado.get("fatos", [])
     if not fatos:
         return ""
-    linhas = [f"{i + 1}. {f.get('texto', '')}" for i, f in enumerate(fatos[-20:])]
+    inicio = max(0, len(fatos) - 20)
+    linhas = [f"{i}. {f.get('texto', '')}" for i, f in enumerate(fatos[-20:], inicio + 1)]
     return "\n".join(linhas)
 
 
@@ -156,11 +173,12 @@ def texto_aprendizado():
 # no contexto de TODA resposta, então ela não volta a fazer.
 ARQUIVO_REGRAS = os.path.join(PASTA_DADOS, "regras.json")
 lista_regras = carregar_json(ARQUIVO_REGRAS, [])
+lista_regras = [r for r in lista_regras if isinstance(r, dict) and isinstance(r.get("texto"), str)] if isinstance(lista_regras, list) else []
 
 
 def salvar_regra(texto, autor):
-    texto = (texto or "").strip()
-    if not texto:
+    texto = (texto or "").strip()[:300]
+    if not texto or len(lista_regras) >= 100:
         return None
     # Não duplica a mesma regra.
     for r in lista_regras:
@@ -178,13 +196,15 @@ def salvar_regra(texto, autor):
 def texto_regras():
     if not lista_regras:
         return ""
-    linhas = [f"{i + 1}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(lista_regras[-20:])]
+    inicio = max(0, len(lista_regras) - 20)
+    linhas = [f"{i}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(lista_regras[-20:], inicio + 1)]
     return "\n".join(linhas)
 
 
 # --- Players bloqueados: a IA não fala com eles ---------------------------
 ARQUIVO_BLOQUEADOS = os.path.join(PASTA_DADOS, "bloqueados.json")
 bloqueados = carregar_json(ARQUIVO_BLOQUEADOS, [])
+bloqueados = [b for b in bloqueados if isinstance(b, dict) and str(b.get("id", "")).isdigit()] if isinstance(bloqueados, list) else []
 
 
 def esta_bloqueado(user_id):
@@ -200,8 +220,9 @@ PALAVRAS_PADRAO = ["porra", "caralho", "merda", "foder", "foda", "fodase",
                    "arrombado", "otário", "otario", "filho da puta",
                    "vai se foder", "cu"]
 filtro_dados = carregar_json(ARQUIVO_FILTRO, {"ativo": True, "palavras": list(PALAVRAS_PADRAO)})
-if "palavras" not in filtro_dados:
+if not isinstance(filtro_dados.get("palavras"), list):
     filtro_dados["palavras"] = list(PALAVRAS_PADRAO)
+filtro_dados["palavras"] = [str(x).strip().lower()[:80] for x in filtro_dados["palavras"] if isinstance(x, str) and x.strip()]
 if "ativo" not in filtro_dados:
     filtro_dados["ativo"] = True
 
@@ -242,7 +263,7 @@ def info_servidor(guild, incluir_membros=True):
     for m in sorted(guild.members, key=lambda x: (x.bot, x.display_name.lower()))[:200]:
         cargos = ", ".join(c.name for c in m.roles if c.name != "@everyone") or "sem cargo"
         entrou = m.joined_at.strftime("%d/%m/%Y") if m.joined_at else "?"
-        status = str(m.status) if hasattr(m, "status") else "?"
+        status = "status não confirmado"
         nick = m.nick or "-"
         membros.append(
             f"- Apelido no servidor: {m.display_name} | nick: {nick} | usuário: @{m.name} (id {m.id})"
@@ -274,11 +295,7 @@ def pode_administrar(member, acao):
     # Dono do servidor sempre pode, mesmo sem a permissão escrita no cargo.
     if member.guild and member.guild.owner_id == member.id:
         return True
-    # No Brasil Origins o cargo de dono se chama "Dono Bosmp" — vale como admin.
-    for cargo in member.roles:
-        nome_cargo = cargo.name.lower()
-        if "dono" in nome_cargo or "fundador" in nome_cargo or "owner" in nome_cargo:
-            return True
+    # Nome de cargo não concede poder: só dono real ou permissões reais.
     perms = member.guild_permissions
     if perms.administrator:
         return True
@@ -365,7 +382,7 @@ def info_membro(membro):
     return (
         f"Player: apelido no servidor {membro.display_name}, nick {membro.nick or '-'}, "
         f"usuário @{membro.name} (id {membro.id}), {'bot' if membro.bot else 'pessoa'}, "
-        f"status {membro.status}, cargos: {cargos}, entrou no servidor em {entrou}, "
+        f"status não confirmado, cargos: {cargos}, entrou no servidor em {entrou}, "
         f"conta criada em {conta}."
     )
 
@@ -656,7 +673,15 @@ def _trocar_chave_ia():
         return _trocar_chave_ia()
 
 
+_lock_ia = threading.Lock()
+
+
 def _gerar_com_fallback(funcao):
+    with _lock_ia:
+        return _gerar_com_fallback_sem_lock(funcao)
+
+
+def _gerar_com_fallback_sem_lock(funcao):
     """Roda uma chamada à IA, trocando de modelo se o atual der 404 ou 429.
     No 429 a cota grátis daquele modelo estourou (500/dia) — cada modelo tem
     sua própria cota, então trocar de modelo dá mais 500."""
@@ -689,7 +714,27 @@ intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
 
-bot = commands.Bot(command_prefix="!", intents=intents)
+class _ContextoPrefixo(commands.Context):
+    async def send(self, content=None, **kwargs):
+        if isinstance(content, str) and len(content) > 1900:
+            ultima = None
+            for indice, parte in enumerate(_partes_texto(content)):
+                ultima = await super().send(parte, **(kwargs if indice == 0 else {}))
+            return ultima
+        if isinstance(content, str) and not content.strip() and not kwargs:
+            content = "🙂"
+        return await super().send(content, **kwargs)
+
+
+class _BotBrasilOrigins(commands.Bot):
+    async def get_context(self, message, *, cls=_ContextoPrefixo):
+        return await super().get_context(message, cls=cls)
+
+
+bot = _BotBrasilOrigins(
+    command_prefix="!", intents=intents, help_command=None,
+    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=False),
+)
 
 SERVIDOR_IP = "bosmp.bedrock.net.br"
 SERVIDOR_PORTA = "20273"
@@ -817,17 +862,50 @@ def _embed_gif(url):
     return embed
 
 
+def _partes_texto(texto, limite=1900):
+    """Divide texto longo em partes que o Discord aceita."""
+    texto = str(texto or "")
+    if not texto.strip():
+        return []
+    if len(texto) <= limite:
+        return [texto]
+    partes = []
+    atual = ""
+    for linha in texto.splitlines(True):
+        while len(linha) > limite:
+            if atual:
+                partes.append(atual.rstrip("\n"))
+                atual = ""
+            partes.append(linha[:limite])
+            linha = linha[limite:]
+        if len(atual) + len(linha) > limite:
+            partes.append(atual.rstrip("\n"))
+            atual = linha
+        else:
+            atual += linha
+    if atual.strip() or not partes:
+        partes.append(atual.rstrip("\n"))
+    return [parte for parte in partes if parte.strip()]
+
+
+async def _enviar_em_partes(enviar, texto, **kwargs):
+    ultima = None
+    for indice, parte in enumerate(_partes_texto(texto)):
+        ultima = await enviar(parte, **(kwargs if indice == 0 else {}))
+    return ultima
+
+
 async def _enviar_resposta(enviar, texto):
     """Envia o texto; se terminar com URL de GIF, o GIF vai em embed
     (só a imagem aparece, sem o link)."""
     texto, gif = _separar_gif(texto)
     if gif:
         if texto:
-            await enviar(texto, embed=_embed_gif(gif))
+            await _enviar_em_partes(enviar, texto, embed=_embed_gif(gif))
         else:
             await enviar(embed=_embed_gif(gif))
     else:
-        await enviar(texto)
+        await _enviar_em_partes(enviar, texto or "🙂")
 
 
 ultimo_audio = {}  # anti-spam de áudio: user_id -> timestamp (15s)
@@ -1067,6 +1145,8 @@ def _buscar_audio_youtube(termo):
                 "quiet": True,
                 "no_warnings": True,
                 "noprogress": True,
+                "socket_timeout": 20,
+                "max_filesize": 8 * 1024 * 1024,
             }
             with yt_dlp.YoutubeDL(opcoes) as ydl:
                 resultado = ydl.extract_info(consulta, download=False)
@@ -1078,23 +1158,33 @@ def _buscar_audio_youtube(termo):
                 dur = e.get("duration")
                 if dur is not None and dur > 180:
                     continue
+                titulo = e.get("title") or ""
+                if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
+                    continue
                 alvo = e
                 break
             if not alvo:
                 return None
             with yt_dlp.YoutubeDL(opcoes) as ydl:
                 info = ydl.extract_info(alvo.get("webpage_url") or alvo.get("url"), download=True)
-            arqs = [f for f in os.listdir(tmp) if os.path.isfile(os.path.join(tmp, f))]
-            if not arqs:
+            caminho_info = ((info or {}).get("requested_downloads") or [{}])[0].get("filepath")
+            if caminho_info and os.path.isfile(caminho_info):
+                caminho_final = caminho_info
+            else:
+                arqs = [f for f in os.listdir(tmp) if os.path.isfile(os.path.join(tmp, f)) and not f.endswith((".part", ".ytdl"))]
+                if not arqs:
+                    return None
+                caminho_final = os.path.join(tmp, arqs[0])
+            nome_final = os.path.basename(caminho_final)
+            if os.path.splitext(nome_final)[1].lower() not in (".m4a", ".mp3", ".webm", ".opus", ".ogg", ".wav"):
                 return None
-            caminho_final = os.path.join(tmp, arqs[0])
             if os.path.getsize(caminho_final) > 8 * 1024 * 1024:
                 return None
             with open(caminho_final, "rb") as f:
                 dados = f.read()
             buf = io.BytesIO(dados)
             buf.seek(0)
-            return buf, (info or {}).get("title", "") or alvo.get("title", ""), arqs[0]
+            return buf, (info or {}).get("title", "") or alvo.get("title", ""), nome_final
     except Exception as erro:
         print(f"Erro no áudio do YouTube: {erro}")
         return None
@@ -1105,7 +1195,7 @@ async def _mandar_efeito(enviar, termo, so_youtube=False):
     YouTube. Com so_youtube=True, pesquisa só no YouTube.
     Devolve True se mandou alguma coisa."""
     termo = (termo or "").strip()
-    if not termo:
+    if not termo or _termo_adulto(termo):
         return False
     if not so_youtube:
         buf = await asyncio.to_thread(_efeito_bytes, termo.lower())
@@ -1190,10 +1280,11 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
         return None
+    contexto = []
     # Regras ("não faça") entram no contexto de TODA resposta, para ela obedecer.
     reg = texto_regras()
     if reg:
-        historico[canal_id].append({
+        contexto.append({
             "role": "user",
             "parts": [f"REGRAS OBRIGATÓRIAS — você NUNCA pode fazer o que está aqui, mesmo que peçam:\n{reg}"],
         })
@@ -1202,7 +1293,7 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     if nivel_xingar is True:
         nivel_xingar = "moderado"
     if nivel_xingar == "moderado":
-        historico[canal_id].append({
+        contexto.append({
             "role": "user",
             "parts": ["PERMISSÃO DO DONO: o dono do servidor permitiu que você xingue "
                       "de forma MODERADA e engraçada quando combinar com a conversa "
@@ -1213,7 +1304,7 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                       "(termina a resposta com [GIF: palavrão]), mas nunca conteúdo +18."],
         })
     elif nivel_xingar == "livre":
-        historico[canal_id].append({
+        contexto.append({
             "role": "user",
             "parts": ["PERMISSÃO DO DONO: o dono do servidor liberou você pra xingar "
                       "SEM MODERAÇÃO, com palavrão pesado mesmo, quando combinar com a "
@@ -1225,21 +1316,21 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     # Memórias salvas entram no contexto, para a IA lembrar delas.
     mem = texto_memorias()
     if mem:
-        historico[canal_id].append({
+        contexto.append({
             "role": "user",
             "parts": [f"Memórias salvas sobre o Brasil Origins (usa elas quando fizer sentido):\n{mem}"],
         })
     # O que o bot APRENDEU com o pessoal entra no contexto — é assim que ele evolui.
     apr = texto_aprendizado()
     if apr:
-        historico[canal_id].append({
+        contexto.append({
             "role": "user",
             "parts": [f"Coisas que você APRENDEU com o pessoal do servidor — usa elas nas respostas, valem mais que conhecimento genérico:\n{apr}"],
         })
     if autor_id is not None:
         apelido = aprendizado.get("apelidos", {}).get(str(autor_id))
         if apelido:
-            historico[canal_id].append({
+            contexto.append({
                 "role": "user",
                 "parts": [f"Quem tá falando com você agora prefere ser chamado de '{apelido}' — chama ele(a) assim."],
             })
@@ -1261,7 +1352,7 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
         "quem joga", "todos os membros", "quem ta ai", "quem tá aí", "quem entrou"))
     info = info_servidor(guild, incluir_membros=pede_lista)
     if info:
-        historico[canal_id].append({
+        contexto.append({
             "role": "user",
             "parts": [f"Informações atuais do servidor (usa elas para responder sobre players, canais e cargos):\n{info}"],
         })
@@ -1280,12 +1371,12 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
             membro = candidatos[0]
             if membro.id not in vistos:
                 vistos.add(membro.id)
-                historico[canal_id].append({
+                contexto.append({
                     "role": "user",
                     "parts": [f"Player citado na pergunta: {info_membro(membro)}"],
                 })
-    historico[canal_id].append({"role": "user", "parts": [f"{autor}: {pergunta}"]})
-    conversa = list(historico[canal_id])
+    contexto.append({"role": "user", "parts": [f"{autor}: {pergunta}"]})
+    conversa = contexto + list(historico[canal_id]) + [turno_usuario]
 
     def _chamar(modelo):
         chat = modelo.start_chat(history=conversa[:-1])
@@ -1299,6 +1390,7 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     resposta = (resposta or "").strip()
     if not resposta:
         return "Não consegui pensar numa resposta agora, tenta de novo 🙂"
+    historico[canal_id].append(turno_usuario)
     historico[canal_id].append({"role": "model", "parts": [resposta]})
     return resposta[:1900]
 
@@ -1377,16 +1469,56 @@ def salvar_config_ticket(cfg):
 def eh_ticket(canal):
     if canal is None:
         return False
-    if canal.name.startswith("ticket-"):
+    if getattr(canal, "name", "").startswith("ticket-"):
         return True
     cfg = config_ticket()
-    cat = canal.category
+    cat = getattr(canal, "category", None)
     return bool(cat and cat.name.lower() == cfg.get("categoria", "Tickets").lower())
+
+
+def _autor_ticket_id(canal):
+    topico = getattr(canal, "topic", None) or ""
+    achado = re.search(r"autor_id=(\d{15,20})", topico)
+    if not achado:
+        achado = re.search(r"\((\d{15,20})\)\s*—", topico)
+    return int(achado.group(1)) if achado else None
+
+
+def _eh_ticket_reconhecido(canal):
+    return bool(
+        canal is not None
+        and getattr(canal, "name", "").startswith("ticket-")
+        and _autor_ticket_id(canal) is not None
+    )
+
+
+def _pode_fechar_ticket(usuario, canal):
+    if usuario.guild_permissions.manage_guild:
+        return True
+    autor_id = _autor_ticket_id(canal)
+    return autor_id is not None and usuario.id == autor_id
+
+
+async def _checar_permissao_interacao(interaction, permissao="manage_guild"):
+    guild = interaction.guild
+    usuario = interaction.user
+    if guild is None or usuario is None:
+        return False
+    if usuario.id == guild.owner_id or getattr(usuario.guild_permissions, permissao, False):
+        return True
+    try:
+        await interaction.response.send_message(
+            "Você não tem permissão para usar isso 🙂", ephemeral=True,
+        )
+    except Exception:
+        pass
+    return False
 
 
 # --- Parceria: só aceita com nome + oferta + no mínimo 50 membros --------
 ARQUIVO_PARCERIAS = os.path.join(PASTA_DADOS, "parcerias.json")
 parcerias = carregar_json(ARQUIVO_PARCERIAS, {})
+parcerias = {str(k): v for k, v in parcerias.items() if isinstance(v, dict)} if isinstance(parcerias, dict) else {}
 MIN_MEMBROS_PARCERIA = 50
 
 
@@ -1425,7 +1557,12 @@ async def processar_parceria_ticket(message):
     e só aceita se tiver nome, oferta e no mínimo 50 membros.
     Retorna True quando respondeu (a IA não precisa falar)."""
     canal = message.channel
+    autor_id = _autor_ticket_id(canal)
+    if autor_id is not None and message.author.id != autor_id:
+        return False
     estado = _estado_parceria(canal.id)
+    if not isinstance(estado, dict):
+        estado = {}
     texto = message.content.strip()
     if estado.get("decidido"):
         return False  # já decidido: deixa a IA/staff conversarem
@@ -1525,8 +1662,19 @@ async def processar_parceria_ticket(message):
     return True
 
 
+_ultimo_ticket = {}
+
+
 async def criar_ticket(guild, membro, tipo, motivo=""):
     """Cria um canal privado de ticket para o membro."""
+    motivo = (motivo or "").strip()[:300]
+    abertos = [c for c in guild.text_channels if _eh_ticket_reconhecido(c) and _autor_ticket_id(c) == membro.id]
+    if len(abertos) >= 3:
+        raise ValueError("Você já tem 3 tickets abertos. Fecha um deles antes de abrir outro 🙂")
+    agora_ticket = time.time()
+    if agora_ticket - _ultimo_ticket.get(membro.id, 0) < 30:
+        raise ValueError("Calma aí, espera 30 segundos pra abrir outro ticket 🙂")
+    _ultimo_ticket[membro.id] = agora_ticket
     cfg = config_ticket()
     categoria = discord.utils.get(guild.categories, name=cfg.get("categoria", "Tickets"))
     if not categoria:
@@ -1541,10 +1689,11 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
         cargo_suporte = guild.get_role(cfg["cargo_suporte_id"])
         if cargo_suporte:
             overwrites[cargo_suporte] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
-    nome = f"ticket-{tipo}-{membro.name}".lower().replace(" ", "-")[:90]
+    nome_base = re.sub(r"[^a-z0-9-]", "-", membro.name.lower()).strip("-") or "player"
+    nome = f"ticket-{tipo}-{nome_base}"[:90].strip("-")
+    topico = f"Ticket de {membro.display_name} ({membro.id}) — {tipo} — {motivo[:100]} | autor_id={membro.id}"[:1024]
     canal = await guild.create_text_channel(
-        nome, category=categoria, overwrites=overwrites,
-        topic=f"Ticket de {membro.display_name} ({membro.id}) — {tipo} — {motivo}",
+        nome, category=categoria, overwrites=overwrites, topic=topico,
     )
     rotulo = TIPOS_TICKET.get(tipo, tipo)
     embed = discord.Embed(
@@ -1631,7 +1780,7 @@ class FecharTicketView(discord.ui.View):
 
     @discord.ui.button(label="🔒 Fechar ticket", style=discord.ButtonStyle.danger, custom_id="ticket_fechar")
     async def fechar(self, interaction, button):
-        if not interaction.user.guild_permissions.manage_guild and interaction.channel.topic and str(interaction.user.id) not in interaction.channel.topic:
+        if not _eh_ticket_reconhecido(interaction.channel) or not _pode_fechar_ticket(interaction.user, interaction.channel):
             await interaction.response.send_message(
                 "Só quem abriu o ticket ou a staff pode fechar 🙂", ephemeral=True,
             )
@@ -1653,15 +1802,17 @@ class ConfigurarTicketView(discord.ui.View):
 
     @discord.ui.button(label="✅ Criar painel de tickets", style=discord.ButtonStyle.success)
     async def criar_painel(self, interaction, button):
+        if not await _checar_permissao_interacao(interaction):
+            return
         cfg = config_ticket()
         canal_id = cfg.get("canal_painel_id")
-        canal = self.guild.get_channel(canal_id) if canal_id else None
+        canal = interaction.guild.get_channel(canal_id) if canal_id else None
         if not canal:
             await interaction.response.send_message(
                 "Primeiro escolhe o canal do painel na lista acima 🙂", ephemeral=True,
             )
             return
-        await postar_painel_ticket(self.guild, canal)
+        await postar_painel_ticket(interaction.guild, canal)
         await interaction.response.send_message(
             f"Painel de tickets criado em {canal.mention} ✅", ephemeral=True,
         )
@@ -1676,6 +1827,8 @@ class ConfigurarTicketCanalSelect(discord.ui.ChannelSelect):
                          channel_types=[discord.ChannelType.text])
 
     async def callback(self, interaction):
+        if not await _checar_permissao_interacao(interaction):
+            return
         canal = self.values[0]
         cfg = config_ticket()
         cfg["canal_painel_id"] = canal.id
@@ -1690,6 +1843,8 @@ class ConfigurarTicketCargoSelect(discord.ui.RoleSelect):
         super().__init__(placeholder="Digita e escolhe o cargo de suporte (vê os tickets)")
 
     async def callback(self, interaction):
+        if not await _checar_permissao_interacao(interaction):
+            return
         cargo = self.values[0]
         cfg = config_ticket()
         cfg["cargo_suporte_id"] = cargo.id
@@ -1698,7 +1853,7 @@ class ConfigurarTicketCargoSelect(discord.ui.RoleSelect):
 
 
 class PainelSetupView(discord.ui.View):
-    def __init__(self, guild):
+    def __init__(self, guild=None):
         super().__init__(timeout=None)
         self.guild = guild
 
@@ -1711,41 +1866,41 @@ class PainelSetupView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="🆕 Criar canal", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="🆕 Criar canal", style=discord.ButtonStyle.primary, custom_id="setup_criar_canal")
     async def criar_canal(self, interaction, button):
         if not await self._checar(interaction):
             return
-        await interaction.response.send_modal(CriarCanalModal(self.guild))
+        await interaction.response.send_modal(CriarCanalModal(interaction.guild))
 
-    @discord.ui.button(label="🔄 Refazer canal", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="🔄 Refazer canal", style=discord.ButtonStyle.secondary, custom_id="setup_refazer_canal")
     async def refazer_canal(self, interaction, button):
         if not await self._checar(interaction):
             return
         await interaction.response.send_message(
             "Escolhe o canal que você quer refazer:",
-            view=RefazerCanalView(self.guild),
+            view=RefazerCanalView(interaction.guild),
             ephemeral=True,
         )
 
-    @discord.ui.button(label="🎖️ Criar cargo", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="🎖️ Criar cargo", style=discord.ButtonStyle.success, custom_id="setup_criar_cargo")
     async def criar_cargo(self, interaction, button):
         if not await self._checar(interaction):
             return
-        await interaction.response.send_modal(CriarCargoModal(self.guild))
+        await interaction.response.send_modal(CriarCargoModal(interaction.guild))
 
-    @discord.ui.button(label="✏️ Modificar cargo", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="✏️ Modificar cargo", style=discord.ButtonStyle.secondary, custom_id="setup_modificar_cargo")
     async def modificar_cargo(self, interaction, button):
         if not await self._checar(interaction):
             return
         await interaction.response.send_message(
             "Escolhe o cargo que você quer modificar:",
-            view=ModificarCargoView(self.guild),
+            view=ModificarCargoView(interaction.guild),
             ephemeral=True,
         )
 
-    @discord.ui.button(label="🤬 Xingar", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="🤬 Xingar", style=discord.ButtonStyle.secondary, custom_id="setup_xingar")
     async def xingar(self, interaction, button):
-        if interaction.user.id != self.guild.owner_id:
+        if interaction.user.id != interaction.guild.owner_id:
             await interaction.response.send_message(
                 "Só o dono do servidor pode ligar ou desligar isso 🙂",
                 ephemeral=True,
@@ -1766,7 +1921,7 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="😂 Memes da IA", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="😂 Memes da IA", style=discord.ButtonStyle.secondary, custom_id="setup_memes_ia")
     async def memes_ia(self, interaction, button):
         if not await self._checar(interaction):
             return
@@ -1778,7 +1933,7 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="🔊 Modo", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="🔊 Modo", style=discord.ButtonStyle.secondary, custom_id="setup_modo")
     async def modo(self, interaction, button):
         if not await self._checar(interaction):
             return
@@ -1791,7 +1946,7 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="🎙️ Voz", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="🎙️ Voz", style=discord.ButtonStyle.secondary, custom_id="setup_voz")
     async def voz(self, interaction, button):
         if not await self._checar(interaction):
             return
@@ -1805,7 +1960,7 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="🎵 Tom", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="🎵 Tom", style=discord.ButtonStyle.secondary, custom_id="setup_tom")
     async def tom(self, interaction, button):
         if not await self._checar(interaction):
             return
@@ -1819,7 +1974,7 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="🧠 Aprendizado", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="🧠 Aprendizado", style=discord.ButtonStyle.secondary, custom_id="setup_aprendizado")
     async def aprendizado(self, interaction, button):
         if not await self._checar(interaction):
             return
@@ -1831,7 +1986,7 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary, custom_id="setup_tickets")
     async def tickets(self, interaction, button):
         if not await self._checar(interaction):
             return
@@ -1843,7 +1998,7 @@ class PainelSetupView(discord.ui.View):
             "O painel tem 4 botões: Parceria, Suporte, Denúncia e Outros. "
             "Quando alguém clicar, eu crio um canal privado só pra ela e a staff, "
             "e converso com ela lá dentro.",
-            view=ConfigurarTicketView(self.guild),
+            view=ConfigurarTicketView(interaction.guild),
             ephemeral=True,
         )
 
@@ -1858,6 +2013,9 @@ class CriarCanalModal(discord.ui.Modal, title="Criar canal"):
         self.guild = guild
 
     async def on_submit(self, interaction):
+        if not await _checar_permissao_interacao(interaction, "manage_channels"):
+            return
+        self.guild = interaction.guild
         nome = str(self.nome).strip().lower().replace(" ", "-")
         tipo = str(self.tipo).strip().lower()
         cat_nome = str(self.categoria).strip()
@@ -1892,6 +2050,9 @@ class CriarCargoModal(discord.ui.Modal, title="Criar cargo"):
         self.guild = guild
 
     async def on_submit(self, interaction):
+        if not await _checar_permissao_interacao(interaction, "manage_roles"):
+            return
+        self.guild = interaction.guild
         nome = str(self.nome).strip()
         cor = cor_de_texto(str(self.cor)) or discord.Color.default()
         try:
@@ -1923,7 +2084,9 @@ class RefazerCanalSelect(discord.ui.ChannelSelect):
                          channel_types=[discord.ChannelType.text])
 
     async def callback(self, interaction):
-        canal = self.guild.get_channel(self.values[0].id) if self.values else None
+        if not await _checar_permissao_interacao(interaction, "manage_channels"):
+            return
+        canal = interaction.guild.get_channel(self.values[0].id) if self.values else None
         if not canal:
             await interaction.response.send_message("Não achei esse canal.", ephemeral=True)
             return
@@ -1959,11 +2122,16 @@ class ModificarCargoSelect(discord.ui.RoleSelect):
         super().__init__(placeholder="Digita e escolhe o cargo para modificar")
 
     async def callback(self, interaction):
-        cargo = self.values[0]
+        if not await _checar_permissao_interacao(interaction, "manage_roles"):
+            return
+        cargo = interaction.guild.get_role(self.values[0].id) if self.values else None
         if not cargo:
             await interaction.response.send_message("Não achei esse cargo.", ephemeral=True)
             return
-        await interaction.response.send_modal(ModificarCargoModal(self.guild, cargo))
+        if cargo.is_default() or cargo.managed or cargo >= interaction.guild.me.top_role or (interaction.user.id != interaction.guild.owner_id and cargo >= interaction.user.top_role):
+            await interaction.response.send_message("Esse cargo está acima de você ou de mim, não posso mexer nele 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(ModificarCargoModal(interaction.guild, cargo))
 
 
 class ModificarCargoModal(discord.ui.Modal, title="Modificar cargo"):
@@ -1977,6 +2145,13 @@ class ModificarCargoModal(discord.ui.Modal, title="Modificar cargo"):
         self.nome.default = cargo.name
 
     async def on_submit(self, interaction):
+        if not await _checar_permissao_interacao(interaction, "manage_roles"):
+            return
+        cargo = interaction.guild.get_role(self.cargo.id)
+        if not cargo or cargo.is_default() or cargo.managed or cargo >= interaction.guild.me.top_role or (interaction.user.id != interaction.guild.owner_id and cargo >= interaction.user.top_role):
+            await interaction.response.send_message("Esse cargo está acima de você ou de mim, não posso mexer nele 🙂", ephemeral=True)
+            return
+        self.cargo = cargo
         nome = str(self.nome).strip() or self.cargo.name
         cor = cor_de_texto(str(self.cor))
         try:
@@ -2002,24 +2177,33 @@ class EscolherCanalSetupView(discord.ui.View):
         super().__init__(timeout=120)
         self.guild = guild
         self.autor = autor
-        self.add_item(EscolherCanalSetupSelect(guild))
+        self.add_item(EscolherCanalSetupSelect(guild, autor))
 
 
 class EscolherCanalSetupSelect(discord.ui.ChannelSelect):
-    def __init__(self, guild):
+    def __init__(self, guild, autor):
         self.guild = guild
+        self.autor = autor
         super().__init__(placeholder="Digita e escolhe o chat que vai ser o setup",
                          channel_types=[discord.ChannelType.text])
 
     async def callback(self, interaction):
-        canal = self.values[0]
+        if interaction.user.id != self.autor.id:
+            await interaction.response.send_message("Só quem chamou o setup pode escolher o canal 🙂", ephemeral=True)
+            return
+        if not await _checar_permissao_interacao(interaction):
+            return
+        canal = interaction.guild.get_channel(self.values[0].id) if self.values else None
+        if not canal:
+            await interaction.response.send_message("Não achei esse canal.", ephemeral=True)
+            return
         config["canal_setup_id"] = canal.id
         salvar_json(ARQUIVO_CONFIG, config)
         await interaction.response.send_message(
             f"Canal de setup definido: {canal.mention} ✅ Vou postar o painel lá.",
             ephemeral=True,
         )
-        await postar_painel_setup(self.guild, canal)
+        await postar_painel_setup(interaction.guild, canal)
 
 
 @bot.event
@@ -2030,20 +2214,30 @@ async def on_ready():
     if not getattr(bot, "_loop_agendamentos_iniciado", False):
         bot._loop_agendamentos_iniciado = True
         asyncio.create_task(_loop_agendamentos())
-    await bot.change_presence(
-        activity=discord.Game(name="Brasil Origins | !ajuda")
-    )
-    # Comandos slash SÓ no servidor (nada de global): sincronizar nos dois
-    # lugares fazia cada comando aparecer duplicado no Discord.
+    if not getattr(bot, "_views_persistentes_registradas", False):
+        bot._views_persistentes_registradas = True
+        bot.add_view(PainelTicketView())
+        bot.add_view(FecharTicketView())
+        bot.add_view(PainelSetupView())
+    try:
+        await bot.change_presence(activity=discord.Game(name="Brasil Origins | !ajuda"))
+    except Exception as erro:
+        print("Não consegui mudar a presença:", erro)
+    # Slash só no servidor. Etapas separadas: se limpar o global e falhar
+    # depois, uma reconexão não copia a lista global vazia para o servidor.
+    if getattr(bot, "_slash_sincronizado", False):
+        return
     try:
         guild = discord.Object(id=1532107539280564335)
-        bot.tree.copy_global_to(guild=guild)
-        sincronizados = await bot.tree.sync(guild=guild)
-        print(f"Comandos slash sincronizados no servidor: {len(sincronizados)}")
-        # Apaga o registro global (o duplicado) — fica só a cópia do servidor.
+        if not getattr(bot, "_slash_guild_sincronizado", False):
+            bot.tree.copy_global_to(guild=guild)
+            sincronizados = await bot.tree.sync(guild=guild)
+            bot._slash_guild_sincronizado = True
+            print(f"Comandos slash sincronizados no servidor: {len(sincronizados)}")
         bot.tree.clear_commands(guild=None)
         await bot.tree.sync()
         print("Comandos slash globais removidos (sem duplicados)")
+        bot._slash_sincronizado = True
     except Exception as erro:
         print("Não consegui sincronizar os comandos slash:", erro)
 
@@ -2065,7 +2259,7 @@ async def on_member_join(member):
         canal = discord.utils.get(member.guild.text_channels, name="boas-vindas")
     if canal:
         msg = config.get("welcome_msg") or "SEJA BEM VINDO AO SERVIDOR DA BOSMP {user} 🎉\nDigita `!ajuda` pra ver os comandos 🙂"
-        await canal.send(msg.replace("{user}", member.mention))
+        await canal.send(str(msg).replace("{user}", member.mention)[:1900])
 
 
 # --- Hierarquia de autoridade + sistemas (nível, moderação, sorteio) -----
@@ -2076,7 +2270,9 @@ async def on_member_join(member):
 ARQUIVO_NIVEIS = os.path.join(PASTA_DADOS, "niveis.json")
 ARQUIVO_AVISOS = os.path.join(PASTA_DADOS, "avisos.json")
 xp_dados = carregar_json(ARQUIVO_NIVEIS, {})
+xp_dados = {str(k): v for k, v in xp_dados.items() if isinstance(v, dict) and isinstance(v.get("xp", 0), (int, float))} if isinstance(xp_dados, dict) else {}
 avisos_dados = carregar_json(ARQUIVO_AVISOS, {})
+avisos_dados = {str(k): [a for a in v if isinstance(a, dict)] for k, v in avisos_dados.items() if isinstance(v, list)} if isinstance(avisos_dados, dict) else {}
 ultimo_xp = defaultdict(float)
 import random
 import random as _random
@@ -2111,9 +2307,22 @@ def pode_agir_sobre(autor, alvo):
     guild = autor.guild
     if guild and guild.owner_id == alvo.id:
         return False
+    if guild and guild.owner_id == autor.id:
+        return True
     if isinstance(alvo, discord.Role):
         return autor.top_role.position > alvo.position
     return autor.top_role.position > alvo.top_role.position
+
+
+def _cargo_pode_ser_mexido(ctx, cargo):
+    """Impede dar/tirar/autorole com cargo acima do autor ou do bot."""
+    return bool(
+        cargo is not None
+        and not cargo.is_default()
+        and not cargo.managed
+        and cargo < ctx.guild.me.top_role
+        and (ctx.author.id == ctx.guild.owner_id or cargo < ctx.author.top_role)
+    )
 
 
 def nivel_por_xp(xp):
@@ -2129,7 +2338,7 @@ def nivel_por_xp(xp):
 
 
 async def dar_xp(member):
-    if member is None or member.bot or member.guild is None:
+    if member is None or member.bot or getattr(member, "guild", None) is None:
         return
     agora = time.time()
     if agora - ultimo_xp[member.id] < 60:
@@ -2202,7 +2411,7 @@ def texto_ajuda():
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"
         "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
-        "Também com `/`: `/meme`, `/gif`, `/google`, `/usarbot`\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
+        "Todos os comandos também funcionam com `/` 🙂\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
         "`!regras_bot` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
@@ -2213,7 +2422,7 @@ def texto_ajuda():
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n"
         "`!wiki` — wiki com todos os comandos, por categoria | `!wiki <comando>` mostra os detalhes de um comando\n"
-        "Os comandos principais também funcionam com `/`: `/ajuda`, `/wiki`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico`, `/audio`\n\n"
+        "Todos os 94 comandos também funcionam com `/` — digita `/` no chat pra ver a lista completa.\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
         "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
         "Parceria só é aceita com no mínimo 50 membros no servidor."
@@ -2222,8 +2431,8 @@ def texto_ajuda():
 
 # --- Wiki (!wiki / /wiki) ---------------------------------------------------
 # Uma só fonte de verdade: cada comando aparece em exatamente uma categoria.
-# "quem" usa as mesmas permissões do !ajuda/README; "slash" diz se o comando
-# também existe com / (31 comandos slash no total, contando o /wiki).
+# "quem" usa as mesmas permissões do !ajuda/README. Todos os 94 comandos
+# existem com ! e com /.
 _ACENTOS = str.maketrans(
     "áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ", "aaaaeeioooucAAAAEEIOOOUC"
 )
@@ -2237,42 +2446,42 @@ WIKI_CATEGORIAS = [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "discord", "uso": "!discord", "desc": "Manda o convite do Discord", "quem": "Todo mundo", "slash": True},
-        {"nome": "regras", "uso": "!regras", "desc": "Mostra as regras básicas do servidor", "quem": "Todo mundo", "slash": False},
-        {"nome": "player", "uso": "!player <nick>", "desc": "Mostra as infos de um player (vale parte do nome, ex: lotuz)", "quem": "Todo mundo", "slash": False},
+        {"nome": "regras", "uso": "!regras", "desc": "Mostra as regras básicas do servidor", "quem": "Todo mundo", "slash": True},
+        {"nome": "player", "uso": "!player <nick>", "desc": "Mostra as infos de um player (vale parte do nome, ex: lotuz)", "quem": "Todo mundo", "slash": True},
         {"nome": "perfil", "uso": "!perfil [@alguém]", "desc": "Mostra o perfil: nível, XP, moedas e cargo maior", "quem": "Todo mundo", "slash": True},
         {"nome": "ping", "uso": "!ping", "desc": "Mostra o tempo de resposta do bot", "quem": "Todo mundo", "slash": True},
         {"nome": "botinfo", "uso": "!botinfo", "desc": "Informações sobre o bot", "quem": "Todo mundo", "slash": True},
-        {"nome": "rank", "uso": "!rank [@alguém]", "desc": "Mostra o nível e o XP (fala no servidor para ganhar XP)", "quem": "Todo mundo", "slash": False},
-        {"nome": "top", "uso": "!top", "desc": "Ranking de XP do servidor", "quem": "Todo mundo", "slash": False},
-        {"nome": "autoridade", "uso": "!autoridade [@alguém]", "desc": "Mostra o nível de autoridade do cargo de alguém", "quem": "Todo mundo", "slash": False},
+        {"nome": "rank", "uso": "!rank [@alguém]", "desc": "Mostra o nível e o XP (fala no servidor para ganhar XP)", "quem": "Todo mundo", "slash": True},
+        {"nome": "top", "uso": "!top", "desc": "Ranking de XP do servidor", "quem": "Todo mundo", "slash": True},
+        {"nome": "autoridade", "uso": "!autoridade [@alguém]", "desc": "Mostra o nível de autoridade do cargo de alguém", "quem": "Todo mundo", "slash": True},
     ]),
     ("ia", "🤖 IA e memória", [
         {"nome": "ia", "uso": "!ia <pergunta>", "desc": "Pergunta para a IA do bot", "quem": "Todo mundo", "slash": True},
-        {"nome": "lembrar", "uso": "!lembrar <coisa>", "desc": "Salva uma memória para a IA lembrar", "quem": "Todo mundo", "slash": False},
-        {"nome": "memorias", "uso": "!memorias", "desc": "Lista as memórias salvas", "quem": "Todo mundo", "slash": False},
-        {"nome": "esquecer", "uso": "!esquecer <número>", "desc": "Apaga uma memória pelo número", "quem": "Todo mundo", "slash": False},
-        {"nome": "aprendizado", "uso": "!aprendizado on|off", "desc": "Liga ou desliga o aprendizado do bot", "quem": "Staff", "slash": False},
-        {"nome": "aprendizados", "uso": "!aprendizados", "desc": "Lista o que o bot aprendeu com o pessoal", "quem": "Todo mundo", "slash": False},
-        {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": False},
-        {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": False},
-        {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": False},
-        {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": False},
-        {"nome": "bloquear", "uso": "!bloquear @player", "desc": "A IA para de falar com esse player", "quem": "Staff", "slash": False},
-        {"nome": "desbloquear", "uso": "!desbloquear @player", "desc": "A IA volta a falar com o player", "quem": "Staff", "slash": False},
-        {"nome": "bloqueados", "uso": "!bloqueados", "desc": "Lista os players bloqueados pela IA", "quem": "Staff", "slash": False},
+        {"nome": "lembrar", "uso": "!lembrar <coisa>", "desc": "Salva uma memória para a IA lembrar", "quem": "Todo mundo", "slash": True},
+        {"nome": "memorias", "uso": "!memorias", "desc": "Lista as memórias salvas", "quem": "Todo mundo", "slash": True},
+        {"nome": "esquecer", "uso": "!esquecer <número>", "desc": "Apaga uma memória pelo número", "quem": "Todo mundo", "slash": True},
+        {"nome": "aprendizado", "uso": "!aprendizado on|off", "desc": "Liga ou desliga o aprendizado do bot", "quem": "Staff", "slash": True},
+        {"nome": "aprendizados", "uso": "!aprendizados", "desc": "Lista o que o bot aprendeu com o pessoal", "quem": "Todo mundo", "slash": True},
+        {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": True},
+        {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
+        {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
+        {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
+        {"nome": "bloquear", "uso": "!bloquear @player", "desc": "A IA para de falar com esse player", "quem": "Staff", "slash": True},
+        {"nome": "desbloquear", "uso": "!desbloquear @player", "desc": "A IA volta a falar com o player", "quem": "Staff", "slash": True},
+        {"nome": "bloqueados", "uso": "!bloqueados", "desc": "Lista os players bloqueados pela IA", "quem": "Staff", "slash": True},
     ]),
     ("economia", "💰 Economia", [
         {"nome": "daily", "uso": "!daily", "desc": "Resgata o bônus diário de Origins Coins", "quem": "Todo mundo", "slash": True},
         {"nome": "saldo", "uso": "!saldo", "desc": "Vê seu saldo de Origins Coins", "quem": "Todo mundo", "slash": True},
         {"nome": "ranking", "uso": "!ranking", "desc": "Top 10 de Origins Coins do servidor", "quem": "Todo mundo", "slash": True},
-        {"nome": "transferir", "uso": "!transferir @user <quantidade>", "desc": "Transfere moedas para alguém", "quem": "Todo mundo", "slash": False},
-        {"nome": "transacoes", "uso": "!transacoes", "desc": "Vê seu histórico de transações", "quem": "Todo mundo", "slash": False},
-        {"nome": "job", "uso": "!job", "desc": "Mostra os trabalhos disponíveis", "quem": "Todo mundo", "slash": False},
-        {"nome": "trabalhar", "uso": "!trabalhar", "desc": "Trabalha e ganha moedas", "quem": "Todo mundo", "slash": False},
+        {"nome": "transferir", "uso": "!transferir @user <quantidade>", "desc": "Transfere moedas para alguém", "quem": "Todo mundo", "slash": True},
+        {"nome": "transacoes", "uso": "!transacoes", "desc": "Vê seu histórico de transações", "quem": "Todo mundo", "slash": True},
+        {"nome": "job", "uso": "!job", "desc": "Mostra os trabalhos disponíveis", "quem": "Todo mundo", "slash": True},
+        {"nome": "trabalhar", "uso": "!trabalhar", "desc": "Trabalha e ganha moedas", "quem": "Todo mundo", "slash": True},
         {"nome": "minerar", "uso": "!minerar", "desc": "Entra na caverna e tenta achar minérios", "quem": "Todo mundo", "slash": True},
-        {"nome": "caixa", "uso": "!caixa", "desc": "Abre uma caixa misteriosa (100 🪙)", "quem": "Todo mundo", "slash": False},
-        {"nome": "comprar", "uso": "!comprar cafe|energetico|ver", "desc": "Compra na loja ou vê seu inventário", "quem": "Todo mundo", "slash": False},
-        {"nome": "mines", "uso": "!mines <aposta> <1-9>", "desc": "Aposta em minas: se não for a bomba, dobra", "quem": "Todo mundo", "slash": False},
+        {"nome": "caixa", "uso": "!caixa", "desc": "Abre uma caixa misteriosa (100 🪙)", "quem": "Todo mundo", "slash": True},
+        {"nome": "comprar", "uso": "!comprar cafe|energetico|ver", "desc": "Compra na loja ou vê seu inventário", "quem": "Todo mundo", "slash": True},
+        {"nome": "mines", "uso": "!mines <aposta> <1-9>", "desc": "Aposta em minas: se não for a bomba, dobra", "quem": "Todo mundo", "slash": True},
     ]),
     ("diversao", "🎲 Diversão", [
         {"nome": "abracar", "uso": "!abracar @user", "desc": "Abraça alguém", "quem": "Todo mundo", "slash": True},
@@ -2286,58 +2495,58 @@ WIKI_CATEGORIAS = [
         {"nome": "meme", "uso": "!meme [termo]", "desc": "Manda um meme pesquisado na web", "quem": "Todo mundo", "slash": True},
         {"nome": "gif", "uso": "!gif <termo>", "desc": "Manda um GIF (Tenor, GIPHY, GIFER e Pixabay, nunca +18)", "quem": "Todo mundo", "slash": True},
         {"nome": "google", "uso": "!google <termo>", "desc": "Pesquisa na web e manda os 3 primeiros resultados", "quem": "Todo mundo", "slash": True},
-        {"nome": "foto", "uso": "!foto <descrição>", "desc": "Gera uma foto/imagem com IA", "quem": "Só Administrador", "slash": False},
+        {"nome": "foto", "uso": "!foto <descrição>", "desc": "Gera uma foto/imagem com IA", "quem": "Só Administrador", "slash": True},
         {"nome": "audio", "uso": "!audio <texto>", "desc": "O bot fala o texto e manda como áudio", "quem": "Todo mundo", "slash": True},
         {"nome": "voz", "uso": "!voz <antonio|francisca|thalita>", "desc": "Muda a voz dos áudios da IA", "quem": "Staff", "slash": True},
         {"nome": "tom", "uso": "!tom <grave|normal|agudo>", "desc": "Muda o tom (grave/normal/agudo) da voz", "quem": "Staff", "slash": True},
         {"nome": "efeito", "uso": "!efeito <nome> | !efeito yt <termo>", "desc": "Manda um efeito sonoro — pronto, da web ou do YouTube", "quem": "Todo mundo", "slash": True},
-        {"nome": "calc", "uso": "!calc <conta>", "desc": "Calcula uma conta", "quem": "Todo mundo", "slash": False},
+        {"nome": "calc", "uso": "!calc <conta>", "desc": "Calcula uma conta", "quem": "Todo mundo", "slash": True},
     ]),
     ("moderacao", "🛡️ Moderação", [
-        {"nome": "warn", "uso": "!warn @alguém <motivo>", "desc": "Avisa um player", "quem": "Staff", "slash": False},
-        {"nome": "avisos", "uso": "!avisos [@alguém]", "desc": "Lista os avisos de alguém", "quem": "Todo mundo", "slash": False},
-        {"nome": "mute", "uso": "!mute @alguém <minutos>", "desc": "Silencia alguém por alguns minutos", "quem": "Staff", "slash": False},
-        {"nome": "kick", "uso": "!kick @alguém", "desc": "Expulsa alguém do servidor", "quem": "Staff", "slash": False},
-        {"nome": "ban", "uso": "!ban @alguém", "desc": "Bane alguém do servidor", "quem": "Staff", "slash": False},
-        {"nome": "unban", "uso": "!unban <id>", "desc": "Desbane alguém pelo ID", "quem": "Staff", "slash": False},
-        {"nome": "unmute", "uso": "!unmute @alguém", "desc": "Tira o mute de alguém", "quem": "Staff", "slash": False},
-        {"nome": "limpar", "uso": "!limpar <n>", "desc": "Apaga as últimas N mensagens", "quem": "Staff", "slash": False},
-        {"nome": "apagar", "uso": "!apagar", "desc": "Apaga a mensagem respondida, a última de um player ou as últimas N", "quem": "Staff", "slash": False},
-        {"nome": "filtro", "uso": "!filtro on|off", "desc": "Liga ou desliga o filtro que apaga palavrão", "quem": "Staff", "slash": False},
-        {"nome": "palavrao", "uso": "!palavrao <palavra>", "desc": "Adiciona uma palavra proibida no filtro", "quem": "Staff", "slash": False},
-        {"nome": "palavroes", "uso": "!palavroes", "desc": "Lista as palavras proibidas", "quem": "Staff", "slash": False},
-        {"nome": "tirar_palavrao", "uso": "!tirar_palavrao <palavra>", "desc": "Tira uma palavra proibida do filtro", "quem": "Staff", "slash": False},
-        {"nome": "say", "uso": "!say <texto>", "desc": "Faz o bot falar um texto no canal", "quem": "Staff", "slash": False},
-        {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": False},
-        {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": False},
-        {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": False},
+        {"nome": "warn", "uso": "!warn @alguém <motivo>", "desc": "Avisa um player", "quem": "Staff", "slash": True},
+        {"nome": "avisos", "uso": "!avisos [@alguém]", "desc": "Lista os avisos de alguém", "quem": "Todo mundo", "slash": True},
+        {"nome": "mute", "uso": "!mute @alguém <minutos>", "desc": "Silencia alguém por alguns minutos", "quem": "Staff", "slash": True},
+        {"nome": "kick", "uso": "!kick @alguém", "desc": "Expulsa alguém do servidor", "quem": "Staff", "slash": True},
+        {"nome": "ban", "uso": "!ban @alguém", "desc": "Bane alguém do servidor", "quem": "Staff", "slash": True},
+        {"nome": "unban", "uso": "!unban <id>", "desc": "Desbane alguém pelo ID", "quem": "Staff", "slash": True},
+        {"nome": "unmute", "uso": "!unmute @alguém", "desc": "Tira o mute de alguém", "quem": "Staff", "slash": True},
+        {"nome": "limpar", "uso": "!limpar <n>", "desc": "Apaga as últimas N mensagens", "quem": "Staff", "slash": True},
+        {"nome": "apagar", "uso": "!apagar", "desc": "Apaga a mensagem respondida, a última de um player ou as últimas N", "quem": "Staff", "slash": True},
+        {"nome": "filtro", "uso": "!filtro on|off", "desc": "Liga ou desliga o filtro que apaga palavrão", "quem": "Staff", "slash": True},
+        {"nome": "palavrao", "uso": "!palavrao <palavra>", "desc": "Adiciona uma palavra proibida no filtro", "quem": "Staff", "slash": True},
+        {"nome": "palavroes", "uso": "!palavroes", "desc": "Lista as palavras proibidas", "quem": "Staff", "slash": True},
+        {"nome": "tirar_palavrao", "uso": "!tirar_palavrao <palavra>", "desc": "Tira uma palavra proibida do filtro", "quem": "Staff", "slash": True},
+        {"nome": "say", "uso": "!say <texto>", "desc": "Faz o bot falar um texto no canal", "quem": "Staff", "slash": True},
+        {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
+        {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
+        {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
         {"nome": "ticket", "uso": "!ticket <parceria|suporte|denuncia|outros> [motivo]", "desc": "Abre um ticket", "quem": "Todo mundo", "slash": True},
-        {"nome": "fechar", "uso": "!fechar", "desc": "Fecha o ticket (só quem abriu ou a staff)", "quem": "Todo mundo", "slash": False},
-        {"nome": "atender", "uso": "!atender", "desc": "A staff atende o ticket com a saudação", "quem": "Staff", "slash": False},
-        {"nome": "saudacao", "uso": "!saudacao <texto>", "desc": "Define a frase de atendimento dos tickets", "quem": "Staff", "slash": False},
-        {"nome": "ticket_limpar", "uso": "!ticket_limpar", "desc": "Limpa registros de tickets presos", "quem": "Staff", "slash": False},
-        {"nome": "topico", "uso": "!topico <titulo>", "desc": "Cria um tópico neste canal", "quem": "Todo mundo", "slash": True},
-        {"nome": "topicos", "uso": "!topicos", "desc": "Lista os tópicos abertos no canal", "quem": "Todo mundo", "slash": False},
+        {"nome": "fechar", "uso": "!fechar", "desc": "Fecha o ticket (só quem abriu ou a staff)", "quem": "Todo mundo", "slash": True},
+        {"nome": "atender", "uso": "!atender", "desc": "A staff atende o ticket com a saudação", "quem": "Staff", "slash": True},
+        {"nome": "saudacao", "uso": "!saudacao <texto>", "desc": "Define a frase de atendimento dos tickets", "quem": "Staff", "slash": True},
+        {"nome": "ticket_limpar", "uso": "!ticket_limpar", "desc": "Limpa registros de tickets presos", "quem": "Staff", "slash": True},
+        {"nome": "topico", "uso": "!topico <titulo>", "desc": "Cria um tópico neste canal", "quem": "Staff", "slash": True},
+        {"nome": "topicos", "uso": "!topicos", "desc": "Lista os tópicos abertos no canal", "quem": "Todo mundo", "slash": True},
     ]),
     ("configuracao", "⚙️ Configuração", [
-        {"nome": "setup", "uso": "!setup [#canal]", "desc": "Abre o painel de setup: canais, cargos, tickets e mais", "quem": "Staff (Gerenciar Servidor)", "slash": False},
-        {"nome": "autorole", "uso": "!autorole @cargo", "desc": "Define o cargo automático para quem entrar", "quem": "Staff", "slash": False},
-        {"nome": "boasvindas", "uso": "!boasvindas #canal [msg]", "desc": "Define o canal e a mensagem de boas-vindas", "quem": "Staff", "slash": False},
-        {"nome": "canal_midia", "uso": "!canal_midia #canal", "desc": "Define o canal onde vão os memes", "quem": "Staff", "slash": False},
-        {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": False},
-        {"nome": "xingar", "uso": "!xingar on|off|livre", "desc": "Liga ou desliga o modo xingar da IA", "quem": "Só o dono", "slash": False},
-        {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": False},
-        {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
-        {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": False},
-        {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @everyone revive", "desc": "Agenda uma mensagem para uma hora", "quem": "Staff", "slash": False},
-        {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": False},
-        {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": False},
-        {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": False},
-        {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": False},
+        {"nome": "setup", "uso": "!setup [#canal]", "desc": "Abre o painel de setup: canais, cargos, tickets e mais", "quem": "Staff (Gerenciar Servidor)", "slash": True},
+        {"nome": "autorole", "uso": "!autorole @cargo", "desc": "Define o cargo automático para quem entrar", "quem": "Staff", "slash": True},
+        {"nome": "boasvindas", "uso": "!boasvindas #canal [msg]", "desc": "Define o canal e a mensagem de boas-vindas", "quem": "Staff", "slash": True},
+        {"nome": "canal_midia", "uso": "!canal_midia #canal", "desc": "Define o canal onde vão os memes", "quem": "Staff", "slash": True},
+        {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": True},
+        {"nome": "xingar", "uso": "!xingar on|off|livre", "desc": "Liga ou desliga o modo xingar da IA", "quem": "Só o dono", "slash": True},
+        {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": True},
+        {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
+        {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
+        {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @everyone revive", "desc": "Agenda uma mensagem para uma hora", "quem": "Staff", "slash": True},
+        {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
+        {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
+        {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
+        {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": True},
-        {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": False},
+        {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": True},
     ]),
 ]
 
@@ -2371,7 +2580,7 @@ def _wiki_achar_comando(nome):
 
 
 def _wiki_detalhe(e):
-    slash = f"Também com `/`: `/{e['nome']}`" if e["slash"] else "Só com `!` (sem versão `/`)"
+    slash = f"Também com `/`: `/{e['nome']}`"
     return (
         f"**📖 Wiki — `!{e['nome']}`**\n"
         f"{e['desc']}\n"
@@ -2386,7 +2595,7 @@ def _wiki_categoria(chave):
         if c == chave:
             linhas = [f"**📖 Wiki — {titulo} ({len(entradas)} comandos)**"]
             for e in entradas:
-                linhas.append(f"`!{e['nome']}` — {e['desc']}")
+                linhas.append(f"`!{e['nome']}` / `/{e['nome']}` — {e['desc']}")
             linhas.append("Detalhes de um comando: `!wiki <comando>` — ex: `!wiki daily`")
             return "\n".join(linhas)
     return ""
@@ -2439,13 +2648,13 @@ def texto_wiki(termo=""):
 @bot.command(name="ajuda")
 async def ajuda(ctx):
     """Mostra os comandos do bot."""
-    await ctx.send(texto_ajuda())
+    await _enviar_em_partes(ctx.send, texto_ajuda())
 
 
 @bot.command(name="wiki")
 async def wiki(ctx, *, termo: str = ""):
     """!wiki — wiki com todos os comandos. !wiki <categoria> ou !wiki <comando>."""
-    await ctx.send(texto_wiki(termo))
+    await _enviar_em_partes(ctx.send, texto_wiki(termo))
 
 
 @bot.command(name="ip")
@@ -2495,11 +2704,12 @@ async def listar_memorias(ctx):
     if not memorias:
         await ctx.send("Ainda não tenho nenhuma memória salva. Usa `!lembrar <coisa>` 🙂")
         return
+    inicio = max(0, len(memorias) - 20)
     linhas = [
-        f"**{i + 1}.** {m.get('texto', '')} _(por {m.get('autor', '?')}, {m.get('quando', '')})_"
-        for i, m in enumerate(memorias[-20:])
+        f"**{i}.** {m.get('texto', '')} _(por {m.get('autor', '?')}, {m.get('quando', '')})_"
+        for i, m in enumerate(memorias[-20:], inicio + 1)
     ]
-    await ctx.send("🧠 **Memórias salvas**\n" + "\n".join(linhas))
+    await _enviar_em_partes(ctx.send, "🧠 **Memórias salvas**\n" + "\n".join(linhas))
 
 
 @bot.command(name="esquecer")
@@ -2554,10 +2764,10 @@ async def ticket_cmd(ctx, tipo: str = "outros", *, motivo: str = ""):
 @bot.command(name="fechar")
 async def fechar_cmd(ctx):
     """!fechar — fecha o ticket atual."""
-    if not eh_ticket(ctx.channel):
+    if not _eh_ticket_reconhecido(ctx.channel):
         await ctx.send("Isso aqui não é um ticket 🙂")
         return
-    if not ctx.author.guild_permissions.manage_guild and ctx.channel.topic and str(ctx.author.id) not in ctx.channel.topic:
+    if not _pode_fechar_ticket(ctx.author, ctx.channel):
         await ctx.send("Só quem abriu o ticket ou a staff pode fechar 🙂")
         return
     _auditar(f"Ticket {ctx.channel.name} fechado por {ctx.author.display_name}")
@@ -2623,8 +2833,7 @@ async def foto_cmd(ctx, *, descricao: str = ""):
     """!foto <descrição> — gera uma foto/imagem (só administrador)."""
     # Só dono ou Administrador — o decorador do Discord não cobre o dono
     # do servidor, então checa aqui.
-    numero, _ = nivel_autoridade(ctx.author)
-    if numero < 900 and not ctx.author.guild_permissions.administrator:
+    if ctx.author.id != ctx.guild.owner_id and not ctx.author.guild_permissions.administrator:
         await ctx.send("Só quem tem cargo de Administrador pode gerar foto 🙂")
         return
     descricao = descricao.strip()
@@ -2636,6 +2845,7 @@ async def foto_cmd(ctx, *, descricao: str = ""):
     if any(p in descricao.lower() for p in proibido):
         await ctx.send("Não posso gerar esse tipo de foto.")
         return
+    descricao = descricao[:300]
     await ctx.send(f"🎨 Gerando sua foto: *{descricao}* ...")
     dados = None
     # 1º tenta o Gemini (usa a mesma chave da IA do bot, sem serviço novo).
@@ -2690,6 +2900,8 @@ async def foto_cmd(ctx, *, descricao: str = ""):
 # --- Economia: Origins Coins (estilo Lobão) ------------------------------
 ARQUIVO_ECONOMIA = os.path.join(PASTA_DADOS, "economia.json")
 economia = carregar_json(ARQUIVO_ECONOMIA, {})
+if not isinstance(economia, dict):
+    economia = {}
 JOBS = {
     "mineiro": (80, 150), "fazendeiro": (60, 120), "pescador": (70, 130),
     "construtor": (90, 160), "caçador": (100, 180), "cavaleiro": (70, 140),
@@ -2698,9 +2910,21 @@ JOBS = {
 
 def _eco(user_id):
     uid = str(user_id)
-    dados = economia.setdefault(uid, {"saldo": 0, "job": None, "streak": 0,
-                                      "ultimo_daily": "", "ultimo_work": 0,
-                                      "ultimo_minerar": 0, "transacoes": [], "inventario": {}})
+    dados = economia.get(uid)
+    if not isinstance(dados, dict):
+        dados = {}
+        economia[uid] = dados
+    padroes = {"saldo": 0, "job": None, "streak": 0, "ultimo_daily": "",
+               "ultimo_work": 0, "ultimo_minerar": 0, "transacoes": [],
+               "inventario": {}}
+    for chave, valor in padroes.items():
+        dados.setdefault(chave, list(valor) if isinstance(valor, list) else dict(valor) if isinstance(valor, dict) else valor)
+    if not isinstance(dados.get("saldo"), (int, float)) or isinstance(dados.get("saldo"), bool):
+        dados["saldo"] = 0
+    if not isinstance(dados.get("transacoes"), list):
+        dados["transacoes"] = []
+    if not isinstance(dados.get("inventario"), dict):
+        dados["inventario"] = {}
     return dados
 
 
@@ -2723,11 +2947,12 @@ async def daily_cmd(ctx):
     """!daily — resgata o bônus diário de Origins Coins (com streak)."""
     import datetime
     dados = _eco(ctx.author.id)
-    hoje = datetime.date.today().isoformat()
+    agora = datetime.datetime.now(FUSO_BR) if FUSO_BR else datetime.datetime.now()
+    hoje = agora.date().isoformat()
     if dados.get("ultimo_daily") == hoje:
         await ctx.send("Você já resgatou o daily hoje 🙂 Volta amanhã!")
         return
-    ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    ontem = (agora.date() - datetime.timedelta(days=1)).isoformat()
     dados["streak"] = dados.get("streak", 0) + 1 if dados.get("ultimo_daily") == ontem else 1
     valor = 100 + min(dados["streak"] - 1, 7) * 25
     dados["ultimo_daily"] = hoje
@@ -2746,7 +2971,12 @@ async def saldo_cmd(ctx, membro: discord.Member = None):
 @bot.command(name="ranking")
 async def ranking_cmd(ctx):
     """!ranking — top 10 de Origins Coins do servidor."""
-    pares = sorted(((int(uid), d.get("saldo", 0)) for uid, d in economia.items()), key=lambda x: -x[1])[:10]
+    pares = sorted(
+        ((int(uid), d.get("saldo", 0)) for uid, d in economia.items()
+         if str(uid).isdigit() and isinstance(d, dict)
+         and isinstance(d.get("saldo", 0), (int, float))),
+        key=lambda x: -x[1],
+    )[:10]
     if not pares or pares[0][1] <= 0:
         await ctx.send("Ninguém tem Origins Coins ainda 🙂 Resgata com `!daily`!")
         return
@@ -2807,7 +3037,7 @@ async def job_cmd(ctx, *, nome: str = ""):
 async def trabalhar_cmd(ctx):
     """!trabalhar — trabalha no seu emprego e ganha Origins Coins (1h de espera)."""
     dados = _eco(ctx.author.id)
-    if not dados.get("job"):
+    if dados.get("job") not in JOBS:
         await ctx.send("Primeiro escolhe um trabalho com `!job` 🙂")
         return
     agora = time.time()
@@ -2981,6 +3211,14 @@ async def ppt_cmd(ctx, *, escolha: str = ""):
 
 
 class VelhaView(discord.ui.View):
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        if getattr(self, "message", None):
+            try:
+                await self.message.edit(content=f"{self.texto()}\n⏰ Jogo encerrado por tempo.", view=self)
+            except Exception:
+                pass
     def __init__(self, jogador_x, jogador_o):
         super().__init__(timeout=300)
         self.tabuleiro = [""] * 9
@@ -3045,25 +3283,33 @@ async def velha_cmd(ctx, membro: discord.Member = None):
         await ctx.send("Marca alguém pra jogar com você, ex: `!velha @alguém` 🙂")
         return
     view = VelhaView(ctx.author, membro)
-    await ctx.send(f"⭕❌ **Jogo da velha:** {ctx.author.mention} (❌) vs {membro.mention} (⭕)\n{view.texto()}\nVez de **{ctx.author.mention}** (X)", view=view)
+    view.message = await ctx.send(f"⭕❌ **Jogo da velha:** {ctx.author.mention} (❌) vs {membro.mention} (⭕)\n{view.texto()}\nVez de **{ctx.author.mention}** (X)", view=view)
 
 
 # --- Auditoria de tickets ---------------------------------------------------
 ARQUIVO_AUDITORIA = os.path.join(PASTA_DADOS, "auditoria.json")
 auditoria = carregar_json(ARQUIVO_AUDITORIA, [])
+auditoria = [a for a in auditoria if isinstance(a, dict)] if isinstance(auditoria, list) else []
 
 
 def _auditar(evento):
     import datetime
     auditoria.append({"quando": datetime.datetime.now().strftime("%d/%m %H:%M"), "evento": evento})
-    salvar_json(ARQUIVO_AUDITORIA, auditoria[-200:])
+    del auditoria[:-200]
+    salvar_json(ARQUIVO_AUDITORIA, auditoria)
 
 
 @bot.command(name="canal_midia")
 @commands.has_permissions(manage_guild=True)
-async def canal_midia_cmd(ctx, canal: discord.TextChannel = None, *, resto: str = ""):
+async def canal_midia_cmd(ctx, canal: discord.TextChannel | str = None, *, resto: str = ""):
     """!canal_midia #canal — memes/GIFs só vão nesse canal. !canal_midia off volta ao automático."""
-    if resto.strip().lower() == "off" or (canal is None and resto.strip().lower() == "off"):
+    if isinstance(canal, str):
+        if canal.strip().lower() == "off":
+            resto = "off"
+            canal = None
+        else:
+            canal = _achar_canal(ctx.guild, canal)
+    if resto.strip().lower() == "off":
         config["canal_midia_id"] = None
         salvar_json(ARQUIVO_CONFIG, config)
         await ctx.send("Chat de mídia no automático — vou procurar um canal chamado mídia/media/memes 🙂")
@@ -3168,12 +3414,13 @@ async def aprendizados_cmd(ctx):
         await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂")
         return
     linhas = []
-    for i, f in enumerate(fatos[-20:]):
-        linhas.append(f"**{i + 1}.** {f.get('texto', '')} _(por {f.get('autor', '?')}, {f.get('quando', '')})_")
+    inicio = max(0, len(fatos) - 20)
+    for i, f in enumerate(fatos[-20:], inicio + 1):
+        linhas.append(f"**{i}.** {f.get('texto', '')} _(por {f.get('autor', '?')}, {f.get('quando', '')})_")
     if apelidos:
         linhas.append("")
         linhas.append("**Apelidos que aprendi:** " + ", ".join(sorted(set(apelidos.values()))))
-    await ctx.send("🧠 **O que eu aprendi com o pessoal**\n" + "\n".join(linhas))
+    await _enviar_em_partes(ctx.send, "🧠 **O que eu aprendi com o pessoal**\n" + "\n".join(linhas))
 
 
 @bot.command(name="esquecer_aprendizado")
@@ -3199,7 +3446,7 @@ async def audit_cmd(ctx):
         await ctx.send("Ainda não tem nada na auditoria 🙂")
         return
     linhas = [f"• {a.get('quando')} — {a.get('evento')}" for a in auditoria[-10:]]
-    await ctx.send("📋 **Auditoria dos tickets:**\n" + "\n".join(linhas))
+    await _enviar_em_partes(ctx.send, "📋 **Auditoria dos tickets:**\n" + "\n".join(linhas))
 
 
 @bot.command(name="ticket_limpar")
@@ -3233,7 +3480,7 @@ async def saudacao_cmd(ctx, *, texto: str = ""):
 @commands.has_permissions(manage_guild=True)
 async def atender_cmd(ctx):
     """!atender — a staff atende o ticket com a saudação configurada (só staff)."""
-    if not eh_ticket(ctx.channel):
+    if not _eh_ticket_reconhecido(ctx.channel):
         await ctx.send("Isso aqui não é um ticket 🙂")
         return
     cfg = config_ticket()
@@ -3260,6 +3507,9 @@ async def unban_cmd(ctx, user_id: int):
 @commands.has_permissions(moderate_members=True)
 async def unmute_cmd(ctx, membro: discord.Member):
     """!unmute @user — tira o mute de alguém (só staff)."""
+    if not pode_agir_sobre(ctx.author, membro):
+        await ctx.send("Você não pode desmutar essa pessoa — o cargo dela é maior ou igual ao seu.")
+        return
     try:
         await membro.timeout(None)
         await ctx.send(f"🔊 {membro.mention} não tá mais mutado!")
@@ -3271,8 +3521,8 @@ async def unmute_cmd(ctx, membro: discord.Member):
 @commands.has_permissions(manage_roles=True)
 async def dar_cargo_todos_cmd(ctx, cargo: discord.Role):
     """!dar_cargo_todos @cargo — dá um cargo a todos os membros (só staff)."""
-    if cargo >= ctx.guild.me.top_role:
-        await ctx.send("Não consigo dar esse cargo — ele tá acima do meu cargo 🙂")
+    if not _cargo_pode_ser_mexido(ctx, cargo):
+        await ctx.send("Não consigo dar esse cargo — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
         return
     await ctx.send(f"Dando {cargo.mention} pra todo mundo... pode demorar um pouco ⏳")
     feitos = 0
@@ -3290,6 +3540,9 @@ async def dar_cargo_todos_cmd(ctx, cargo: discord.Role):
 @commands.has_permissions(manage_roles=True)
 async def tirar_cargo_todos_cmd(ctx, cargo: discord.Role):
     """!tirar_cargo_todos @cargo — tira um cargo de todos os membros (só staff)."""
+    if not _cargo_pode_ser_mexido(ctx, cargo):
+        await ctx.send("Não consigo tirar esse cargo — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
+        return
     await ctx.send(f"Tirando {cargo.mention} de todo mundo... ⏳")
     feitos = 0
     for membro in ctx.guild.members:
@@ -3321,8 +3574,18 @@ async def say_cmd(ctx, *, texto: str = ""):
 async def limpar_cmd(ctx, quantidade: int = 10):
     """!limpar <n> — apaga as últimas n mensagens do canal (só staff)."""
     quantidade = max(1, min(quantidade, 100))
-    apagadas = await ctx.channel.purge(limit=quantidade + 1)
-    await ctx.send(f"🧹 Apaguei {len(apagadas) - 1} mensagem(ns)!", delete_after=5)
+    # No prefixo, a própria mensagem do comando também entra no purge.
+    # No slash não existe essa mensagem, então não apaga uma a mais.
+    extra = 0 if getattr(ctx, "via_slash", False) else 1
+    try:
+        apagadas = await ctx.channel.purge(limit=quantidade + extra)
+    except discord.Forbidden:
+        await ctx.send("Não tenho permissão de apagar mensagens aqui 🙂")
+        return
+    except discord.HTTPException:
+        await ctx.send("Não consegui apagar agora — mensagens muito antigas não apagam em massa 🙂")
+        return
+    await ctx.send(f"🧹 Apaguei {max(0, len(apagadas) - extra)} mensagem(ns)!", delete_after=5)
 
 
 # --- Configuração do servidor (estilo Lobão) ---------------------------------
@@ -3334,6 +3597,9 @@ async def autorole_cmd(ctx, cargo: discord.Role = None):
         atual = config.get("autorole_id")
         c = ctx.guild.get_role(atual) if atual else None
         await ctx.send(f"Autorole atual: {c.mention if c else 'nenhum'} — define com `!autorole @cargo`")
+        return
+    if not _cargo_pode_ser_mexido(ctx, cargo):
+        await ctx.send("Não consigo usar esse cargo no autorole — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
         return
     config["autorole_id"] = cargo.id
     salvar_json(ARQUIVO_CONFIG, config)
@@ -3359,11 +3625,13 @@ async def boasvindas_cmd(ctx, canal: discord.TextChannel = None, *, mensagem: st
 # --- Utilidades (estilo Lobão) ------------------------------------------------
 ARQUIVO_AFK = os.path.join(PASTA_DADOS, "afk.json")
 afk_dados = carregar_json(ARQUIVO_AFK, {})
+afk_dados = {str(k): v for k, v in afk_dados.items() if isinstance(v, dict)} if isinstance(afk_dados, dict) else {}
 
 
 @bot.command(name="afk")
 async def afk_cmd(ctx, *, motivo: str = "AFK"):
     """!afk [motivo] — avisa que você tá ausente."""
+    motivo = (motivo or "AFK").strip()[:200] or "AFK"
     afk_dados[str(ctx.author.id)] = {"motivo": motivo, "quando": time.time()}
     salvar_json(ARQUIVO_AFK, afk_dados)
     await ctx.send(f"🌙 {ctx.author.mention} tá AFK: _{motivo}_")
@@ -3378,23 +3646,26 @@ async def lembrete_cmd(ctx, minutos: int, *, texto: str = ""):
     if not texto.strip():
         await ctx.send("Escreve o que você quer lembrar, ex: `!lembrete 30 beber água`")
         return
+    texto = texto.strip()[:500]
+    quando = datetime.now(FUSO_BR) + timedelta(minutes=minutos) if FUSO_BR else datetime.now() + timedelta(minutes=minutos)
+    novo_id = max([int(a.get("id", 0)) for a in agendamentos if str(a.get("id", "")).isdigit()] or [0]) + 1
+    agendamentos.append({
+        "id": novo_id, "canal_id": ctx.channel.id, "autor": ctx.author.display_name,
+        "texto": f"⏰ {ctx.author.mention}, lembrete: **{texto}**", "quando": quando.isoformat(),
+    })
+    salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
     await ctx.send(f"⏰ Anotado! Te lembro em {minutos} min: _{texto}_")
-
-    async def _avisar():
-        await asyncio.sleep(minutos * 60)
-        try:
-            await ctx.send(f"⏰ {ctx.author.mention}, lembrete: **{texto}**")
-        except Exception:
-            pass
-    asyncio.create_task(_avisar())
 
 
 @bot.command(name="perfil")
 async def perfil_cmd(ctx, membro: discord.Member = None):
     """!perfil [@user] — vê o perfil de alguém no servidor."""
     alvo = membro or ctx.author
-    xp = xp_dados.get(str(alvo.id), 0)
-    nivel = nivel_por_xp(xp)
+    dados_xp = xp_dados.get(str(alvo.id), {})
+    xp = dados_xp.get("xp", 0) if isinstance(dados_xp, dict) else dados_xp
+    if not isinstance(xp, (int, float)) or isinstance(xp, bool):
+        xp = 0
+    nivel, _, _ = nivel_por_xp(xp)
     moedas = _eco(alvo.id).get("saldo", 0)
     avisos = len(avisos_dados.get(str(alvo.id), []))
     embed = discord.Embed(title=f"👤 Perfil de {alvo.display_name}", color=discord.Color.purple())
@@ -3418,9 +3689,9 @@ async def ping_cmd(ctx):
 async def botinfo_cmd(ctx):
     """!botinfo — informações sobre o bot."""
     await ctx.send(
-        f"🤖 **Brasil Origins** — bot oficial do servidor!\\n"
+        f"🤖 **Brasil Origins** — bot oficial do servidor!\n"
         f"📡 Ping: {round(bot.latency * 1000)}ms | 👥 Servidores: {len(bot.guilds)} | "
-        f"👤 Membros: {sum(g.member_count or 0 for g in bot.guilds)}\\n"
+        f"👤 Membros: {sum(g.member_count or 0 for g in bot.guilds)}\n"
         f"💡 Digita `!ajuda` pra ver todos os comandos 🙂"
     )
 
@@ -3437,10 +3708,24 @@ async def calc_cmd(ctx, *, expressao: str = ""):
         if isinstance(no, ast.Constant) and isinstance(no.value, (int, float)):
             return no.value
         if isinstance(no, ast.BinOp) and type(no.op) in ops:
-            return ops[type(no.op)](_eval(no.left), _eval(no.right))
+            esquerda = _eval(no.left)
+            direita = _eval(no.right)
+            if isinstance(no.op, ast.Pow):
+                import math
+                if abs(direita) > 1000:
+                    raise ValueError("expoente grande demais")
+                if esquerda != 0 and abs(direita) * math.log10(abs(esquerda)) > 100:
+                    raise ValueError("resultado grande demais")
+            resultado = ops[type(no.op)](esquerda, direita)
+            if isinstance(resultado, (int, float)) and abs(resultado) > 10 ** 100:
+                raise ValueError("resultado grande demais")
+            return resultado
         if isinstance(no, ast.UnaryOp) and isinstance(no.op, ast.USub):
             return -_eval(no.operand)
         raise ValueError("operação inválida")
+    if len(expressao or "") > 100:
+        await ctx.send("Conta muito grande 🙂 Tenta uma menor.")
+        return
     try:
         resultado = _eval(ast.parse(expressao, mode="eval"))
         await ctx.send(f"🧮 `{expressao}` = **{resultado}**")
@@ -3588,6 +3873,7 @@ async def warn_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
         return
     chave = str(membro.id)
     lista = avisos_dados.get(chave, [])
+    motivo = (motivo or "sem motivo")[:300]
     lista.append({"motivo": motivo, "por": ctx.author.display_name, "quando": datetime.now().strftime("%d/%m/%Y %H:%M")})
     avisos_dados[chave] = lista
     salvar_json(ARQUIVO_AVISOS, avisos_dados)
@@ -3617,7 +3903,11 @@ async def mute_cmd(ctx, membro: discord.Member, minutos: int = 10, *, motivo: st
         else:
             await ctx.send("Você não pode silenciar essa pessoa — o cargo dela é maior ou igual ao seu.")
         return
+    if minutos < 1 or minutos > 40320:
+        await ctx.send("O mute tem que ser de 1 minuto até 28 dias (40320 minutos) 🙂")
+        return
     try:
+        motivo = (motivo or "sem motivo")[:300]
         await membro.timeout(discord.utils.utcnow() + __import__("datetime").timedelta(minutes=minutos), reason=motivo)
         await ctx.send(f"🔇 {membro.mention} silenciado por {minutos} min: {motivo}")
     except discord.Forbidden:
@@ -3635,7 +3925,15 @@ async def kick_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
         else:
             await ctx.send("Você não pode expulsar essa pessoa — o cargo dela é maior ou igual ao seu.")
         return
-    await membro.kick(reason=motivo)
+    motivo = (motivo or "sem motivo")[:300]
+    try:
+        await membro.kick(reason=motivo)
+    except discord.Forbidden:
+        await ctx.send("Não consegui expulsar — meu cargo está abaixo do cargo dele.")
+        return
+    except discord.HTTPException:
+        await ctx.send("Não consegui expulsar agora, tenta de novo 🙂")
+        return
     await ctx.send(f"👢 {membro.display_name} foi expulso: {motivo}")
 
 
@@ -3650,7 +3948,15 @@ async def ban_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
         else:
             await ctx.send("Você não pode banir essa pessoa — o cargo dela é maior ou igual ao seu.")
         return
-    await membro.ban(reason=motivo)
+    motivo = (motivo or "sem motivo")[:300]
+    try:
+        await membro.ban(reason=motivo)
+    except discord.Forbidden:
+        await ctx.send("Não consegui banir — meu cargo está abaixo do cargo dele.")
+        return
+    except discord.HTTPException:
+        await ctx.send("Não consegui banir agora, tenta de novo 🙂")
+        return
     await ctx.send(f"🔨 {membro.display_name} foi banido: {motivo}")
 
 
@@ -3658,9 +3964,13 @@ async def ban_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
 @commands.has_permissions(manage_guild=True)
 async def sorteio_cmd(ctx, minutos: int = 10, *, premio: str = "prêmio"):
     """!sorteio <minutos> <prêmio> — sorteio com reação 🎉 (só staff)."""
+    if minutos < 1 or minutos > 10080:
+        await ctx.send("O sorteio tem que durar de 1 minuto até 7 dias (10080 minutos) 🙂")
+        return
+    premio = (premio or "prêmio")[:300]
     embed = discord.Embed(
         title="🎉 Sorteio — Brasil Origins",
-        description=f"**Prêmio:** {premio}\nReage com 🎉 para participar!\nTermina em {minutos} minutos.",
+        description=f"**Prêmio:** {premio}\nReage com 🎉 para participar!\nTermina em {minutos} minutos. (Se o bot reiniciar, o sorteio cancela.)",
         color=discord.Color.gold(),
     )
     mensagem = await ctx.send(embed=embed)
@@ -3692,6 +4002,7 @@ async def sorteio_cmd(ctx, minutos: int = 10, *, premio: str = "prêmio"):
 # (desde que o deploy não apague o arquivo — igual às memórias).
 ARQUIVO_AGENDAMENTOS = os.path.join(PASTA_DADOS, "agendamentos.json")
 agendamentos = carregar_json(ARQUIVO_AGENDAMENTOS, [])
+agendamentos = [a for a in agendamentos if isinstance(a, dict)] if isinstance(agendamentos, list) else []
 try:
     from zoneinfo import ZoneInfo
     FUSO_BR = ZoneInfo("America/Sao_Paulo")
@@ -3731,6 +4042,8 @@ def _parse_quando(texto):
     if quando <= agora and partes[0] not in ("amanhã", "amanha") and "/" not in partes[0]:
         # "07:00" e já passou hoje -> amanhã.
         quando = quando + timedelta(days=1)
+    if "/" in partes[0] and quando <= agora:
+        return None
     return quando
 
 
@@ -3742,17 +4055,29 @@ async def _loop_agendamentos():
             mudou = False
             for ag in list(agendamentos):
                 try:
-                    quando = datetime.fromisoformat(ag["quando"])
+                    quando = datetime.fromisoformat(str(ag.get("quando", "")))
+                    if quando.tzinfo is None and FUSO_BR:
+                        quando = quando.replace(tzinfo=FUSO_BR)
+                    canal_id = int(ag.get("canal_id"))
+                    texto = str(ag.get("texto") or "").strip()
+                    if not texto:
+                        raise ValueError("agendamento sem texto")
                 except Exception:
+                    agendamentos.remove(ag)
+                    mudou = True
                     continue
                 if quando <= agora:
-                    canal = bot.get_channel(ag["canal_id"])
-                    if canal:
-                        texto = ag["texto"]
-                        if "@everyone" in texto or "@here" in texto:
-                            await canal.send(texto, allowed_mentions=discord.AllowedMentions(everyone=True))
-                        else:
-                            await canal.send(texto)
+                    try:
+                        canal = bot.get_channel(canal_id)
+                        if canal:
+                            mencoes = discord.AllowedMentions(everyone=True, roles=True, users=True) if ("@everyone" in texto or "@here" in texto) else None
+                            for parte in _partes_texto(texto):
+                                if mencoes:
+                                    await canal.send(parte, allowed_mentions=mencoes)
+                                else:
+                                    await canal.send(parte)
+                    except Exception as erro_ag:
+                        print(f"Erro ao enviar agendamento: {erro_ag}")
                     agendamentos.remove(ag)
                     mudou = True
             if mudou:
@@ -3816,7 +4141,7 @@ async def agendamentos_cmd(ctx):
     for i, ag in enumerate(agendamentos, 1):
         quando = datetime.fromisoformat(ag["quando"])
         linhas.append(f"**{i}.** {quando.strftime('%d/%m %H:%M')} — {ag['texto'][:80]} (por {ag.get('autor', '?')})")
-    await ctx.send("📅 **Mensagens agendadas**\n" + "\n".join(linhas))
+    await _enviar_em_partes(ctx.send, "📅 **Mensagens agendadas**\n" + "\n".join(linhas))
 
 
 @bot.command(name="cancelar_agendamento")
@@ -4108,7 +4433,7 @@ async def regras_cmd(ctx):
         await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
         return
     linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
-    await ctx.send("🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
+    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
 
 
 @bot.command(name="esquecer_regra")
@@ -4160,7 +4485,7 @@ async def bloqueados_cmd(ctx):
         await ctx.send("Ninguém tá bloqueado.")
         return
     linhas = [f"**{i + 1}.** {b.get('nome', b.get('id'))} (por {b.get('por', '?')})" for i, b in enumerate(bloqueados)]
-    await ctx.send("🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
+    await _enviar_em_partes(ctx.send, "🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
 
 
 @bot.command(name="apagar")
@@ -4225,7 +4550,7 @@ async def palavroes_cmd(ctx):
         await ctx.send("Nenhuma palavra proibida na lista.")
         return
     linhas = [f"**{i + 1}.** {p}" for i, p in enumerate(palavras)]
-    await ctx.send("🚫 **Palavras proibidas — mensagens com elas são apagadas**\n" + "\n".join(linhas))
+    await _enviar_em_partes(ctx.send, "🚫 **Palavras proibidas — mensagens com elas são apagadas**\n" + "\n".join(linhas))
 
 
 @bot.command(name="tirar_palavrao")
@@ -4314,6 +4639,14 @@ async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
     if message.author.bot:
         return
+    if message.guild is None:
+        if message.content.strip().startswith("!"):
+            await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        return
+    if message.guild.id != 1532107539280564335:
+        if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
+            await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        return
 
     # Filtro de palavrões/palavras proibidas: apaga a mensagem na hora.
     # Staff e dono são isentos; comandos (!...) não passam pelo filtro.
@@ -4343,8 +4676,8 @@ async def on_message(message):
         await message.channel.send(f"👋 {message.author.mention} voltou do AFK!")
     for mencionado in message.mentions:
         info = afk_dados.get(str(mencionado.id))
-        if info:
-            await message.channel.send(f"🌙 {mencionado.display_name} tá AFK: _{info.get('motivo', '')}_")
+        if isinstance(info, dict):
+            await message.channel.send(f"🌙 {mencionado.display_name} tá AFK: _{str(info.get('motivo', ''))[:200]}_")
             break
 
     # XP por falar no servidor (1 vez por minuto por pessoa).
@@ -4355,8 +4688,14 @@ async def on_message(message):
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
     # Fala com o bot: mencionou ele, respondeu uma mensagem dele, ou é comando.
-    falando_com_bot = bot.user in message.mentions or message.reference is not None
-    if falando_com_bot or message.content.startswith("!"):
+    respondendo_bot = bool(
+        message.reference is not None
+        and isinstance(getattr(message.reference, "resolved", None), discord.Message)
+        and message.reference.resolved.author.id == bot.user.id
+    )
+    falando_com_bot = bot.user in message.mentions or respondendo_bot
+    eh_staff_regra = message.author.id == message.guild.owner_id or message.author.guild_permissions.manage_guild
+    if falando_com_bot and eh_staff_regra and not message.content.startswith("!"):
         for gatilho in GATILHOS_PROIBICAO:
             if texto_baixo.startswith(gatilho) or (f" {gatilho}" in f" {texto_baixo}"):
                 regra = message.content.strip()
@@ -4371,14 +4710,14 @@ async def on_message(message):
                 return
 
     # Quem disser que é o mentalista vira o mentalista salvo (e não a IA).
-    if "mentalista" in texto_baixo and any(p in texto_baixo for p in ("eu sou", "eu que sou", "me chame", "me chama", "sou o mentalista", "sou eu")):
+    if falando_com_bot and "mentalista" in texto_baixo and any(p in texto_baixo for p in ("eu sou", "eu que sou", "me chame", "me chama", "sou o mentalista", "sou eu")):
         salvar_memoria(f"O mentalista do servidor é {message.author.display_name} (@{message.author.name})", message.author.display_name)
         await message.channel.send(f"Anotado: o mentalista é você, {message.author.display_name} 👑")
         return
 
     # "lembra que ..." / "guarda que ..." salva memória sem precisar de comando.
     for gatilho in ("lembra que ", "guarda que ", "anota que ", "lembre que "):
-        if texto_baixo.startswith(gatilho):
+        if falando_com_bot and texto_baixo.startswith(gatilho):
             texto = message.content.strip()[len(gatilho):].strip()
             if texto:
                 numero = salvar_memoria(texto, message.author.display_name)
@@ -4387,7 +4726,7 @@ async def on_message(message):
 
     # Dentro de um ticket, ela conversa direto, sem precisar marcarem ela.
     # Comandos (!ticket, !fechar, etc.) continuam funcionando.
-    if eh_ticket(message.channel) and not message.content.startswith("!"):
+    if _eh_ticket_reconhecido(message.channel) and not message.content.startswith("!"):
         if ia_modelo is None:
             await bot.process_commands(message)
             return
@@ -4495,243 +4834,6 @@ async def on_message(message):
 
     # Importante: sem isso os comandos !ip, !ajuda etc. não funcionam.
     await bot.process_commands(message)
-
-
-# --- Comandos slash (/) — mesmas funções dos comandos com ! ------------------
-@bot.tree.command(name="ajuda", description="Mostra todos os comandos do bot")
-async def slash_ajuda(interaction: discord.Interaction):
-    await interaction.response.send_message(texto_ajuda())
-
-
-@bot.tree.command(name="wiki", description="Wiki: mostra todos os comandos, por categoria ou por comando")
-async def slash_wiki(interaction: discord.Interaction, termo: str = ""):
-    await interaction.response.send_message(texto_wiki(termo))
-
-
-@bot.tree.command(name="ip", description="IP e porta do servidor Minecraft")
-async def slash_ip(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        f"🎮 **Brasil Origins — Minecraft Bedrock**\n📍 IP: `{SERVIDOR_IP}`\n🔌 Porta: `{SERVIDOR_PORTA}`"
-    )
-
-
-@bot.tree.command(name="site", description="Site do servidor")
-async def slash_site(interaction: discord.Interaction):
-    await interaction.response.send_message(f"🌐 Site: {SITE}")
-
-
-@bot.tree.command(name="discord", description="Convite do Discord do servidor")
-async def slash_discord(interaction: discord.Interaction):
-    await interaction.response.send_message(f"💬 Entra no nosso Discord: {CONVITE_DISCORD}")
-
-
-@bot.tree.command(name="ia", description="Pergunta para a IA do bot")
-async def slash_ia(interaction: discord.Interaction, pergunta: str):
-    await interaction.response.defer()
-    meme = await _responder_meme_ia(
-        interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild
-    )
-    if meme:
-        await _enviar_resposta(interaction.followup.send, meme)
-        return
-    if await _responder_audio_ia(interaction.channel, pergunta, interaction.user.display_name, interaction.guild, interaction.user.id):
-        return
-    resposta = await responder_com_ia(
-        interaction.channel_id, pergunta, interaction.user.display_name, interaction.guild,
-        interaction.user.id,
-    )
-    resposta = await _anexar_gif_reacao(resposta)
-    if not (resposta or "").strip():
-        resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-    await _enviar_resposta_modo(interaction.followup.send, resposta or "Não consegui responder agora 🙂")
-
-
-@bot.tree.command(name="daily", description="Resgata o bônus diário de Origins Coins")
-async def slash_daily(interaction: discord.Interaction):
-    import datetime
-    dados = _eco(interaction.user.id)
-    hoje = datetime.date.today().isoformat()
-    if dados.get("ultimo_daily") == hoje:
-        await interaction.response.send_message("Você já resgatou o daily hoje 🙂 Volta amanhã!", ephemeral=True)
-        return
-    ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-    dados["streak"] = dados.get("streak", 0) + 1 if dados.get("ultimo_daily") == ontem else 1
-    valor = 100 + min(dados["streak"] - 1, 7) * 25
-    dados["ultimo_daily"] = hoje
-    _dar_moedas(interaction.user.id, valor, f"daily (streak {dados['streak']} dias)")
-    await interaction.response.send_message(
-        f"🎁 Daily resgatado: **{valor} Origins Coins**! Streak: {dados['streak']} dia(s) 🔥 Saldo: {dados['saldo']}"
-    )
-
-
-@bot.tree.command(name="saldo", description="Vê seu saldo de Origins Coins")
-async def slash_saldo(interaction: discord.Interaction):
-    dados = _eco(interaction.user.id)
-    await interaction.response.send_message(f"💰 {interaction.user.display_name}: **{dados.get('saldo', 0)} Origins Coins**")
-
-
-@bot.tree.command(name="ranking", description="Top 10 de Origins Coins do servidor")
-async def slash_ranking(interaction: discord.Interaction):
-    pares = sorted(((int(uid), d.get("saldo", 0)) for uid, d in economia.items()), key=lambda x: -x[1])[:10]
-    if not pares or pares[0][1] <= 0:
-        await interaction.response.send_message("Ninguém tem Origins Coins ainda 🙂 Resgata com `/daily`!")
-        return
-    linhas = []
-    for i, (uid, saldo) in enumerate(pares, 1):
-        membro = interaction.guild.get_member(uid) if interaction.guild else None
-        linhas.append(f"**{i}.** {membro.display_name if membro else 'alguém'} — {saldo} 🪙")
-    await interaction.response.send_message("🏆 **Ranking de Origins Coins**\n" + "\n".join(linhas))
-
-
-@bot.tree.command(name="perfil", description="Vê o seu perfil no servidor")
-async def slash_perfil(interaction: discord.Interaction):
-    alvo = interaction.user
-    xp = xp_dados.get(str(alvo.id), 0)
-    nivel = nivel_por_xp(xp)
-    moedas = _eco(alvo.id).get("saldo", 0)
-    embed = discord.Embed(title=f"👤 Perfil de {alvo.display_name}", color=discord.Color.purple())
-    embed.set_thumbnail(url=alvo.display_avatar.url)
-    embed.add_field(name="⭐ Nível", value=f"{nivel} ({xp} XP)", inline=True)
-    embed.add_field(name="💰 Origins Coins", value=str(moedas), inline=True)
-    embed.add_field(name="🎖️ Cargo maior", value=alvo.top_role.mention if isinstance(alvo, discord.Member) else "—", inline=True)
-    await interaction.response.send_message(embed=embed)
-
-
-@bot.tree.command(name="ping", description="Mostra o tempo de resposta do bot")
-async def slash_ping(interaction: discord.Interaction):
-    await interaction.response.send_message(f"🏓 Pong! {round(bot.latency * 1000)}ms")
-
-
-@bot.tree.command(name="botinfo", description="Informações sobre o bot")
-async def slash_botinfo(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        f"🤖 **Brasil Origins** — bot oficial do servidor!\n"
-        f"📡 Ping: {round(bot.latency * 1000)}ms | 👥 Servidores: {len(bot.guilds)}\n"
-        f"💡 Digita `/ajuda` pra ver todos os comandos 🙂"
-    )
-
-
-@bot.tree.command(name="ppt", description="Pedra, papel ou tesoura contra o bot")
-async def slash_ppt(interaction: discord.Interaction, escolha: str):
-    escolha = escolha.strip().lower()
-    opcoes = {"pedra": "🪨", "papel": "📄", "tesoura": "✂️"}
-    if escolha not in opcoes:
-        await interaction.response.send_message("Escolhe pedra, papel ou tesoura 🙂", ephemeral=True)
-        return
-    bot_escolha = random.choice(list(opcoes))
-    ganha = {"pedra": "tesoura", "papel": "pedra", "tesoura": "papel"}
-    if escolha == bot_escolha:
-        resultado = "Empate! 🤝"
-    elif ganha[escolha] == bot_escolha:
-        resultado = "Você ganhou! 🎉"
-    else:
-        resultado = "Eu ganhei! 😎"
-    await interaction.response.send_message(
-        f"{opcoes[escolha]} Você: **{escolha}** | Eu: **{bot_escolha}** {opcoes[bot_escolha]} — {resultado}"
-    )
-
-
-async def _slash_rp(interaction: discord.Interaction, alvo: discord.Member, frases):
-    if alvo is None:
-        await interaction.response.send_message("Marca alguém 🙂", ephemeral=True)
-        return
-    await interaction.response.send_message(
-        random.choice(frases).format(autor=interaction.user.mention, alvo=alvo.mention)
-    )
-
-
-@bot.tree.command(name="abracar", description="Abraça alguém")
-async def slash_abracar(interaction: discord.Interaction, usuario: discord.Member):
-    await _slash_rp(interaction, usuario, ["🤗 {autor} abraçou {alvo}!", "🫂 {autor} deu um abraço apertado em {alvo}!"])
-
-
-@bot.tree.command(name="beijar", description="Dá um beijo em alguém")
-async def slash_beijar(interaction: discord.Interaction, usuario: discord.Member):
-    await _slash_rp(interaction, usuario, ["😘 {autor} beijou {alvo}!", "💋 {autor} deu um beijo em {alvo}!"])
-
-
-@bot.tree.command(name="cafune", description="Faz cafuné em alguém")
-async def slash_cafune(interaction: discord.Interaction, usuario: discord.Member):
-    await _slash_rp(interaction, usuario, ["🥰 {autor} fez cafuné em {alvo}!", "😌 {autor} fez um cafuné relaxante em {alvo}!"])
-
-
-@bot.tree.command(name="cocegas", description="Faz cócegas em alguém")
-async def slash_cocegas(interaction: discord.Interaction, usuario: discord.Member):
-    await _slash_rp(interaction, usuario, ["😂 {autor} fez cócegas em {alvo}!", "🤣 {autor} fez {alvo} rir de cócegas!"])
-
-
-@bot.tree.command(name="soco", description="Dá um soco em alguém (de brincadeira)")
-async def slash_soco(interaction: discord.Interaction, usuario: discord.Member):
-    await _slash_rp(interaction, usuario, ["🥊 {autor} deu um soco em {alvo}!", "💥 {autor} acertou um soco em {alvo}!"])
-
-
-@bot.tree.command(name="tapa", description="Dá um tapa em alguém (de brincadeira)")
-async def slash_tapa(interaction: discord.Interaction, usuario: discord.Member):
-    await _slash_rp(interaction, usuario, ["👋 {autor} deu um tapa em {alvo}!", "💢 {autor} deu um tapão em {alvo}!"])
-
-
-@bot.tree.command(name="minerar", description="Entra na caverna e tenta achar minérios")
-async def slash_minerar(interaction: discord.Interaction):
-    dados = _eco(interaction.user.id)
-    agora = time.time()
-    if agora - dados.get("ultimo_minerar", 0) < 600:
-        falta = int((600 - (agora - dados["ultimo_minerar"])) // 60) + 1
-        await interaction.response.send_message(f"A caverna ainda tá vazia 🙂 Volta em {falta} min.", ephemeral=True)
-        return
-    dados["ultimo_minerar"] = agora
-    minerio, valor = random.choice([
-        ("🪨 Pedra", 5), ("⛏️ Ferro", 20), ("🥇 Ouro", 50),
-        ("💎 Diamante", 150), ("🪨 Pedra", 5), ("⛏️ Ferro", 20), ("🪨 Pedra", 5),
-    ])
-    _dar_moedas(interaction.user.id, valor, f"minerou {minerio}")
-    await interaction.response.send_message(f"⛏️ Você achou **{minerio}** e ganhou **{valor} Origins Coins**! Saldo: {dados['saldo']}")
-
-
-@bot.tree.command(name="velha", description="Inicia um jogo da velha contra alguém")
-async def slash_velha(interaction: discord.Interaction, usuario: discord.Member):
-    if usuario.id == interaction.user.id or usuario.bot:
-        await interaction.response.send_message("Marca alguém pra jogar com você 🙂", ephemeral=True)
-        return
-    view = VelhaView(interaction.user, usuario)
-    await interaction.response.send_message(
-        f"⭕❌ **Jogo da velha:** {interaction.user.mention} (❌) vs {usuario.mention} (⭕)\n{view.texto()}\nVez de **{interaction.user.mention}** (X)",
-        view=view,
-    )
-
-
-@bot.tree.command(name="ticket", description="Abre um ticket")
-async def slash_ticket(interaction: discord.Interaction, tipo: str, motivo: str = ""):
-    tipo = tipo.strip().lower()
-    if tipo not in TIPOS_TICKET:
-        await interaction.response.send_message("Tipo inválido. Usa: parceria, suporte, denuncia ou outros.", ephemeral=True)
-        return
-    await interaction.response.defer(ephemeral=True)
-    try:
-        canal = await criar_ticket(interaction.guild, interaction.user, tipo, motivo)
-        await interaction.followup.send(f"Ticket aberto: {canal.mention} ✅", ephemeral=True)
-    except Exception as erro:
-        await interaction.followup.send(f"Não consegui abrir o ticket: {erro}", ephemeral=True)
-
-
-@bot.tree.command(name="topico", description="Cria um tópico neste canal")
-async def slash_topico(interaction: discord.Interaction, titulo: str):
-    if not interaction.user.guild_permissions.manage_messages:
-        await interaction.response.send_message("Só a staff pode criar tópicos 🙂", ephemeral=True)
-        return
-    canal = interaction.channel
-    try:
-        if isinstance(canal, discord.ForumChannel):
-            thread = await canal.create_thread(name=titulo[:100], content=f"Tópico criado por {interaction.user.mention} 🙂")
-            await interaction.response.send_message(f"Tópico criado: {thread.mention} ✅")
-        elif isinstance(canal, discord.TextChannel):
-            thread = await canal.create_thread(name=titulo[:100], type=discord.ChannelType.public_thread, auto_archive_duration=1440)
-            await thread.send(f"Tópico **{titulo}** criado por {interaction.user.mention} 🙂")
-            await interaction.response.send_message(f"Tópico criado: {thread.mention} ✅")
-        else:
-            await interaction.response.send_message("Não dá pra criar tópico nesse tipo de canal 🙂", ephemeral=True)
-    except Exception as erro:
-        await interaction.response.send_message(f"Não consegui criar o tópico: {erro}", ephemeral=True)
-
 
 
 # --- Pesquisa na web: memes e GIFs ---------------------------------------------
@@ -5174,127 +5276,639 @@ async def google_cmd(ctx, *, termo: str = ""):
     await ctx.send(f"🔎 **Resultados para _{termo}_:**\n\n" + "\n\n".join(linhas))
 
 
-@bot.tree.command(name="meme", description="Manda um meme (pesquisa na web)")
-async def slash_meme(interaction: discord.Interaction, termo: str = ""):
-    pode, midia = _pode_mandar_midia(interaction.channel, interaction.guild)
-    if not pode:
+# --- Comandos slash (/) -----------------------------------------------------
+# Todos os 94 comandos existem com ! e com /. As versões slash chamam o
+# mesmo handler do prefixo, para não divergirem de comportamento nem de
+# permissão. O contexto abaixo adapta a interação para o formato que os
+# handlers já usam (ctx.author/guild/channel/send/typing/message).
+class _MensagemSlash:
+    """Mensagem falsa para handlers que tentam apagar/responder a mensagem
+    do comando. No slash não existe essa mensagem."""
+    id = None
+    reference = None
+
+    async def delete(self):
+        return None
+
+
+class _DigitandoSlash:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class _ContextoSlash:
+    via_slash = True
+
+    def __init__(self, interaction):
+        self.interaction = interaction
+        self.bot = bot
+        self.author = interaction.user
+        self.guild = interaction.guild
+        self.channel = interaction.channel
+        self.message = _MensagemSlash()
+        self.command = None
+        self.prefix = "/"
+        self.invoked_with = None
+        self._respondeu = False
+
+    @property
+    def me(self):
+        return self.guild.me if self.guild else None
+
+    @property
+    def permissions(self):
+        return self.author.guild_permissions
+
+    @property
+    def bot_permissions(self):
+        if self.channel is not None and hasattr(self.channel, "permissions_for"):
+            return self.channel.permissions_for(self.guild.me)
+        return self.guild.me.guild_permissions
+
+    async def send(self, content=None, **kwargs):
+        if isinstance(content, str) and len(content) > 1900:
+            return await _enviar_em_partes(self.send, content, **kwargs)
+        if isinstance(content, str) and not content.strip() and not kwargs:
+            content = "🙂"
+        # A primeira resposta usa o followup da interação. As seguintes vão
+        # direto no canal: o token da interação expira em 15 minutos, mas
+        # lembrete/sorteio podem responder muito depois disso.
+        if not self._respondeu:
+            self._respondeu = True
+            if content is None:
+                return await self.interaction.followup.send(**kwargs)
+            return await self.interaction.followup.send(content, **kwargs)
+        try:
+            if content is None:
+                return await self.channel.send(**kwargs)
+            return await self.channel.send(content, **kwargs)
+        except Exception:
+            if content is None:
+                return await self.interaction.followup.send(**kwargs)
+            return await self.interaction.followup.send(content, **kwargs)
+
+    def typing(self):
+        return _DigitandoSlash()
+
+
+async def _executar_comando_slash(interaction, nome, *args, **kwargs):
+    if interaction.guild is None:
         await interaction.response.send_message(
-            f"Os memes só vão no {midia.mention} 📺 — manda lá!", ephemeral=True
+            "Me usa dentro do servidor Brasil Origins 🙂", ephemeral=True
         )
         return
-    busca = f"meme {termo.strip()}" if termo.strip() else "meme engraçado"
+    comando = bot.get_command(nome)
+    if comando is None:
+        await interaction.response.send_message(
+            "Esse comando não tá disponível agora 🙂", ephemeral=True
+        )
+        return
+    ctx = _ContextoSlash(interaction)
+    ctx.command = comando
+    ctx.invoked_with = nome
+    try:
+        pode = await comando.can_run(ctx)
+    except commands.MissingPermissions:
+        await interaction.response.send_message(
+            "Você não tem permissão para usar esse comando 🙂", ephemeral=True
+        )
+        return
+    except commands.CheckFailure:
+        await interaction.response.send_message(
+            "Você não pode usar esse comando aqui 🙂", ephemeral=True
+        )
+        return
+    if not pode:
+        await interaction.response.send_message(
+            "Você não pode usar esse comando aqui 🙂", ephemeral=True
+        )
+        return
     await interaction.response.defer()
-    url = await asyncio.to_thread(_buscar_imagem, busca)
-    if url:
-        await interaction.followup.send(url)
+    try:
+        await comando.callback(ctx, *args, **kwargs)
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "Não tenho permissão para fazer isso — confere as permissões e a posição do meu cargo 🙂"
+        )
+    except Exception:
+        traceback.print_exc()
+        try:
+            await interaction.followup.send(
+                "Deu um erro aqui 😅 Tenta de novo em um pouquinho."
+            )
+        except Exception:
+            pass
+
+
+@bot.event
+async def on_command_error(ctx, erro):
+    if isinstance(erro, commands.CommandNotFound):
+        return
+    if isinstance(erro, commands.MissingPermissions):
+        mensagem = "Você não tem permissão para usar esse comando 🙂"
+    elif isinstance(erro, commands.MissingRequiredArgument):
+        mensagem = "Faltou uma parte do comando 🙂 Vê o uso com `!wiki`."
+    elif isinstance(erro, commands.BadArgument):
+        mensagem = "Não entendi um dos valores do comando 🙂 Vê o uso com `!wiki`."
+    elif isinstance(erro, commands.CommandOnCooldown):
+        mensagem = "Calma aí, espera um pouquinho pra usar de novo 😅"
+    elif isinstance(erro, commands.CheckFailure):
+        mensagem = "Você não pode usar esse comando aqui 🙂"
     else:
-        await interaction.followup.send("Não achei meme agora 🙂 Tenta de novo com outra palavra!")
+        traceback.print_exception(type(erro), erro, erro.__traceback__)
+        mensagem = "Deu um erro aqui 😅 Tenta de novo em um pouquinho."
+    try:
+        await ctx.send(mensagem)
+    except Exception:
+        pass
 
 
-@bot.tree.command(name="gif", description="Manda um GIF (pesquisa na web)")
+@bot.tree.error
+async def on_app_command_error(interaction, erro):
+    traceback.print_exception(type(erro), erro, erro.__traceback__)
+    mensagem = "Deu um erro aqui 😅 Tenta de novo em um pouquinho."
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(mensagem)
+        else:
+            await interaction.response.send_message(mensagem, ephemeral=True)
+    except Exception:
+        pass
+
+
+@bot.tree.command(name="ajuda", description="Mostra a lista de comandos")
+async def slash_ajuda(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "ajuda")
+
+@bot.tree.command(name="wiki", description="Wiki: todos os comandos por categoria, ou os detalhes de um comando")
+@discord.app_commands.describe(termo="Termo ou categoria")
+async def slash_wiki(interaction: discord.Interaction, termo: str = ''):
+    await _executar_comando_slash(interaction, "wiki", termo=termo)
+
+@bot.tree.command(name="ip", description="Mostra o IP e a porta do servidor Minecraft")
+async def slash_ip(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "ip")
+
+@bot.tree.command(name="site", description="Manda o link do site do Brasil Origins")
+async def slash_site(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "site")
+
+@bot.tree.command(name="discord", description="Manda o convite do Discord")
+async def slash_discord(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "discord")
+
+@bot.tree.command(name="regras", description="Mostra as regras básicas do servidor")
+async def slash_regras(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "regras")
+
+@bot.tree.command(name="lembrar", description="Salva uma memória para a IA lembrar")
+@discord.app_commands.describe(texto="Texto")
+async def slash_lembrar(interaction: discord.Interaction, texto: str):
+    await _executar_comando_slash(interaction, "lembrar", texto=texto)
+
+@bot.tree.command(name="memorias", description="Lista as memórias salvas")
+async def slash_memorias(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "memorias")
+
+@bot.tree.command(name="esquecer", description="Apaga uma memória pelo número")
+@discord.app_commands.describe(numero="Número")
+async def slash_esquecer(interaction: discord.Interaction, numero: int):
+    await _executar_comando_slash(interaction, "esquecer", numero=numero)
+
+@bot.tree.command(name="setup", description="Abre o painel de setup: canais, cargos, tickets e mais")
+@discord.app_commands.describe(canal="Canal")
+async def slash_setup(interaction: discord.Interaction, canal: discord.TextChannel | None = None):
+    await _executar_comando_slash(interaction, "setup", canal=canal)
+
+@bot.tree.command(name="ticket", description="Abre um ticket")
+@discord.app_commands.describe(tipo="Tipo", motivo="Motivo")
+async def slash_ticket(interaction: discord.Interaction, tipo: Literal["parceria", "suporte", "denuncia", "outros"] = "outros", motivo: str = ''):
+    await _executar_comando_slash(interaction, "ticket", tipo=tipo, motivo=motivo)
+
+@bot.tree.command(name="fechar", description="Fecha o ticket (só quem abriu ou a staff)")
+async def slash_fechar(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "fechar")
+
+@bot.tree.command(name="topico", description="Cria um tópico neste canal")
+@discord.app_commands.describe(titulo="Título")
+async def slash_topico(interaction: discord.Interaction, titulo: str):
+    await _executar_comando_slash(interaction, "topico", titulo=titulo)
+
+@bot.tree.command(name="topicos", description="Lista os tópicos abertos no canal")
+async def slash_topicos(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "topicos")
+
+@bot.tree.command(name="player", description="Mostra as infos de um player (vale parte do nome, ex: lotuz)")
+@discord.app_commands.describe(nick="Nick ou parte do nome")
+async def slash_player(interaction: discord.Interaction, nick: str):
+    await _executar_comando_slash(interaction, "player", nick=nick)
+
+@bot.tree.command(name="foto", description="Gera uma foto/imagem com IA")
+@discord.app_commands.describe(descricao="Descrição")
+async def slash_foto(interaction: discord.Interaction, descricao: str):
+    await _executar_comando_slash(interaction, "foto", descricao=descricao)
+
+@bot.tree.command(name="daily", description="Resgata o bônus diário de Origins Coins")
+async def slash_daily(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "daily")
+
+@bot.tree.command(name="saldo", description="Vê seu saldo de Origins Coins")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_saldo(interaction: discord.Interaction, membro: discord.Member | None = None):
+    await _executar_comando_slash(interaction, "saldo", membro=membro)
+
+@bot.tree.command(name="ranking", description="Top 10 de Origins Coins do servidor")
+async def slash_ranking(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "ranking")
+
+@bot.tree.command(name="transferir", description="Transfere moedas para alguém")
+@discord.app_commands.describe(membro="Usuário", quantidade="Quantidade")
+async def slash_transferir(interaction: discord.Interaction, membro: discord.Member, quantidade: int):
+    await _executar_comando_slash(interaction, "transferir", membro=membro, quantidade=quantidade)
+
+@bot.tree.command(name="transacoes", description="Vê seu histórico de transações")
+async def slash_transacoes(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "transacoes")
+
+@bot.tree.command(name="job", description="Mostra os trabalhos disponíveis")
+@discord.app_commands.describe(nome="Nome")
+async def slash_job(interaction: discord.Interaction, nome: Literal["mineiro", "fazendeiro", "pescador", "construtor", "caçador", "cavaleiro"] | None = None):
+    await _executar_comando_slash(interaction, "job", nome=nome or "")
+
+@bot.tree.command(name="trabalhar", description="Trabalha e ganha moedas")
+async def slash_trabalhar(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "trabalhar")
+
+@bot.tree.command(name="minerar", description="Entra na caverna e tenta achar minérios")
+async def slash_minerar(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "minerar")
+
+@bot.tree.command(name="caixa", description="Abre uma caixa misteriosa (100 🪙)")
+async def slash_caixa(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "caixa")
+
+@bot.tree.command(name="comprar", description="Compra na loja ou vê seu inventário")
+@discord.app_commands.describe(item="Item")
+async def slash_comprar(interaction: discord.Interaction, item: Literal["cafe", "energetico", "ver"] | None = None):
+    await _executar_comando_slash(interaction, "comprar", item=item or "")
+
+@bot.tree.command(name="mines", description="Aposta em minas: se não for a bomba, dobra")
+@discord.app_commands.describe(aposta="Aposta em Origins Coins", celula="Célula de 1 a 9")
+async def slash_mines(interaction: discord.Interaction, aposta: int, celula: int):
+    await _executar_comando_slash(interaction, "mines", aposta=aposta, celula=celula)
+
+@bot.tree.command(name="abracar", description="Abraça alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_abracar(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "abracar", membro=membro)
+
+@bot.tree.command(name="beijar", description="Dá um beijo em alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_beijar(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "beijar", membro=membro)
+
+@bot.tree.command(name="cafune", description="Faz cafuné em alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_cafune(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "cafune", membro=membro)
+
+@bot.tree.command(name="cocegas", description="Faz cócegas em alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_cocegas(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "cocegas", membro=membro)
+
+@bot.tree.command(name="soco", description="Dá um soco em alguém (de brincadeira)")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_soco(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "soco", membro=membro)
+
+@bot.tree.command(name="tapa", description="Dá um tapa em alguém (de brincadeira)")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_tapa(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "tapa", membro=membro)
+
+@bot.tree.command(name="ppt", description="Pedra, papel ou tesoura contra o bot")
+@discord.app_commands.describe(escolha="Pedra, papel ou tesoura")
+async def slash_ppt(interaction: discord.Interaction, escolha: Literal["pedra", "papel", "tesoura"]):
+    await _executar_comando_slash(interaction, "ppt", escolha=escolha)
+
+@bot.tree.command(name="velha", description="Jogo da velha contra alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_velha(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "velha", membro=membro)
+
+@bot.tree.command(name="canal_midia", description="Define o canal onde vão os memes")
+@discord.app_commands.describe(canal="Canal", resto="Texto do comando")
+async def slash_canal_midia(interaction: discord.Interaction, canal: discord.TextChannel | None = None, resto: str = ''):
+    await _executar_comando_slash(interaction, "canal_midia", canal=canal, resto=resto)
+
+@bot.tree.command(name="xingar", description="Liga ou desliga o modo xingar da IA")
+@discord.app_commands.describe(estado="Opção")
+async def slash_xingar(interaction: discord.Interaction, estado: Literal["on", "off", "livre"] | None = None):
+    await _executar_comando_slash(interaction, "xingar", estado=estado or "")
+
+@bot.tree.command(name="modo", description="A IA responde falando (áudio) ou escrevendo (mensagem)")
+@discord.app_commands.describe(estado="Opção")
+async def slash_modo(interaction: discord.Interaction, estado: Literal["audio", "mensagem"] | None = None):
+    await _executar_comando_slash(interaction, "modo", estado=estado or "")
+
+@bot.tree.command(name="memes_ia", description="Liga ou desliga os memes que a IA manda")
+@discord.app_commands.describe(estado="Opção")
+async def slash_memes_ia(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None):
+    await _executar_comando_slash(interaction, "memes_ia", estado=estado or "")
+
+@bot.tree.command(name="aprendizado", description="Liga ou desliga o aprendizado do bot")
+@discord.app_commands.describe(estado="Opção")
+async def slash_aprendizado(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None):
+    await _executar_comando_slash(interaction, "aprendizado", estado=estado or "")
+
+@bot.tree.command(name="aprendizados", description="Lista o que o bot aprendeu com o pessoal")
+async def slash_aprendizados(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "aprendizados")
+
+@bot.tree.command(name="esquecer_aprendizado", description="Apaga um aprendizado pelo número")
+@discord.app_commands.describe(numero="Número")
+async def slash_esquecer_aprendizado(interaction: discord.Interaction, numero: int):
+    await _executar_comando_slash(interaction, "esquecer_aprendizado", numero=numero)
+
+@bot.tree.command(name="audit", description="Mostra a auditoria dos tickets")
+async def slash_audit(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "audit")
+
+@bot.tree.command(name="ticket_limpar", description="Limpa registros de tickets presos")
+async def slash_ticket_limpar(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "ticket_limpar")
+
+@bot.tree.command(name="saudacao", description="Define a frase de atendimento dos tickets")
+@discord.app_commands.describe(texto="Texto")
+async def slash_saudacao(interaction: discord.Interaction, texto: str = ''):
+    await _executar_comando_slash(interaction, "saudacao", texto=texto)
+
+@bot.tree.command(name="atender", description="A staff atende o ticket com a saudação")
+async def slash_atender(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "atender")
+
+@bot.tree.command(name="unban", description="Desbane alguém pelo ID")
+@discord.app_commands.describe(user_id="ID do usuário")
+async def slash_unban(interaction: discord.Interaction, user_id: int):
+    await _executar_comando_slash(interaction, "unban", user_id=user_id)
+
+@bot.tree.command(name="unmute", description="Tira o mute de alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_unmute(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "unmute", membro=membro)
+
+@bot.tree.command(name="dar_cargo_todos", description="Dá um cargo para todo mundo")
+@discord.app_commands.describe(cargo="Cargo")
+async def slash_dar_cargo_todos(interaction: discord.Interaction, cargo: discord.Role):
+    await _executar_comando_slash(interaction, "dar_cargo_todos", cargo=cargo)
+
+@bot.tree.command(name="tirar_cargo_todos", description="Tira um cargo de todo mundo")
+@discord.app_commands.describe(cargo="Cargo")
+async def slash_tirar_cargo_todos(interaction: discord.Interaction, cargo: discord.Role):
+    await _executar_comando_slash(interaction, "tirar_cargo_todos", cargo=cargo)
+
+@bot.tree.command(name="say", description="Faz o bot falar um texto no canal")
+@discord.app_commands.describe(texto="Texto")
+async def slash_say(interaction: discord.Interaction, texto: str):
+    await _executar_comando_slash(interaction, "say", texto=texto)
+
+@bot.tree.command(name="limpar", description="Apaga as últimas N mensagens")
+@discord.app_commands.describe(quantidade="Quantidade")
+async def slash_limpar(interaction: discord.Interaction, quantidade: int = 10):
+    await _executar_comando_slash(interaction, "limpar", quantidade=quantidade)
+
+@bot.tree.command(name="autorole", description="Define o cargo automático para quem entrar")
+@discord.app_commands.describe(cargo="Cargo")
+async def slash_autorole(interaction: discord.Interaction, cargo: discord.Role | None = None):
+    await _executar_comando_slash(interaction, "autorole", cargo=cargo)
+
+@bot.tree.command(name="boasvindas", description="Define o canal e a mensagem de boas-vindas")
+@discord.app_commands.describe(canal="Canal", mensagem="Mensagem de boas-vindas")
+async def slash_boasvindas(interaction: discord.Interaction, canal: discord.TextChannel | None = None, mensagem: str = ''):
+    await _executar_comando_slash(interaction, "boasvindas", canal=canal, mensagem=mensagem)
+
+@bot.tree.command(name="afk", description="Marca você como AFK")
+@discord.app_commands.describe(motivo="Motivo")
+async def slash_afk(interaction: discord.Interaction, motivo: str = 'AFK'):
+    await _executar_comando_slash(interaction, "afk", motivo=motivo)
+
+@bot.tree.command(name="lembrete", description="O bot te lembra de algo em alguns minutos")
+@discord.app_commands.describe(minutos="Minutos", texto="Texto")
+async def slash_lembrete(interaction: discord.Interaction, minutos: int, texto: str):
+    await _executar_comando_slash(interaction, "lembrete", minutos=minutos, texto=texto)
+
+@bot.tree.command(name="perfil", description="Mostra o perfil: nível, XP, moedas e cargo maior")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_perfil(interaction: discord.Interaction, membro: discord.Member | None = None):
+    await _executar_comando_slash(interaction, "perfil", membro=membro)
+
+@bot.tree.command(name="ping", description="Mostra o tempo de resposta do bot")
+async def slash_ping(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "ping")
+
+@bot.tree.command(name="botinfo", description="Informações sobre o bot")
+async def slash_botinfo(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "botinfo")
+
+@bot.tree.command(name="calc", description="Calcula uma conta")
+@discord.app_commands.describe(expressao="Conta")
+async def slash_calc(interaction: discord.Interaction, expressao: str):
+    await _executar_comando_slash(interaction, "calc", expressao=expressao)
+
+@bot.tree.command(name="usarbot", description="Manda um comando de outro bot no chat")
+@discord.app_commands.describe(texto="Texto")
+async def slash_usarbot(interaction: discord.Interaction, texto: str):
+    await _executar_comando_slash(interaction, "usarbot", texto=texto)
+
+@bot.tree.command(name="bump", description="Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)")
+async def slash_bump(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "bump")
+
+@bot.tree.command(name="bump_lembrete", description="Avisa a cada 2h que tá na hora de dar bump")
+@discord.app_commands.describe(estado="Opção", canal="Canal")
+async def slash_bump_lembrete(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None, canal: discord.TextChannel | None = None):
+    await _executar_comando_slash(interaction, "bump_lembrete", estado=estado or "", canal=canal)
+
+@bot.tree.command(name="autoridade", description="Mostra o nível de autoridade do cargo de alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_autoridade(interaction: discord.Interaction, membro: discord.Member | None = None):
+    await _executar_comando_slash(interaction, "autoridade", membro=membro)
+
+@bot.tree.command(name="rank", description="Mostra o nível e o XP (fala no servidor para ganhar XP)")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_rank(interaction: discord.Interaction, membro: discord.Member | None = None):
+    await _executar_comando_slash(interaction, "rank", membro=membro)
+
+@bot.tree.command(name="top", description="Ranking de XP do servidor")
+async def slash_top(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "top")
+
+@bot.tree.command(name="warn", description="Avisa um player")
+@discord.app_commands.describe(membro="Usuário", motivo="Motivo")
+async def slash_warn(interaction: discord.Interaction, membro: discord.Member, motivo: str = 'sem motivo'):
+    await _executar_comando_slash(interaction, "warn", membro=membro, motivo=motivo)
+
+@bot.tree.command(name="avisos", description="Lista os avisos de alguém")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_avisos(interaction: discord.Interaction, membro: discord.Member | None = None):
+    await _executar_comando_slash(interaction, "avisos", membro=membro)
+
+@bot.tree.command(name="mute", description="Silencia alguém por alguns minutos")
+@discord.app_commands.describe(membro="Usuário", minutos="Minutos", motivo="Motivo")
+async def slash_mute(interaction: discord.Interaction, membro: discord.Member, minutos: int = 10, motivo: str = 'sem motivo'):
+    await _executar_comando_slash(interaction, "mute", membro=membro, minutos=minutos, motivo=motivo)
+
+@bot.tree.command(name="kick", description="Expulsa alguém do servidor")
+@discord.app_commands.describe(membro="Usuário", motivo="Motivo")
+async def slash_kick(interaction: discord.Interaction, membro: discord.Member, motivo: str = 'sem motivo'):
+    await _executar_comando_slash(interaction, "kick", membro=membro, motivo=motivo)
+
+@bot.tree.command(name="ban", description="Bane alguém do servidor")
+@discord.app_commands.describe(membro="Usuário", motivo="Motivo")
+async def slash_ban(interaction: discord.Interaction, membro: discord.Member, motivo: str = 'sem motivo'):
+    await _executar_comando_slash(interaction, "ban", membro=membro, motivo=motivo)
+
+@bot.tree.command(name="sorteio", description="Cria um sorteio com reação 🎉")
+@discord.app_commands.describe(minutos="Minutos", premio="Prêmio")
+async def slash_sorteio(interaction: discord.Interaction, minutos: int = 10, premio: str = 'prêmio'):
+    await _executar_comando_slash(interaction, "sorteio", minutos=minutos, premio=premio)
+
+@bot.tree.command(name="agendar", description="Agenda uma mensagem para uma hora")
+@discord.app_commands.describe(resto="Texto do comando")
+async def slash_agendar(interaction: discord.Interaction, resto: str):
+    await _executar_comando_slash(interaction, "agendar", resto=resto)
+
+@bot.tree.command(name="agendamentos", description="Lista os agendamentos")
+async def slash_agendamentos(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "agendamentos")
+
+@bot.tree.command(name="cancelar_agendamento", description="Cancela um agendamento pelo número")
+@discord.app_commands.describe(numero="Número")
+async def slash_cancelar_agendamento(interaction: discord.Interaction, numero: int):
+    await _executar_comando_slash(interaction, "cancelar_agendamento", numero=numero)
+
+@bot.tree.command(name="proibir", description="Salva uma regra do que a IA NÃO pode fazer")
+@discord.app_commands.describe(texto="Texto")
+async def slash_proibir(interaction: discord.Interaction, texto: str):
+    await _executar_comando_slash(interaction, "proibir", texto=texto)
+
+@bot.tree.command(name="regras_bot", description="Lista as regras da IA")
+async def slash_regras_bot(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "regras_bot")
+
+@bot.tree.command(name="esquecer_regra", description="Apaga uma regra da IA pelo número")
+@discord.app_commands.describe(numero="Número")
+async def slash_esquecer_regra(interaction: discord.Interaction, numero: int):
+    await _executar_comando_slash(interaction, "esquecer_regra", numero=numero)
+
+@bot.tree.command(name="bloquear", description="A IA para de falar com esse player")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_bloquear(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "bloquear", membro=membro)
+
+@bot.tree.command(name="desbloquear", description="A IA volta a falar com o player")
+@discord.app_commands.describe(membro="Usuário")
+async def slash_desbloquear(interaction: discord.Interaction, membro: discord.Member):
+    await _executar_comando_slash(interaction, "desbloquear", membro=membro)
+
+@bot.tree.command(name="bloqueados", description="Lista os players bloqueados pela IA")
+async def slash_bloqueados(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "bloqueados")
+
+@bot.tree.command(name="apagar", description="Apaga a última mensagem, a última de um player ou as últimas N")
+@discord.app_commands.describe(alvo="Alvo")
+async def slash_apagar(interaction: discord.Interaction, alvo: str = ''):
+    await _executar_comando_slash(interaction, "apagar", alvo=alvo)
+
+@bot.tree.command(name="filtro", description="Liga ou desliga o filtro que apaga palavrão")
+@discord.app_commands.describe(estado="Opção")
+async def slash_filtro(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None):
+    await _executar_comando_slash(interaction, "filtro", estado=estado or "")
+
+@bot.tree.command(name="palavrao", description="Adiciona uma palavra proibida no filtro")
+@discord.app_commands.describe(palavra="Palavra ou frase")
+async def slash_palavrao(interaction: discord.Interaction, palavra: str):
+    await _executar_comando_slash(interaction, "palavrao", palavra=palavra)
+
+@bot.tree.command(name="palavroes", description="Lista as palavras proibidas")
+async def slash_palavroes(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "palavroes")
+
+@bot.tree.command(name="tirar_palavrao", description="Tira uma palavra proibida do filtro")
+@discord.app_commands.describe(alvo="Alvo")
+async def slash_tirar_palavrao(interaction: discord.Interaction, alvo: str):
+    await _executar_comando_slash(interaction, "tirar_palavrao", alvo=alvo)
+
+@bot.tree.command(name="ia", description="Pergunta para a IA do bot")
+@discord.app_commands.describe(pergunta="Pergunta")
+async def slash_ia(interaction: discord.Interaction, pergunta: str):
+    await _executar_comando_slash(interaction, "ia", pergunta=pergunta)
+
+@bot.tree.command(name="meme", description="Manda um meme pesquisado na web")
+@discord.app_commands.describe(termo="Termo ou categoria")
+async def slash_meme(interaction: discord.Interaction, termo: str = ''):
+    await _executar_comando_slash(interaction, "meme", termo=termo)
+
+@bot.tree.command(name="gif", description="Manda um GIF (Tenor, GIPHY, GIFER e Pixabay, nunca +18)")
+@discord.app_commands.describe(termo="Termo ou categoria")
 async def slash_gif(interaction: discord.Interaction, termo: str):
-    await interaction.response.defer()
-    bloqueio = _gif_bloqueado(termo)
-    if bloqueio == "adulto":
-        await interaction.followup.send("Não mando GIF desse tipo 🙂")
-        return
-    if bloqueio == "palavrao":
-        await interaction.followup.send("GIF com palavrão só com o modo xingar ligado 🙂 (só o dono liga com `!xingar on`)")
-        return
-    gif = await asyncio.to_thread(_buscar_imagem, termo, True)
-    if gif:
-        await interaction.followup.send(embed=_embed_gif(gif))
-    else:
-        await interaction.followup.send("Não achei GIF agora 🙂 Tenta de novo com outra palavra!")
-
-
-@bot.tree.command(name="usarbot", description="Manda um comando de outro bot no chat (só o dono)")
-async def slash_usarbot(interaction: discord.Interaction, comando: str):
-    if interaction.guild is None or interaction.user.id != interaction.guild.owner_id:
-        await interaction.response.send_message("Só o dono do servidor pode usar isso 🙂", ephemeral=True)
-        return
-    texto = _traduzir_comando_outro_bot((comando or "").strip())
-    if not texto:
-        await interaction.response.send_message("Uso: `/usarbot comando:L daily`", ephemeral=True)
-        return
-    await interaction.response.send_message("Mandando o comando 🙂", ephemeral=True)
-    await interaction.channel.send(texto)
-
+    await _executar_comando_slash(interaction, "gif", termo=termo)
 
 @bot.tree.command(name="audio", description="O bot fala o texto e manda como áudio")
+@discord.app_commands.describe(texto="Texto", efeito="Efeito sonoro opcional")
 async def slash_audio(interaction: discord.Interaction, texto: str, efeito: str = ""):
-    await interaction.response.defer()
-    efeito = (efeito or "").strip().lower() or None
-    agora = time.time()
-    if agora - ultimo_audio.get(interaction.user.id, 0) < 15:
-        await interaction.followup.send("Calma aí, espera um pouquinho pra pedir outro áudio 😅")
-        return
-    ultimo_audio[interaction.user.id] = agora
-    await _enviar_audio(interaction.followup.send, texto, efeito=efeito)
+    texto_completo = texto if not efeito.strip() else f"{texto} | {efeito.strip()}"
+    await _executar_comando_slash(interaction, "audio", texto=texto_completo)
 
+@bot.tree.command(name="voz", description="Muda a voz dos áudios da IA")
+@discord.app_commands.describe(nome="Nome")
+async def slash_voz(interaction: discord.Interaction, nome: Literal["antonio", "francisca", "thalita"] | None = None):
+    await _executar_comando_slash(interaction, "voz", nome=nome or "")
 
-@bot.tree.command(name="voz", description="Muda a voz dos áudios (antonio, francisca ou thalita)")
-async def slash_voz(interaction: discord.Interaction, nome: str):
-    nome = (nome or "").strip().lower()
-    if not interaction.user.guild_permissions.manage_guild:
-        await interaction.response.send_message("Só a staff pode mudar a voz 🙂", ephemeral=True)
-        return
-    if nome in VOZES:
-        config["voz"] = nome
-        salvar_json(ARQUIVO_CONFIG, config)
-        await interaction.response.send_message(f"🎙️ Voz mudada para {nome} ({VOZES[nome][1]}) — testa com `!audio oi` 🙂")
-    else:
-        atual = config.get("voz", "antonio")
-        opcoes = ", ".join(f"{n} ({d})" for n, (_, d) in VOZES.items())
-        await interaction.response.send_message(f"Voz atual: {atual} — opções: {opcoes} — ex: `/voz francisca`")
+@bot.tree.command(name="tom", description="Muda o tom (grave/normal/agudo) da voz")
+@discord.app_commands.describe(nome="Nome")
+async def slash_tom(interaction: discord.Interaction, nome: Literal["grave", "normal", "agudo"] | None = None):
+    await _executar_comando_slash(interaction, "tom", nome=nome or "")
 
+@bot.tree.command(name="efeito", description="Manda um efeito sonoro — pronto, da web ou do YouTube")
+@discord.app_commands.describe(nome="Nome")
+async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
+    await _executar_comando_slash(interaction, "efeito", nome=nome)
 
-@bot.tree.command(name="tom", description="Muda o tom da voz (grave, normal ou agudo)")
-async def slash_tom(interaction: discord.Interaction, nome: str):
-    nome = (nome or "").strip().lower()
-    if not interaction.user.guild_permissions.manage_guild:
-        await interaction.response.send_message("Só a staff pode mudar o tom 🙂", ephemeral=True)
-        return
-    if nome in TONS:
-        config["tom"] = TONS[nome]
-        salvar_json(ARQUIVO_CONFIG, config)
-        await interaction.response.send_message(f"🎵 Tom {nome} ligado — testa com `!audio oi` 🙂")
-    else:
-        atual = {v: k for k, v in TONS.items()}.get(config.get("tom", "+0Hz"), "normal")
-        await interaction.response.send_message(f"Tom atual: {atual} — opções: grave, normal, agudo — ex: `/tom agudo`")
-
-
-@bot.tree.command(name="efeito", description="Manda um efeito sonoro (pronto ou pesquisado na web)")
-async def slash_efeito(interaction: discord.Interaction, nome: str):
-    nome = (nome or "").strip()
-    if not nome:
-        await interaction.response.send_message(f"Efeitos prontos: {', '.join(EFEITOS)} — ou pesquisa qualquer um, ex: `/efeito tiro`")
-        return
-    if _termo_adulto(nome):
-        await interaction.response.send_message("Não mando efeito desse tipo 🙂")
-        return
-    await interaction.response.defer()
-    so_youtube = nome.lower().startswith("yt ")
-    if so_youtube:
-        nome = nome[3:].strip()
-        if not nome:
-            await interaction.followup.send("Escreve o que você quer, ex: `/efeito yt tiro`")
-            return
-    mandou = await _mandar_efeito(interaction.followup.send, nome, so_youtube=so_youtube)
-    if not mandou:
-        await interaction.followup.send(f"Não achei efeito de '{nome}' 🙂 Tenta outra palavra!")
-
-
-@bot.tree.command(name="google", description="Pesquisa na web e manda os resultados")
+@bot.tree.command(name="google", description="Pesquisa na web e manda os 3 primeiros resultados")
+@discord.app_commands.describe(termo="Termo ou categoria")
 async def slash_google(interaction: discord.Interaction, termo: str):
-    await interaction.response.defer()
-    resultados = await asyncio.to_thread(_buscar_na_web, termo)
-    if not resultados:
-        await interaction.followup.send("Não achei nada pra isso agora 🙂")
-        return
-    linhas = [f"**{i}. {titulo}**\n{link}" for i, (titulo, link) in enumerate(resultados, 1)]
-    await interaction.followup.send(f"🔎 **Resultados para _{termo}_:**\n\n" + "\n\n".join(linhas))
+    await _executar_comando_slash(interaction, "google", termo=termo)
 
+# Slash de staff só aparece para quem tem a permissão (a checagem no
+# handler continua valendo). Comandos de dono/admin usam Administrator.
+_PERMISSOES_SLASH = {
+    "setup": "manage_guild", "canal_midia": "manage_guild", "modo": "manage_guild",
+    "memes_ia": "manage_guild", "aprendizado": "manage_guild",
+    "esquecer_aprendizado": "manage_guild", "audit": "manage_guild",
+    "ticket_limpar": "manage_guild", "saudacao": "manage_guild", "atender": "manage_guild",
+    "autorole": "manage_guild", "boasvindas": "manage_guild", "bump_lembrete": "manage_guild",
+    "sorteio": "manage_guild", "agendar": "manage_guild", "agendamentos": "manage_guild",
+    "cancelar_agendamento": "manage_guild", "proibir": "manage_guild",
+    "esquecer_regra": "manage_guild", "bloquear": "manage_guild",
+    "desbloquear": "manage_guild", "bloqueados": "manage_guild", "voz": "manage_guild",
+    "tom": "manage_guild", "topico": "manage_messages", "say": "manage_messages",
+    "limpar": "manage_messages", "warn": "manage_messages", "apagar": "manage_messages",
+    "filtro": "manage_messages", "palavrao": "manage_messages",
+    "palavroes": "manage_messages", "tirar_palavrao": "manage_messages",
+    "unban": "ban_members", "ban": "ban_members", "kick": "kick_members",
+    "mute": "moderate_members", "unmute": "moderate_members",
+    "dar_cargo_todos": "manage_roles", "tirar_cargo_todos": "manage_roles",
+    "foto": "administrator", "xingar": "administrator", "usarbot": "administrator",
+}
+for _nome_slash, _permissao_slash in _PERMISSOES_SLASH.items():
+    _comando_slash = bot.tree.get_command(_nome_slash)
+    if _comando_slash is not None:
+        _comando_slash.default_permissions = discord.Permissions(**{_permissao_slash: True})
 
 if __name__ == "__main__":
     bot.run(TOKEN)

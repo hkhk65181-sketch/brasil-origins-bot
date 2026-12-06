@@ -7,7 +7,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 ## O que ele já faz
 
 - `!ajuda` — lista os comandos
-- `!wiki` — wiki com todos os 94 comandos por categoria (`!wiki economia`, `!wiki moderacao`...), ou os detalhes de um comando (`!wiki daily`); também funciona com `/wiki`
+- `!wiki` — wiki com todos os 94 comandos por categoria (`!wiki economia`, `!wiki moderacao`...), ou os detalhes de um comando (`!wiki daily`); todos os comandos funcionam com `!` e com `/`
 - `!ip` — IP `bosmp.bedrock.net.br` e porta `20273`
 - `!site` — https://brasilorigins.pages.dev
 - `!discord` — convite https://discord.gg/sT9xtzjyUD
@@ -39,7 +39,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Sorteio:** `!sorteio <minutos> <prêmio>` — cria um sorteio com reação 🎉 e sorteia um participante no final (só staff).
 - **Fotos:** `!foto <descrição>` — gera uma foto/imagem com IA, ex: `!foto um dragão roxo no céu`. Só Administrador (e o dono) pode usar.
 - **Mensagens agendadas:** `!agendar amanhã 07:00 | @everyone revive` — o bot manda a mensagem na hora marcada, no canal onde você agendou. Vale `hoje 18:00`, `07:00` ou `06/12 07:00`. `!agendamentos` lista, `!cancelar_agendamento <número>` cancela.
-- **Regras ("não faça"):** quando você fala pra ela não fazer alguma coisa, vira regra salva e vale sempre — ela não volta a fazer. `!proibir <coisa>` cria uma regra, `!regras_bot` lista, `!esquecer_regra <número>` apaga.
+- **Regras ("não faça"):** quando a staff fala pra ela não fazer alguma coisa marcando o bot, vira regra salva e vale sempre — ela não volta a fazer. `!proibir <coisa>` cria uma regra, `!regras_bot` lista, `!esquecer_regra <número>` apaga.
 - **Tópicos:** `!topico <titulo>` cria um tópico (thread) no canal — ou um post, se o canal for um fórum. `!topicos` lista os tópicos abertos no canal.
 - **Parceria nos tickets:** dentro de um ticket de parceria, ela pergunta o nome do servidor, quantos membros tem e o que oferece. Só aceita se tiver **no mínimo 50 membros** — com menos, ela recusa e explica o motivo. Quando aceita, avisa a staff (cargo de suporte) no ticket.
 - **Economia (Origins Coins, estilo Lobão):** `!daily` (bônus diário com streak), `!saldo`, `!ranking`, `!transferir @user <qtd>`, `!transacoes`, `!job` / `!trabalhar` (mineiro, fazendeiro, pescador, construtor, caçador, cavaleiro), `!minerar`, `!caixa` (caixa misteriosa, 100 🪙), `!comprar cafe|energetico|ver` (loja e inventário), `!mines <aposta> <1-9>` (aposta, se não for a bomba dobra).
@@ -50,12 +50,12 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Configuração (estilo Lobão):** `!autorole @cargo` (cargo automático pra quem entrar), `!boasvindas #canal [mensagem]` (boas-vindas, usa {user}).
 - **Utilidades (estilo Lobão):** `!afk [motivo]`, `!lembrete <minutos> <texto>`, `!perfil [@user]`, `!ping`, `!botinfo`, `!calc <conta>`, `!usarbot <comando>` (manda um comando de outro bot no chat, só o dono — ex: `!usarbot lobao daily` vira `L daily`; só funciona com bots que aceitam comando vindo de outro bot, pois o Discord não deixa um bot apertar os comandos de outro).
 - **Xingar (só o dono liga):** `!xingar on` (moderado), `!xingar livre` (sem moderação), `!xingar off`. Com o modo xingar ligado, a IA também pode mandar figurinha/GIF com palavrão quando combinar — conteúdo +18 continua sempre bloqueado.
-- **Bump (DISBOARD):** `!bump` explica como dar bump (`/bump`, 1 vez a cada 2h); `!bump_lembrete on #canal` avisa a cada 2h que tá na hora de dar bump. Um bot não consegue dar bump por outro bot — tem que ser uma pessoa digitando `/bump` (e usar ferramenta automática de bump pode banir o servidor no DISBOARD).
-- **Comandos slash (/):** os principais comandos também funcionam com `/` — `/ajuda`, `/ip`, `/site`, `/discord`, `/ia`, `/daily`, `/saldo`, `/ranking`, `/perfil`, `/ping`, `/botinfo`, `/ppt`, `/abracar`, `/beijar`, `/cafune`, `/cocegas`, `/soco`, `/tapa`, `/minerar`, `/velha`, `/ticket`, `/topico`, `/meme`, `/gif`, `/google` (25 comandos slash, sincronizados no servidor ao ligar o bot).
+- **Bump (DISBOARD):** `!bump` e o `/bump` do Brasil Origins explicam como dar bump; para divulgar de verdade, usa o `/bump` do app DISBOARD (1 vez a cada 2h); `!bump_lembrete on #canal` avisa a cada 2h que tá na hora de dar bump. Um bot não consegue dar bump por outro bot — tem que ser uma pessoa digitando `/bump` (e usar ferramenta automática de bump pode banir o servidor no DISBOARD).
+- **Comandos slash (/):** todos os 94 comandos funcionam com `!` e com `/`, usando o mesmo handler e as mesmas permissões — digita `/` no chat para ver a lista. Comandos de staff só aparecem para quem tem a permissão. Os comandos slash são sincronizados só no servidor ao ligar o bot, sem duplicar com registro global.
 - **Memes e pesquisa:** `!meme [termo]` manda um meme pesquisado na web, `!gif <termo>` manda um GIF, `!google <termo>` pesquisa na web e manda os 3 primeiros resultados. Também com `/meme`, `/gif`, `/google`. A IA também manda meme/GIF quando pedirem pra ela (marcando ela ou com `!ia`/`/ia`) — dá pra desligar isso no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off` (só staff). Os GIFs vêm do Tenor, GIPHY, GIFER e Pixabay (nesta ordem), com filtro contra conteúdo adulto — termos adultos são recusados e as APIs usam filtro de segurança quando há chave (variáveis opcionais `TENOR_API_KEY`, `GIPHY_API_KEY`, `PIXABAY_API_KEY` no Railway; sem elas o bot usa a busca pública de cada site).
 - **Proteção de ADM:** ninguém consegue punir (warn/mute/kick/ban) um Administrador — só quem tem cargo maior que ele. O bot obedece o ADM, e só desobedece se o alvo tiver cargo maior que o de quem pediu.
 
-- A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou, online/offline), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
+- A IA recebe a lista de membros (apelido, nick, usuário, cargos, quando entrou; status online/offline não é confirmado), canais e cargos do servidor, então ela sabe responder sobre os players, ex: `!ia quem são os membros com o cargo VIP?`
 - Ela reconhece nick por parte do nome: `lotuz` acha `Hk lotuz.bbmodel`. Também tem o comando `!player <nick>` para ver as infos de um player.
 - Ela só fala o IP e a porta quando perguntarem sobre entrar no servidor ou sobre o IP — não repete o IP em toda resposta.
 - As listas de canal e cargo no setup agora são os seletores nativos do Discord: dá para digitar e procurar qualquer canal ou cargo, não só os 25 primeiros.
