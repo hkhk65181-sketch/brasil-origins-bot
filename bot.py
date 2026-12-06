@@ -113,6 +113,49 @@ def texto_memorias():
     return "\n".join(linhas)
 
 
+# --- Regras do tipo "não faça isso" (proibições que valem sempre) ---------
+# Antes o "não faça" só ficava no histórico curto da conversa e a IA
+# esquecia / ignorava. Agora vira regra salva em regras.json e entra
+# no contexto de TODA resposta, então ela não volta a fazer.
+ARQUIVO_REGRAS = os.path.join(PASTA_DADOS, "regras.json")
+regras = carregar_json(ARQUIVO_REGRAS, [])
+
+
+def salvar_regra(texto, autor):
+    texto = (texto or "").strip()
+    if not texto:
+        return None
+    # Não duplica a mesma regra.
+    for r in regras:
+        if r.get("texto", "").lower() == texto.lower():
+            return None
+    regras.append({
+        "texto": texto,
+        "autor": autor,
+        "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
+    })
+    salvar_json(ARQUIVO_REGRAS, regras)
+    return len(regras)
+
+
+def texto_regras():
+    if not regras:
+        return ""
+    linhas = [f"{i + 1}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(regras[-20:])]
+    return "\n".join(linhas)
+
+
+GATILHOS_PROIBICAO = (
+    "não faça", "nao faça", "nunca faça", "nunca mais faça", "nunca mais faz",
+    "não faz", "nao faz", "não fale", "nao fale", "não fala", "nao fala",
+    "não seja", "nao seja", "não vira", "nao vira", "não vire", "nao vire",
+    "para de ", "pare de ", "não agende", "nao agende", "não agenda", "nao agenda",
+    "não marque", "nao marque", "não mencione", "nao mencione", "não repita", "nao repita",
+    "não quero que", "nao quero que", "não é pra", "nao e pra", "não e pra",
+    "fica off", "não fala mais", "nao fala mais", "cala a boca",
+)
+
+
 # --- Visão do servidor para a IA ------------------------------------------
 def info_servidor(guild, incluir_membros=True):
     """Texto com tudo que a IA pode saber do servidor: membros, canais, cargos."""
@@ -420,7 +463,10 @@ INSTRUCAO_IA = (
     "criou, apagou ou mudou alguma coisa se você não fez de verdade: "
     "se pedirem para agendar uma mensagem, diga para usar "
     "`!agendar amanhã 07:00 | @everyone revive`. "
-    "Nunca diga que você marcou ou mencionou alguém se você só escreveu "
+    "As REGRAS que te passarem no contexto valem acima de tudo: se uma "
+    "regra diz NÃO FAÇA alguma coisa, você NÃO faz, mesmo que alguém "
+    "peça depois — só quem criou a regra ou um Administrador pode mudar "
+    "ela. Nunca diga que você marcou ou mencionou alguém se você só escreveu "
     "o nome em texto: marcar de verdade é com @ e só o comando faz isso. "
     "Nunca diga que você é um player, nem que você é o mentalista — "
     "o mentalista é quem pediu para ser chamado assim. SÓ fala o nome de "
@@ -515,6 +561,13 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None):
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
         return None
+    # Regras ("não faça") entram no contexto de TODA resposta, para ela obedecer.
+    reg = texto_regras()
+    if reg:
+        historico[canal_id].append({
+            "role": "user",
+            "parts": [f"REGRAS OBRIGATÓRIAS — você NUNCA pode fazer o que está aqui, mesmo que peçam:\n{reg}"],
+        })
     # Memórias salvas entram no contexto, para a IA lembrar delas.
     mem = texto_memorias()
     if mem:
@@ -1181,7 +1234,9 @@ async def ajuda(ctx):
         "`!avisos [@alguém]` — lista os avisos\n"
         "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
         "`!sorteio <minutos> <prêmio>` — sorteio com reação (só staff)\n"
-        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"
+        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"
+        "`!regras` — lista as regras | `!esquecer_regra <n>` — apaga uma regra\n"
+
         "`!agendamentos` — lista agendamentos | `!cancelar_agendamento <n>` — cancela\n"
         "`!ticket <parceria|suporte|denuncia|outros> [motivo]` — abre um ticket\n"
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
@@ -1780,6 +1835,42 @@ async def executar_marcar_natural(guild, autor, pergunta, canal):
     return f"{membro.mention} Chega mais, o pessoal tava te chamando por aqui."
 
 
+@bot.command(name="proibir")
+@commands.has_permissions(manage_guild=True)
+async def proibir_cmd(ctx, *, texto: str = ""):
+    """!proibir <coisa> — salva uma regra "não faça isso" (só staff)."""
+    texto = texto.strip()
+    if not texto:
+        await ctx.send("Escreve o que não pode fazer, ex: `!proibir agendar ping`")
+        return
+    if salvar_regra(texto, ctx.author.display_name):
+        await ctx.send(f"Anotado, não vou mais fazer isso: _{texto}_ ✅")
+    else:
+        await ctx.send("Isso já tá anotado como regra 🙂")
+
+
+@bot.command(name="regras")
+async def regras_cmd(ctx):
+    """!regras — lista as proibições salvas."""
+    if not regras:
+        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
+        return
+    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(regras)]
+    await ctx.send("🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
+
+
+@bot.command(name="esquecer_regra")
+@commands.has_permissions(manage_guild=True)
+async def esquecer_regra_cmd(ctx, numero: int = 0):
+    """!esquecer_regra <número> — apaga uma regra (só staff)."""
+    if numero < 1 or numero > len(regras):
+        await ctx.send("Número inválido. Vê a lista com `!regras`.")
+        return
+    regra = regras.pop(numero - 1)
+    salvar_json(ARQUIVO_REGRAS, regras)
+    await ctx.send(f"Regra apagada: {regra.get('texto', '')}")
+
+
 @bot.command(name="ia")
 async def ia_cmd(ctx, *, pergunta: str = ""):
     """!ia <pergunta> — pergunta para a IA."""
@@ -1826,6 +1917,24 @@ async def on_message(message):
     await dar_xp(message.author)
 
     texto_baixo = message.content.strip().lower()
+
+    # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
+    # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
+    # Fala com o bot: mencionou ele, respondeu uma mensagem dele, ou é comando.
+    falando_com_bot = bot.user in message.mentions or message.reference is not None
+    if falando_com_bot or message.content.startswith("!"):
+        for gatilho in GATILHOS_PROIBICAO:
+            if texto_baixo.startswith(gatilho) or (f" {gatilho}" in f" {texto_baixo}"):
+                regra = message.content.strip()
+                # Tira a menção ao bot do texto da regra.
+                for menção in message.mentions:
+                    regra = regra.replace(f"<@{menção.id}>", "").replace(f"<@!{menção.id}>", "")
+                regra = regra.strip()
+                if salvar_regra(regra, message.author.display_name):
+                    await message.channel.send(f"Anotado, não vou mais fazer isso: _{regra}_ ✅")
+                else:
+                    await message.channel.send("Isso já tá anotado como regra, não vou fazer 🙂")
+                return
 
     # Quem disser que é o mentalista vira o mentalista salvo (e não a IA).
     if "mentalista" in texto_baixo and any(p in texto_baixo for p in ("eu sou", "eu que sou", "me chame", "me chama", "sou o mentalista", "sou eu")):
