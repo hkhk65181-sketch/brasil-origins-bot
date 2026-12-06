@@ -414,7 +414,12 @@ INSTRUCAO_IA = (
     "convite do Discord quando a pessoa perguntar sobre entrar no "
     "servidor, sobre o IP, o site ou o Discord. NÃO repete o IP e a "
     "porta em toda resposta — se a pergunta for outra coisa, responde "
-    "só aquilo, sem colar o IP no final. Responde em no máximo 3 frases curtas, "
+    "só aquilo, sem colar o IP no final. NUNCA diga que agendou, cancelou, "
+    "criou, apagou ou mudou alguma coisa se você não fez de verdade: "
+    "se pedirem para agendar uma mensagem, diga para usar "
+    "`!agendar amanhã 07:00 | @everyone revive`. "
+    "Nunca diga que você é um player, nem que você é o mentalista — "
+    "o mentalista é quem pediu para ser chamado assim. Responde em no máximo 3 frases curtas, "
     "salvo se pedirem explicação. Quando perguntarem sobre um player, "
     "usa o apelido, o nick e o usuário que te passarem no contexto — "
     "um apelido pode ser só parte do nome, ex: 'lotuz' é o "
@@ -1658,6 +1663,65 @@ async def cancelar_agendamento_cmd(ctx, numero: int = 0):
     await ctx.send(f"Agendamento cancelado: {ag['texto'][:80]}")
 
 
+async def executar_agendamento_natural(guild, autor, pergunta, canal):
+    """Agendar/cancelar ping falando normal, sem precisar do !agendar.
+
+    Antes a IA só *dizia* que tinha agendado/cancelado, mas não fazia
+    nada de verdade — por isso o pessoal pedia e não acontecia.
+    Agora o pedido em linguagem normal executa de verdade.
+    Devolve texto ou None se não for um pedido de agendamento.
+    """
+    texto_baixo = pergunta.lower().strip()
+    if "agend" not in texto_baixo and "cancel" not in texto_baixo:
+        return None
+    # "não agende um ping até as 19:00" — é uma regra, não um agendamento.
+    if texto_baixo.startswith(("não agende", "nao agende", "não agenda", "nao agenda", "não agendar", "nao agendar")):
+        memorias.append({"texto": f"Regra pedida por {autor.display_name}: {pergunta.strip()}"})
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+        return "Beleza, anotado: não vou agendar ping do jeito que você falou. Se quiser agendar de verdade, usa `!agendar amanhã 07:00 | @everyone revive`."
+    if "cancel" in texto_baixo and ("agend" in texto_baixo or "ping" in texto_baixo):
+        if not autor.guild_permissions.manage_guild:
+            return "Só quem gerencia o servidor pode cancelar agendamento 🙂"
+        if not agendamentos:
+            return "Não tem nenhum agendamento para cancelar."
+        cancelados = list(agendamentos)
+        agendamentos.clear()
+        salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
+        return "Cancelei {} agendamento(s): {}".format(
+            len(cancelados), ", ".join(a.get("texto", "")[:40] for a in cancelados))
+    if "agend" not in texto_baixo:
+        return None
+    if not autor.guild_permissions.manage_guild:
+        return "Só quem gerencia o servidor pode agendar mensagem 🙂"
+    # Acha a hora: "7.00", "7:00", "7h", "19:00".
+    import re as _re
+    m_hora = _re.search(r"(\d{1,2})[:h.](\d{2})", texto_baixo)
+    if not m_hora:
+        return "Que horas? Ex: `!agendar amanhã 07:00 | @everyone revive`"
+    quando_txt = ""
+    if "amanh" in texto_baixo:
+        quando_txt = "amanhã "
+    elif "hoje" in texto_baixo:
+        quando_txt = "hoje "
+    quando_txt += f"{m_hora.group(1)}:{m_hora.group(2)}"
+    quando = _parse_quando(quando_txt)
+    if not quando:
+        return "Não entendi a hora. Ex: `!agendar amanhã 07:00 | @everyone revive`"
+    mensagem = "@everyone revive" if "revive" in texto_baixo else pergunta.strip()
+    if "ping" in texto_baixo and "@everyone" not in mensagem:
+        mensagem = "@everyone " + mensagem
+    agendamentos.append({
+        "id": len(agendamentos) + 1,
+        "canal_id": canal.id,
+        "autor": autor.display_name,
+        "texto": mensagem,
+        "quando": quando.isoformat(),
+    })
+    salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
+    return (f"📅 Agendado de verdade para **{quando.strftime('%d/%m/%Y às %H:%M')}** "
+            f"neste canal:\n{mensagem}")
+
+
 @bot.command(name="ia")
 async def ia_cmd(ctx, *, pergunta: str = ""):
     """!ia <pergunta> — pergunta para a IA."""
@@ -1678,6 +1742,10 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     ultima_ia[ctx.author.id] = agora
     # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
     async with ctx.typing():
+        feito = await executar_agendamento_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
+        if feito:
+            await ctx.send(feito)
+            return
         feito = await executar_pedido_admin(ctx.guild, ctx.author, pergunta, ctx.channel)
         if feito:
             await ctx.send(feito)
@@ -1763,6 +1831,10 @@ async def on_message(message):
         ultima_ia[message.author.id] = agora
         async with message.channel.typing():
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
+            feito = await executar_agendamento_natural(message.guild, message.author, pergunta, message.channel)
+            if feito:
+                await message.channel.send(feito)
+                return
             feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel)
             if feito:
                 await message.channel.send(feito)
