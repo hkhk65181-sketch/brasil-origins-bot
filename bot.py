@@ -465,7 +465,7 @@ def _candidatos_cargo(guild, texto):
             exatos.append(cargo)
         elif palavras and all(w in tokens_cargo for w in palavras):
             tokens.append(cargo)
-        elif len(chave) >= 3 and "-" not in chave and any(t.startswith(chave) for t in tokens_cargo):
+        elif len(chave) >= 3 and "-" not in chave and any(t.startswith(chave) or chave.startswith(t) for t in tokens_cargo):
             prefixos.append(cargo)
     return exatos or tokens or prefixos
 
@@ -5348,7 +5348,9 @@ async def executar_agendamento_natural(guild, autor, pergunta, canal):
     Devolve texto ou None se não for um pedido de agendamento.
     """
     texto_baixo = pergunta.lower().strip()
-    if "agend" not in texto_baixo and "cancel" not in texto_baixo:
+    tem_hora = bool(re.search(r"\d{1,2}[:h.]\d{2}|\d{1,2}\s*(?:h|da manhã|da manha|da noite|da tarde)\b", texto_baixo))
+    quer_agendar = "agend" in texto_baixo or (tem_hora and any(p in texto_baixo for p in ("ping", "marca", "revive", "reviver")))
+    if not quer_agendar and "cancel" not in texto_baixo:
         return None
     # "não agende um ping até as 19:00" — é uma regra, não um agendamento.
     if texto_baixo.startswith(("não agende", "nao agende", "não agenda", "nao agenda", "não agendar", "nao agendar")):
@@ -5365,21 +5367,31 @@ async def executar_agendamento_natural(guild, autor, pergunta, canal):
         salvar_json(ARQUIVO_AGENDAMENTOS, agendamentos)
         return "Cancelei {} agendamento(s): {}".format(
             len(cancelados), ", ".join(a.get("texto", "")[:40] for a in cancelados))
-    if "agend" not in texto_baixo:
+    if not quer_agendar:
         return None
     if not autor.guild_permissions.manage_guild:
         return "Só quem gerencia o servidor pode agendar mensagem 🙂"
-    # Acha a hora: "7.00", "7:00", "7h", "19:00".
+    # Acha a hora: "7.00", "7:00", "7h", "7 da manhã", "19:00".
     import re as _re
     m_hora = _re.search(r"(\d{1,2})[:h.](\d{2})", texto_baixo)
-    if not m_hora:
+    hora_min = None
+    if m_hora:
+        hora_min = (m_hora.group(1), m_hora.group(2))
+    else:
+        m_hora2 = _re.search(r"(\d{1,2})\s*(?:h|da manhã|da manha|da noite|da tarde)\b", texto_baixo)
+        if m_hora2:
+            h = int(m_hora2.group(1))
+            if ("da noite" in texto_baixo or "da tarde" in texto_baixo) and h < 12:
+                h += 12
+            hora_min = (str(h), "00")
+    if not hora_min:
         return "Que horas? Ex: `!agendar amanhã 07:00 | @everyone revive`"
     quando_txt = ""
     if "amanh" in texto_baixo:
         quando_txt = "amanhã "
     elif "hoje" in texto_baixo:
         quando_txt = "hoje "
-    quando_txt += f"{m_hora.group(1)}:{m_hora.group(2)}"
+    quando_txt += f"{hora_min[0]}:{hora_min[1]}"
     quando = _parse_quando(quando_txt)
     if not quando:
         return "Não entendi a hora. Ex: `!agendar amanhã 07:00 | @everyone revive`"
@@ -5405,6 +5417,21 @@ async def executar_agendamento_natural(guild, autor, pergunta, canal):
             if len(achados) > 1:
                 nomes = ", ".join(c.name for c in achados[:5])
                 return f"Achei mais de um cargo parecido: {nomes} — escreve o nome completo do cargo."
+    if cargo_ag is None:
+        # "agendar ping revive chat pra hoje as 7.00" — revive é o cargo,
+        # mesmo sem escrever a palavra "cargo".
+        for m_ping in re.finditer(r"(?=(?:ping|marca|marque|pinga)\s+(?:o\s+|a\s+)?@?([\wÀ-ÿ-]+(?:\s+[\wÀ-ÿ-]+){0,2}))", pergunta, re.I):
+            for qtd in range(3, 0, -1):
+                tentativa = " ".join(m_ping.group(1).split()[:qtd])
+                if _normalizar_texto(tentativa) in ("hoje", "amanha", "chat", "agora"):
+                    continue
+                achados = _candidatos_cargo(guild, tentativa)
+                if len(achados) == 1:
+                    cargo_ag = achados[0]
+                    mensagem = f"<@&{cargo_ag.id}> revive o chat"
+                    break
+            if cargo_ag is not None:
+                break
     if cargo_ag is None:
         mensagem = _resolver_mencoes_cargo(guild, mensagem)
         if "ping" in texto_baixo and "@everyone" not in mensagem and "<@&" not in mensagem:
@@ -5613,15 +5640,20 @@ async def executar_config_natural(guild, autor, pergunta, canal):
     Só staff (Gerenciar Servidor). Devolve texto ou None."""
     baixo = _normalizar_texto(pergunta)
     quer_terror = ("terror" in baixo and any(p in baixo for p in ("ativa", "liga", "desativa", "desliga", "modo terror"))) or "modo ultron" in baixo or "modo ameaca" in baixo
+    volta_normal = any(p in baixo for p in ("volta ao normal", "volte ao normal", "sai do terror", "para com o terror", "desliga o terror"))
+    if volta_normal:
+        quer_terror = True
     quer_vigia = "vigia" in baixo and any(p in baixo for p in ("ativa", "liga", "desativa", "desliga", "verifica"))
     m_voz = re.search(r"voz\s+(?:de\s+|do\s+|da\s+)?(auto|narrador|streamer|terror|robo|grave|agudo|calma|animada|antonio|francisca|thalita)\b", baixo)
     if not (quer_terror or quer_vigia or m_voz):
         return None
     if not (autor.id == guild.owner_id or autor.guild_permissions.manage_guild):
         return "Só a staff pode mudar modo terror, voz e vigia 🙂"
-    desligar = any(p in baixo for p in ("desativa", "desliga", "para", "sai"))
+    desligar = volta_normal or any(p in baixo for p in ("desativa", "desliga", "para", "sai"))
     if quer_terror:
         config["terror"] = not desligar
+        if volta_normal:
+            config["modo"] = "mensagem"
         if config["terror"]:
             config["terror_canal_id"] = canal.id
             if "ultron" in baixo:
@@ -5926,13 +5958,13 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
         return
     # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
     async with ctx.typing():
-        feito = await executar_marcar_natural(ctx.guild, ctx.author, pergunta, ctx.channel, ctx.message)
-        if feito:
-            await ctx.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
-            return
         feito = await executar_agendamento_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
         if feito:
             await ctx.send(feito)
+            return
+        feito = await executar_marcar_natural(ctx.guild, ctx.author, pergunta, ctx.channel, ctx.message)
+        if feito:
+            await ctx.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
             return
         feito = await executar_pedido_admin(ctx.guild, ctx.author, pergunta, ctx.channel)
         if feito:
@@ -6125,13 +6157,13 @@ async def on_message(message):
             return
         async with message.channel.typing():
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
-            feito = await executar_marcar_natural(message.guild, message.author, pergunta, message.channel, message)
-            if feito:
-                await message.channel.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
-                return
             feito = await executar_agendamento_natural(message.guild, message.author, pergunta, message.channel)
             if feito:
                 await message.channel.send(feito)
+                return
+            feito = await executar_marcar_natural(message.guild, message.author, pergunta, message.channel, message)
+            if feito:
+                await message.channel.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
                 return
             feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel)
             if feito:
