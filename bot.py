@@ -1493,6 +1493,7 @@ def _texto_com_falhas(texto):
 
 _speechify_voz_cache = None
 _speechify_vozes_cache = None
+_speechify_genero_cache = {}
 
 
 def _speechify_voz(chave, modelo):
@@ -1559,6 +1560,51 @@ def _speechify_vozes(chave, modelo):
     return _speechify_vozes_cache
 
 
+_PERFIL_SPEECHIFY = {
+    # perfil: (gênero no catálogo, posição na lista, ritmo, tom)
+    "antonio": ("male", 0, "medium", "0%"),
+    "narrador": ("male", 1, "slow", "-10%"),
+    "streamer": ("male", 2, "fast", "+10%"),
+    "terror": ("male", 0, "slow", "-20%"),
+    "robo": ("male", 1, "slow", "-10%"),
+    "grave": ("male", 0, "medium", "-25%"),
+    "francisca": ("female", 0, "medium", "0%"),
+    "thalita": ("female", 1, "medium", "+5%"),
+    "calma": ("female", 2, "slow", "-5%"),
+    "animada": ("female", 1, "fast", "+10%"),
+    "agudo": ("female", 0, "medium", "+25%"),
+}
+
+
+def _speechify_vozes_genero(chave, modelo, genero):
+    """Vozes pt do catálogo filtradas por gênero (male/female), com cache."""
+    import json, urllib.parse, urllib.request
+    if genero in _speechify_genero_cache:
+        return _speechify_genero_cache[genero]
+    vozes = []
+    for locale in ("pt-BR", "pt"):
+        url = "https://api.speechify.ai/v1/voices?" + urllib.parse.urlencode(
+            {"type": "shared", "locale": locale, "gender": genero, "model": modelo, "limit": 50})
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {chave}"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                dados = json.loads(resp.read().decode("utf-8"))
+            lista = dados if isinstance(dados, list) else (
+                dados.get("voices") or dados.get("data") or dados.get("items") or [])
+            for voz in lista:
+                if isinstance(voz, dict) and voz.get("id") and voz["id"] not in vozes:
+                    vozes.append(voz["id"])
+            if vozes:
+                break
+        except Exception as erro:
+            print(f"Speechify: não consegui listar vozes {genero} {locale}: {erro}")
+    if not vozes:
+        vozes = ["george", "henry"] if genero == "male" else ["carly", "sabrina"]
+    _speechify_genero_cache[genero] = vozes
+    print(f"Speechify: {len(vozes)} vozes {genero} em português")
+    return vozes
+
+
 def _speechify_tts(texto, perfil_nome=None, voz_id=None, ritmo="slow", tom="-20%"):
     """SpeechifyAI, se SPEECHIFY_API_KEY estiver no Railway. Modelo padrão
     simba-3.0 (português e maior cota grátis). Devolve BytesIO ou None."""
@@ -1568,10 +1614,18 @@ def _speechify_tts(texto, perfil_nome=None, voz_id=None, ritmo="slow", tom="-20%
     if not chave:
         return None
     modelo = os.getenv("SPEECHIFY_MODEL", "").strip() or "simba-3.0"
-    terror = bool(config.get("terror")) or perfil_nome in ("terror", "robo", "grave")
-    entrada = texto
-    if terror:
+    perfil = _PERFIL_SPEECHIFY.get(perfil_nome or "")
+    if voz_id is None and perfil:
+        # Cada preset usa uma voz de verdade do catálogo, do gênero certo:
+        # masculina não sai igual à feminina.
+        genero, posicao, ritmo, tom = perfil
+        vozes = _speechify_vozes_genero(chave, modelo, genero)
+        voz_id = vozes[posicao % len(vozes)]
         entrada = f'<speak><prosody rate="{ritmo}" pitch="{tom}">{escape(texto)}</prosody></speak>'
+    elif voz_id is not None:
+        entrada = f'<speak><prosody rate="{ritmo}" pitch="{tom}">{escape(texto)}</prosody></speak>'
+    else:
+        entrada = texto
     payload = {
         "input": entrada,
         "voice_id": voz_id or _speechify_voz(chave, modelo),
@@ -1751,6 +1805,7 @@ def _tts_bytes(texto, perfil_nome=None):
     """Gera áudio e devolve BytesIO, ou None. Ordem: Speechify, ElevenLabs
     (se tiverem chave no Railway), edge-tts e gTTS de reserva."""
     import io
+    perfil_nome = perfil_nome or _escolher_perfil_voz(texto)
     buf = _speechify_tts(texto, perfil_nome) or _elevenlabs_tts(texto, perfil_nome)
     if buf:
         return buf
