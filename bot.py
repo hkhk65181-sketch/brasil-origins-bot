@@ -6604,8 +6604,21 @@ def _wav_de_pcm(pcm):
     return buf.getvalue()
 
 
+_ultimo_reinicio_apelido = {}
+
+
 async def _processar_fala_call(guild, membro, pcm, canal_texto):
     if ia_modelo is None:
+        return
+    # Silêncio/ruído baixo não vira resposta nem reinício.
+    try:
+        import array as _array
+        amostras = _array.array("h")
+        amostras.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
+        pico = max((abs(a) for a in amostras), default=0)
+    except Exception:
+        pico = 9999
+    if pico < 500:
         return
     wav = _wav_de_pcm(pcm)
     prompt = ("Você é o bot Brasil Origins numa call de voz do Discord. "
@@ -6629,6 +6642,8 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
             transcricao = linha.split(":", 1)[-1].strip()
         elif linha.upper().startswith("RESPOSTA"):
             resposta = linha.split(":", 1)[-1].strip()
+    if _normalizar_texto(transcricao) in ("", "silencio", "nada", "ruido"):
+        return
     print(f"Call ouviu {membro.display_name}: {transcricao[:120]} -> {resposta[:120]}")
     if canal_texto is not None:
         try:
@@ -6639,7 +6654,8 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
         await _falar_na_call(membro, resposta[:500])
     apelidos = [str(a).strip().lower() for a in (config.get("apelidos_bot") or []) if str(a).strip()]
     apelidos += ["brasil origins"]
-    if any(a in transcricao.lower() for a in apelidos):
+    if any(a in transcricao.lower() for a in apelidos) and time.time() - _ultimo_reinicio_apelido.get(guild.id, 0) > 30:
+        _ultimo_reinicio_apelido[guild.id] = time.time()
         estado = _ouvindo_call.get(guild.id)
         autor = (estado or {}).get("autor") or membro
         canal = (estado or {}).get("canal_texto") or canal_texto
