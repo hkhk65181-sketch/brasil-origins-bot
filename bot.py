@@ -715,7 +715,37 @@ EMOJIS_CANAL = [
 ]
 
 
-def _nome_bonito_canal(nome_atual, tipo="text"):
+def _fonte_sans(texto):
+    """chat-br -> 𝗰𝗵𝗮𝘁-𝗯𝗿 (sans negrito unicode, estilo neon/clean)."""
+    saida = []
+    for ch in texto:
+        if "a" <= ch <= "z":
+            saida.append(chr(0x1D5EE + ord(ch) - 97))
+        elif "A" <= ch <= "Z":
+            saida.append(chr(0x1D5D4 + ord(ch) - 65))
+        elif "0" <= ch <= "9":
+            saida.append(chr(0x1D7EC + ord(ch) - 48))
+        else:
+            saida.append(ch)
+    return "".join(saida)
+
+
+def _nome_bonito_canal(nome_atual, tipo="text", estilo=""):
+    if estilo in ("neon", "sans", "clean"):
+        base = re.sub(r"^[^\wÀ-ÿ]+[┃|・·-]*", "", nome_atual.strip()).strip("┃|・·- ")
+        # desfaz fonte sans anterior pra nao empilhar
+        base = "".join(
+            chr(ord(c) - 0x1D5EE + 97) if 0x1D5EE <= ord(c) <= 0x1D607 else
+            chr(ord(c) - 0x1D7EC + 48) if 0x1D7EC <= ord(c) <= 0x1D7F5 else c
+            for c in base)
+        chave = _normalizar_texto(base).replace("_", "-").replace(" ", "-")
+        emoji = "✨"
+        for palavras, em in EMOJIS_CANAL:
+            if any(palavra in chave.split("-") or palavra == chave for palavra in palavras):
+                emoji = em
+                break
+        return f"{emoji}┃{_fonte_sans(chave)}"[:100]
+
     """'chat-br' -> '🇧🇷┃chat-br'; já bonito continua igual (não duplica emoji)."""
     base = nome_atual.strip()
     # Tira prefixo antigo de emoji/separador para não empilhar.
@@ -739,14 +769,19 @@ def _nome_bonito_canal(nome_atual, tipo="text"):
     return bonito
 
 
-async def _embelezar_todos_canais(guild, autor):
+async def _embelezar_todos_canais(guild, autor, estilo=""):
+    # Backup antes de renomear, pra poder voltar com !restaurar_backup.
+    try:
+        await _fazer_backup(guild, getattr(autor, "display_name", str(autor)))
+    except Exception as erro:
+        print(f"Backup antes de renomear: {erro}")
     renomeados, ja_bonitos, falhou = [], 0, []
     for canal in sorted(guild.channels, key=lambda c: (c.position, c.id)):
         if isinstance(canal, discord.CategoryChannel):
             continue
         if canal.name in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME) or canal.name.startswith("ticket-"):
             continue
-        novo = _nome_bonito_canal(canal.name, str(canal.type))
+        novo = _nome_bonito_canal(canal.name, str(canal.type), estilo)
         if novo == canal.name:
             ja_bonitos += 1
             continue
@@ -764,7 +799,7 @@ async def _embelezar_todos_canais(guild, autor):
         partes.append(f"{ja_bonitos} já estavam bonitos.")
     if falhou:
         partes.append("Não consegui mexer nestes (permissão/hierarquia): " + ", ".join(falhou[:10]))
-    partes.append("Não mexi no canal da minha memória, no de backup nem nos tickets.")
+    partes.append("Fiz backup antes (canal privado de backup) e não mexi no canal da minha memória, no de backup nem nos tickets.")
     return "\n".join(partes)
 
 
@@ -772,11 +807,16 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
     # "refaz o nome de todos os chats pra deixar mais bonitos" — todos de uma vez.
-    if ("todos" in texto_baixo and any(p in texto_baixo for p in ("chat", "canal", "canais"))
-            and any(p in texto_baixo for p in ("nome", "bonito", "bonitos", "refaz", "renomeia", "muda", "arruma", "organiza", "embelez"))):
+    quer_todos = ("todos" in texto_baixo and any(p in texto_baixo for p in ("chat", "canal", "canais"))
+                  and any(p in texto_baixo for p in ("nome", "bonito", "bonitos", "refaz", "renomeia", "muda", "arruma", "organiza", "embelez")))
+    quer_plural = (any(p in texto_baixo for p in ("os chats", "os canais", "chats", "canais"))
+                   and any(p in texto_baixo for p in ("renomeia", "renomear", "renomeiar", "refaz", "nome bonito", "nomes bonitos", "mais bonito", "mais bonitos")))
+    quer_estilo = any(p in texto_baixo for p in ("neon", "fonte sans", "sans")) and any(p in texto_baixo for p in ("faz", "chat", "canal", "nome"))
+    if quer_todos or quer_plural or quer_estilo:
         if not pode_administrar(autor, "renomear_canal"):
             return "Só quem tem Gerenciar Canais (ou Administrador) pode pedir pra renomear todos os chats 🙂"
-        return await _embelezar_todos_canais(guild, autor)
+        estilo = "neon" if any(p in texto_baixo for p in ("neon", "sans", "clean")) else ""
+        return await _embelezar_todos_canais(guild, autor, estilo)
     if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
         return None
     if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento")):
