@@ -6653,6 +6653,52 @@ async def _loop_ouvir_call(guild):
                 asyncio.create_task(_processar_fala_call(guild, membro, pcm, estado.get("canal_texto")))
 
 
+
+_patch_dave_aplicado = False
+
+
+def _aplicar_patch_dave():
+    """Discord usa criptografia DAVE na call; a lib de ouvir não descriptografa,
+    então descriptografamos cada pacote antes do decoder opus."""
+    global _patch_dave_aplicado
+    if _patch_dave_aplicado:
+        return
+    try:
+        import davey
+        from discord.ext.voice_recv import opus as vr_opus
+        from discord.ext.voice_recv.rtp import OPUS_SILENCE
+    except Exception as erro:
+        print(f"Patch DAVE indisponível: {erro}")
+        return
+    original = vr_opus.PacketDecoder._decode_packet
+    falhas = {"n": 0}
+
+    def _decode_com_dave(self, packet):
+        try:
+            dados = getattr(packet, "decrypted_data", None) if packet else None
+            if dados and len(dados) > 3:
+                vc = self.sink.voice_client
+                estado = vc._connection
+                if getattr(estado, "dave_session", None) is not None and getattr(estado, "dave_protocol_version", 0) > 0:
+                    uid = getattr(self, "_cached_id", None) or vc._get_id_from_ssrc(self.ssrc)
+                    if not uid:
+                        raise LookupError("sem usuário pro ssrc")
+                    packet.decrypted_data = estado.dave_session.decrypt(int(uid), davey.MediaType.audio, dados)
+        except Exception as erro:
+            falhas["n"] += 1
+            if falhas["n"] % 50 == 1:
+                print(f"DAVE decrypt falhou (#{falhas['n']}): {erro}")
+            try:
+                packet.decrypted_data = OPUS_SILENCE
+            except Exception:
+                pass
+        return original(self, packet)
+
+    vr_opus.PacketDecoder._decode_packet = _decode_com_dave
+    _patch_dave_aplicado = True
+    print("Patch DAVE aplicado (ouvir call descriptografando)")
+
+
 async def _ouvir_call(autor, canal_texto):
     vc, erro = await _entrar_call(autor)
     if erro:
@@ -6684,6 +6730,7 @@ async def _ouvir_call(autor, canal_texto):
         if len(buf["pcm"]) > 48000 * 2 * 2 * 20:
             del buf["pcm"][:48000 * 2 * 2 * 5]
 
+    _aplicar_patch_dave()
     try:
         vc.listen(voice_recv.BasicSink(_receber))
     except Exception as erro:
