@@ -449,6 +449,41 @@ def _achar_cargo(guild, nome):
     return achados[0] if len(achados) == 1 else None
 
 
+def _candidatos_cargo(guild, texto):
+    """Cargos por nome exato (sem emoji), tokens ou começo de token."""
+    chave = _chave_nome_discord((texto or "").strip().lstrip("@"))
+    if not chave or guild is None:
+        return []
+    exatos, tokens, prefixos = [], [], []
+    palavras = chave.split("-")
+    for cargo in guild.roles:
+        if cargo.name == "@everyone":
+            continue
+        chave_cargo = _chave_nome_discord(cargo.name)
+        tokens_cargo = chave_cargo.split("-") if chave_cargo else []
+        if chave_cargo == chave:
+            exatos.append(cargo)
+        elif palavras and all(w in tokens_cargo for w in palavras):
+            tokens.append(cargo)
+        elif len(chave) >= 3 and "-" not in chave and any(t.startswith(chave) for t in tokens_cargo):
+            prefixos.append(cargo)
+    return exatos or tokens or prefixos
+
+
+def _resolver_mencoes_cargo(guild, texto):
+    """Troca '@NomeDoCargo' no texto pela menção de verdade <@&id>."""
+    if guild is None or not texto or "@" not in texto:
+        return texto
+    cargos = sorted((c for c in guild.roles if c.name != "@everyone"),
+                    key=lambda c: len(c.name), reverse=True)
+    for cargo in cargos:
+        nome_limpo = re.sub(r"^[^\wÀ-ÿ]+", "", cargo.name).strip()
+        for nome in {cargo.name, nome_limpo}:
+            if nome:
+                texto = re.sub(r"@" + re.escape(nome) + r"\b", f"<@&{cargo.id}>", texto, flags=re.I)
+    return texto
+
+
 def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     """Parser determinístico dos pedidos comuns de canal/cargo.
     Funciona mesmo com a cota do Gemini estourada; a IA só entra no resto."""
@@ -875,7 +910,17 @@ INSTRUCAO_IA = (
     "[GIF: palavra curta que descreve a reação, ex: kkk, dançando, surpreso, vergonha]. "
     "Nunca manda GIF em resposta séria (IP, regras, suporte, parceria). "
     "GIF com palavrão só vale se o dono tiver ligado o modo xingar, "
-    "e nunca manda GIF +18."
+    "e nunca manda GIF +18. "
+    "INTELIGÊNCIA: pensa antes de responder — usa o histórico da conversa, "
+    "as memórias, o perfil de quem tá falando e as infos do servidor que te "
+    "passarem; junta as peças em vez de responder no chute. Se a pergunta for "
+    "difícil, explica por partes, com exemplo, sem enrolar. Se faltar uma "
+    "informação importante, faz UMA pergunta curta pra esclarecer em vez de "
+    "inventar. Se não souber, diz que não sabe. Corrige a si mesma se perceber "
+    "que errou. Em conta/matemática, calcula com calma e confere o resultado. "
+    "Você sabe pingar cargo de verdade e agendar ping de cargo: quem pede "
+    "falando normal ou com !agendar, o sistema executa — você não precisa "
+    "fingir que fez."
 )
 ia_modelo = None
 ia_indice_modelo = 0
@@ -935,8 +980,24 @@ def _trocar_chave_ia():
 _lock_ia = threading.Lock()
 
 
-def _gerar_com_fallback(funcao):
+def _pergunta_dificil(pergunta):
+    baixo = _normalizar_texto(pergunta or "")
+    return len(pergunta or "") > 180 or any(p in baixo for p in (
+        "por que", "porque", "como funciona", "explica", "explique", "calcula",
+        "quanto e", "quanto da", "codigo", "programa", "erro", "diferenca",
+        "vantagem", "desvantagem", "passo a passo", "estrategia", "plano"))
+
+
+def _gerar_com_fallback(funcao, preferir_forte=False):
     with _lock_ia:
+        if preferir_forte and IA_MODELO == IA_MODELOS[0]:
+            # Pergunta difícil vai pro modelo mais forte primeiro;
+            # se der 404/429, cai pro fluxo normal de troca.
+            try:
+                forte = genai.GenerativeModel("gemini-3.5-flash", system_instruction=INSTRUCAO_IA)
+                return funcao(forte)
+            except Exception as erro:
+                print(f"IA forte falhou, usando o normal: {erro}")
         return _gerar_com_fallback_sem_lock(funcao)
 
 
@@ -963,7 +1024,7 @@ def _gerar_com_fallback_sem_lock(funcao):
     raise RuntimeError("IA: todos os modelos falharam")
 
 # Histórico curto por canal, para a IA lembrar o contexto da conversa.
-historico = defaultdict(lambda: deque(maxlen=20))
+historico = defaultdict(lambda: deque(maxlen=30))
 # Anti-spam simples: 1 pergunta de IA a cada 5 segundos por pessoa.
 ultima_ia = defaultdict(float)
 
@@ -2175,6 +2236,12 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                     "role": "user",
                     "parts": [f"Player citado na pergunta: {info_membro(membro)}"],
                 })
+    try:
+        from zoneinfo import ZoneInfo as _ZI
+        _agora = datetime.now(_ZI("America/Sao_Paulo"))
+    except Exception:
+        _agora = datetime.now()
+    contexto.append({"role": "user", "parts": [f"Agora é {_agora.strftime('%d/%m/%Y às %H:%M')} (horário de Brasília). Usa isso pra responder sobre hoje/amanhã/horas."]})
     turno_usuario = {"role": "user", "parts": [f"{autor}: {pergunta}"]}
     conversa = contexto + list(historico[canal_id]) + [turno_usuario]
 
@@ -2183,7 +2250,7 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
         return chat.send_message(pergunta).text
 
     try:
-        resposta = await asyncio.to_thread(_gerar_com_fallback, _chamar)
+        resposta = await asyncio.to_thread(_gerar_com_fallback, _chamar, _pergunta_dificil(pergunta))
     except Exception as erro:  # noqa: BLE001
         print(f"Erro na IA: {erro}")
         return "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
@@ -3230,7 +3297,7 @@ def texto_ajuda():
         "`!avisos [@alguém]` — lista os avisos\n"
         "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
         "`!sorteio <minutos> <prêmio>` — sorteio com reação (só staff)\n"
-        "`!agendar amanhã 07:00 | @everyone revive` — agenda mensagem (só staff)\n"        "\n**💰 Economia (Origins Coins):**\n"
+        "`!agendar amanhã 07:00 | @everyone revive` ou `| @Staff reunião` — agenda mensagem/ping de cargo (só staff); ping de cargo na hora: `marca o cargo Staff`\n"        "\n**💰 Economia (Origins Coins):**\n"
         "`!daily` — bônus diário | `!saldo` — seu saldo | `!ranking` — top 10\n"
         "`!transferir @user <qtd>` — transfere moedas | `!transacoes` — histórico\n"
         "`!job` — trabalhos | `!trabalhar` — trabalha e ganha | `!minerar` — acha minérios\n"
@@ -3386,7 +3453,7 @@ WIKI_CATEGORIAS = [
         {"nome": "vigia", "uso": "!vigia on|off|status", "desc": "Verifica canais, cargos e permissões e avisa problema", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
-        {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @everyone revive", "desc": "Agenda uma mensagem para uma hora", "quem": "Staff", "slash": True},
+        {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
@@ -5184,12 +5251,13 @@ async def _loop_agendamentos():
                     try:
                         canal = bot.get_channel(canal_id)
                         if canal:
-                            mencoes = discord.AllowedMentions(everyone=True, roles=True, users=True) if ("@everyone" in texto or "@here" in texto) else None
+                            # Agendamento é da staff: ping de cargo/usuário vale;
+                            # @everyone/@here só se estiver no texto.
+                            mencoes = discord.AllowedMentions(
+                                everyone=("@everyone" in texto or "@here" in texto),
+                                roles=True, users=True)
                             for parte in _partes_texto(texto):
-                                if mencoes:
-                                    await canal.send(parte, allowed_mentions=mencoes)
-                                else:
-                                    await canal.send(parte)
+                                await canal.send(parte, allowed_mentions=mencoes)
                     except Exception as erro_ag:
                         print(f"Erro ao enviar agendamento: {erro_ag}")
                     agendamentos.remove(ag)
@@ -5222,11 +5290,12 @@ async def agendar_cmd(ctx, *, resto: str = ""):
     """!agendar amanhã 07:00 | mensagem — agenda uma mensagem (só staff)."""
     if "|" not in resto:
         await ctx.send(
-            "Usa assim: `!agendar amanhã 07:00 | @everyone revive`\n"
+            "Usa assim: `!agendar amanhã 07:00 | @everyone revive` ou `!agendar amanhã 07:00 | @Staff reunião` (ping de cargo)\n"
             "Vale também: `hoje 18:00`, `07:00` (amanhã se já passou) ou `06/12 07:00`."
         )
         return
     quando_txt, mensagem = [p.strip() for p in resto.split("|", 1)]
+    mensagem = _resolver_mencoes_cargo(ctx.guild, mensagem)
     quando = _parse_quando(quando_txt)
     if not quando or not mensagem:
         await ctx.send("Não entendi a data/hora. Ex: `!agendar amanhã 07:00 | @everyone revive`")
@@ -5315,8 +5384,31 @@ async def executar_agendamento_natural(guild, autor, pergunta, canal):
     if not quando:
         return "Não entendi a hora. Ex: `!agendar amanhã 07:00 | @everyone revive`"
     mensagem = "@everyone revive" if "revive" in texto_baixo else pergunta.strip()
-    if "ping" in texto_baixo and "@everyone" not in mensagem:
-        mensagem = "@everyone " + mensagem
+    # Ping de cargo agendado: "agenda amanhã 07:00 pinga o cargo Staff reunião"
+    cargo_ag = None
+    m_cargo = re.search(r"cargo\s+@?([\wÀ-ÿ-]+(?:\s+[\wÀ-ÿ-]+){0,2})", pergunta, re.I)
+    if m_cargo:
+        for qtd in range(3, 0, -1):
+            tentativa = " ".join(m_cargo.group(1).split()[:qtd])
+            achados = _candidatos_cargo(guild, tentativa)
+            if len(achados) == 1:
+                cargo_ag = achados[0]
+                resto_msg = pergunta[m_cargo.end():].strip(" .!?,")
+                # tira palavras do pedido que sobraram depois do nome do cargo
+                palavras_cargo = len(tentativa.split())
+                resto_palavras = m_cargo.group(1).split()[palavras_cargo:]
+                extra = " ".join(resto_palavras + ([resto_msg] if resto_msg else [])).strip()
+                extra = re.sub(r"^(amanhã|amanha|hoje|às|as|para|pra)\b\s*", "", extra, flags=re.I)
+                extra = re.sub(r"\d{1,2}[:h.]\d{2}", "", extra).strip(" .!?,")
+                mensagem = f"<@&{cargo_ag.id}>" + (f" {extra}" if extra else " aviso da staff")
+                break
+            if len(achados) > 1:
+                nomes = ", ".join(c.name for c in achados[:5])
+                return f"Achei mais de um cargo parecido: {nomes} — escreve o nome completo do cargo."
+    if cargo_ag is None:
+        mensagem = _resolver_mencoes_cargo(guild, mensagem)
+        if "ping" in texto_baixo and "@everyone" not in mensagem and "<@&" not in mensagem:
+            mensagem = "@everyone " + mensagem
     agendamentos.append({
         "id": len(agendamentos) + 1,
         "canal_id": canal.id,
@@ -5338,7 +5430,7 @@ async def executar_marcar_natural(guild, autor, pergunta, canal, mensagem=None):
     Devolve texto ou None se não for um pedido de marcar.
     """
     texto_baixo = pergunta.lower().strip()
-    gatilhos = ("marca ", "marque ", "mencione ", "menciona ", "chama ", "chame ", "ping ", "dá um ping", "da um ping", "de um ping")
+    gatilhos = ("marca ", "marque ", "mencione ", "menciona ", "chama ", "chame ", "pinga ", "pingue ", "ping ", "dá um ping", "da um ping", "de um ping", "dá ping", "da ping")
     if not any(g in texto_baixo for g in gatilhos):
         return None
     # "marca ele" / "chama ele" sem nome: usa o último player citado no canal.
@@ -5354,6 +5446,36 @@ async def executar_marcar_natural(guild, autor, pergunta, canal, mensagem=None):
         resto = resto.split(None, 1)[1].strip() if len(resto.split(None, 1)) > 1 else ""
     palavras_resto = resto.split()
     nome = palavras_resto[0].strip("@,.") if palavras_resto else ""
+    # Ping de CARGO: "marca o cargo Staff", "pinga o cargo VIP reunião"
+    quer_cargo = "cargo" in texto_baixo
+    resto_cargo = re.sub(r"^(o\s+|a\s+)?cargo\s+", "", resto).strip()
+    if quer_cargo:
+        if not (autor.id == guild.owner_id or autor.guild_permissions.manage_guild or autor.guild_permissions.mention_everyone):
+            return "Só a staff pode pedir ping de cargo 🙂"
+        palavras_c = resto_cargo.split()
+        for qtd in range(min(4, len(palavras_c)), 0, -1):
+            tentativa = " ".join(palavras_c[:qtd]).strip("@,.")
+            achados = _candidatos_cargo(guild, tentativa)
+            if len(achados) > 1:
+                nomes = ", ".join(c.name for c in achados[:5])
+                return f"Achei mais de um cargo parecido: {nomes} — escreve o nome completo."
+            if len(achados) == 1:
+                cargo = achados[0]
+                extra = " ".join(palavras_c[qtd:]).strip()
+                pode_pingar = cargo.mentionable or (guild.me and guild.me.guild_permissions.mention_everyone)
+                if not pode_pingar:
+                    # Tenta deixar o cargo mencionável (staff pediu o ping).
+                    try:
+                        if guild.me.guild_permissions.manage_roles and cargo < guild.me.top_role and not cargo.managed:
+                            await cargo.edit(mentionable=True)
+                            pode_pingar = True
+                    except Exception:
+                        pode_pingar = False
+                if not pode_pingar:
+                    return (f"O cargo **{cargo.name}** não é mencionável e eu não tenho permissão de mencionar cargos — "
+                            "ativa 'Permitir que todos mencionem este cargo' nele ou me dá a permissão 'Mencionar @everyone, @here e todos os cargos'.")
+                return f"<@&{cargo.id}>" + (f" {extra}" if extra else " chega mais, a staff chamou vocês.")
+        return f"Não achei nenhum cargo chamado '{palavras_c[0] if palavras_c else ''}' no servidor."
     if nome in ("ele", "ela", "nele", "nela", ""):
         respondida = getattr(getattr(mensagem, "reference", None), "resolved", None)
         if respondida is not None and not respondida.author.bot:
@@ -5806,7 +5928,7 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     async with ctx.typing():
         feito = await executar_marcar_natural(ctx.guild, ctx.author, pergunta, ctx.channel, ctx.message)
         if feito:
-            await ctx.send(feito)
+            await ctx.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
             return
         feito = await executar_agendamento_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
         if feito:
@@ -6005,7 +6127,7 @@ async def on_message(message):
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
             feito = await executar_marcar_natural(message.guild, message.author, pergunta, message.channel, message)
             if feito:
-                await message.channel.send(feito)
+                await message.channel.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
                 return
             feito = await executar_agendamento_natural(message.guild, message.author, pergunta, message.channel)
             if feito:
