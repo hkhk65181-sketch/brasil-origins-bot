@@ -1484,6 +1484,7 @@ def _texto_com_falhas(texto):
 
 
 _speechify_voz_cache = None
+_speechify_vozes_cache = None
 
 
 def _speechify_voz(chave, modelo):
@@ -1515,7 +1516,42 @@ def _speechify_voz(chave, modelo):
     return "george"
 
 
-def _speechify_tts(texto, perfil_nome=None):
+def _speechify_vozes(chave, modelo):
+    """Várias vozes em português pro terror trocar de voz na mesma fala."""
+    global _speechify_vozes_cache
+    import json, os, urllib.parse, urllib.request
+    if _speechify_vozes_cache:
+        return _speechify_vozes_cache
+    vozes = []
+    voz_env = os.getenv("SPEECHIFY_VOICE_ID", "").strip()
+    if voz_env:
+        vozes.append(voz_env)
+    for locale in ("pt-BR", "pt"):
+        url = "https://api.speechify.ai/v1/voices?" + urllib.parse.urlencode(
+            {"type": "shared", "locale": locale, "model": modelo, "limit": 50})
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {chave}"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                dados = json.loads(resp.read().decode("utf-8"))
+            lista = dados if isinstance(dados, list) else (
+                dados.get("voices") or dados.get("data") or dados.get("items") or [])
+            for voz in lista:
+                if isinstance(voz, dict) and voz.get("id") and voz["id"] not in vozes:
+                    vozes.append(voz["id"])
+            if len(vozes) >= 4:
+                break
+        except Exception as erro:
+            print(f"Speechify: não consegui listar vozes {locale}: {erro}")
+    if len(vozes) < 4:
+        for reserva in ("george", "henry", "carly", "sabrina", "geffen_32"):
+            if reserva not in vozes:
+                vozes.append(reserva)
+    _speechify_vozes_cache = vozes[:8]
+    print(f"Speechify: {len(_speechify_vozes_cache)} vozes pro modo terror")
+    return _speechify_vozes_cache
+
+
+def _speechify_tts(texto, perfil_nome=None, voz_id=None, ritmo="slow", tom="-20%"):
     """SpeechifyAI, se SPEECHIFY_API_KEY estiver no Railway. Modelo padrão
     simba-3.0 (português e maior cota grátis). Devolve BytesIO ou None."""
     import base64, io, json, os, urllib.error, urllib.request
@@ -1527,10 +1563,10 @@ def _speechify_tts(texto, perfil_nome=None):
     terror = bool(config.get("terror")) or perfil_nome in ("terror", "robo", "grave")
     entrada = texto
     if terror:
-        entrada = f'<speak><prosody rate="slow" pitch="-20%">{escape(texto)}</prosody></speak>'
+        entrada = f'<speak><prosody rate="{ritmo}" pitch="{tom}">{escape(texto)}</prosody></speak>'
     payload = {
         "input": entrada,
-        "voice_id": _speechify_voz(chave, modelo),
+        "voice_id": voz_id or _speechify_voz(chave, modelo),
         "model": modelo,
         "audio_format": "mp3",
         "language": "pt-BR",
@@ -1553,6 +1589,54 @@ def _speechify_tts(texto, perfil_nome=None):
     except Exception as erro:
         print(f"Speechify falhou: {erro}")
     return None
+
+
+def _sem_id3(dados):
+    """Tira a etiqueta ID3 do começo de um MP3 pra juntar os pedaços."""
+    if dados[:3] == b"ID3" and len(dados) > 10:
+        tamanho = ((dados[6] & 0x7F) << 21) | ((dados[7] & 0x7F) << 14) | ((dados[8] & 0x7F) << 7) | (dados[9] & 0x7F)
+        return dados[10 + tamanho:]
+    return dados
+
+
+def _tts_terror_multivoz(texto):
+    """Terror trocando de voz toda hora na MESMA fala, em 1 MP3 só:
+    pedaços de 2-4 palavras, cada um com uma voz/ritmo/tom diferente,
+    juntados num arquivo único."""
+    import io, os, random
+    chave = os.getenv("SPEECHIFY_API_KEY", "").strip()
+    if not chave:
+        return None
+    modelo = os.getenv("SPEECHIFY_MODEL", "").strip() or "simba-3.0"
+    vozes = _speechify_vozes(chave, modelo)
+    if len(vozes) < 2:
+        return None
+    palavras = texto.split()
+    if not palavras:
+        return None
+    rng = random.Random(sum(ord(c) for c in texto) + len(texto))
+    pedacos = []
+    i = 0
+    while i < len(palavras) and len(pedacos) < 10:
+        n = rng.randint(2, 4)
+        if len(pedacos) == 9:
+            pedacos.append(" ".join(palavras[i:]))
+            break
+        pedacos.append(" ".join(palavras[i:i + n]))
+        i += n
+    ritmos = ["slow", "x-slow", "medium", "slow", "fast"]
+    tons = ["-30%", "-10%", "+20%", "-20%", "+35%", "0%"]
+    partes = []
+    ordem = vozes[:]
+    rng.shuffle(ordem)
+    for j, pedaco in enumerate(pedacos):
+        buf = _speechify_tts(pedaco, "terror", voz_id=ordem[j % len(ordem)],
+                             ritmo=ritmos[j % len(ritmos)], tom=tons[j % len(tons)])
+        if not buf:
+            return None
+        partes.append(_sem_id3(buf.read()))
+    print(f"Terror: fala com {len(pedacos)} trocas de voz em 1 áudio")
+    return io.BytesIO(b"".join(partes))
 
 
 def _speechify_status():
@@ -1833,10 +1917,12 @@ async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
     if not texto:
         return False
     if config.get("terror"):
-        # Voz falhando em UM áudio só: gagueira/cortes no texto, sem
-        # fragmentos nem glitch separados (antes vinham 3 mensagens).
+        # Voz falhando e trocando de voz toda hora, em UM áudio só
+        # (antes vinham 3 mensagens separadas).
         falhado = _texto_com_falhas(texto[:500])
-        buf = await asyncio.to_thread(_tts_bytes, falhado, "terror")
+        buf = await asyncio.to_thread(_tts_terror_multivoz, falhado)
+        if not buf:
+            buf = await asyncio.to_thread(_tts_bytes, falhado, "terror")
         if not buf:
             if avisar:
                 await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
