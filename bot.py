@@ -1483,12 +1483,25 @@ def _texto_com_falhas(texto):
     return " ".join(saida)
 
 
+def _elevenlabs_chaves():
+    """Chaves do Railway: ELEVENLABS_API_KEYS (separadas por vírgula) e/ou
+    ELEVENLABS_API_KEY única. Sem duplicadas, sem mostrar valores."""
+    import os
+    chaves = []
+    for valor in (os.getenv("ELEVENLABS_API_KEYS", ""), os.getenv("ELEVENLABS_API_KEY", "")):
+        for chave in valor.replace(";", ",").split(","):
+            chave = chave.strip()
+            if chave and chave not in chaves:
+                chaves.append(chave)
+    return chaves
+
+
 def _elevenlabs_tts(texto, perfil_nome=None):
-    """ElevenLabs, se ELEVENLABS_API_KEY estiver no Railway. Voz pode ser
-    trocada com ELEVENLABS_VOICE_ID. Devolve BytesIO ou None."""
+    """ElevenLabs com rotação de chaves: se uma falhar (crédito, limite ou
+    chave recusada), tenta a próxima. Voz: ELEVENLABS_VOICE_ID."""
     import io, json, os, urllib.error, urllib.request
-    chave = os.getenv("ELEVENLABS_API_KEY", "").strip()
-    if not chave:
+    chaves = _elevenlabs_chaves()
+    if not chaves:
         return None
     voz_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip() or "21m00Tcm4TlvDq8ikWAM"
     terror = bool(config.get("terror")) or perfil_nome in ("terror", "robo", "grave")
@@ -1502,39 +1515,43 @@ def _elevenlabs_tts(texto, perfil_nome=None):
             "use_speaker_boost": True,
         },
     }
-    req = urllib.request.Request(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{voz_id}",
-        data=json.dumps(payload).encode("utf-8"), method="POST",
-        headers={"xi-api-key": chave, "Content-Type": "application/json", "Accept": "audio/mpeg"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            dados = resp.read()
-        if dados:
-            print("ElevenLabs: áudio gerado")
-            return io.BytesIO(dados)
-    except urllib.error.HTTPError as erro:
-        print(f"ElevenLabs falhou: HTTP {erro.code} (confere chave, voz e créditos)")
-    except Exception as erro:
-        print(f"ElevenLabs falhou: {erro}")
+    dados_payload = json.dumps(payload).encode("utf-8")
+    for i, chave in enumerate(chaves, 1):
+        req = urllib.request.Request(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voz_id}",
+            data=dados_payload, method="POST",
+            headers={"xi-api-key": chave, "Content-Type": "application/json", "Accept": "audio/mpeg"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                dados = resp.read()
+            if dados:
+                print(f"ElevenLabs: áudio gerado (chave {i}/{len(chaves)})")
+                return io.BytesIO(dados)
+        except urllib.error.HTTPError as erro:
+            print(f"ElevenLabs chave {i}/{len(chaves)} falhou: HTTP {erro.code}, tentando a próxima")
+        except Exception as erro:
+            print(f"ElevenLabs chave {i}/{len(chaves)} falhou: {erro}, tentando a próxima")
     return None
 
 
 def _elevenlabs_status():
-    """Confere a chave sem gastar créditos de voz. Nunca mostra a chave."""
-    import os, urllib.error, urllib.request
-    chave = os.getenv("ELEVENLABS_API_KEY", "").strip()
-    if not chave:
+    """Confere as chaves sem gastar créditos de voz. Nunca mostra valores."""
+    import urllib.error, urllib.request
+    chaves = _elevenlabs_chaves()
+    if not chaves:
         return "sem chave no Railway (usando voz reserva)"
-    req = urllib.request.Request("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": chave})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return f"conectado (HTTP {resp.status})"
-    except urllib.error.HTTPError as erro:
-        return f"chave recusada (HTTP {erro.code})"
-    except Exception as erro:
-        return f"não consegui conferir ({erro})"
-
+    recusadas = 0
+    for i, chave in enumerate(chaves, 1):
+        req = urllib.request.Request("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": chave})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return f"conectado (chave {i}/{len(chaves)}, HTTP {resp.status})"
+        except urllib.error.HTTPError:
+            recusadas += 1
+        except Exception as erro:
+            return f"não consegui conferir ({erro})"
+    return f"{recusadas} chave(s) recusada(s) (confere permissões Text to Speech/Voices)"
 
 def _tts_bytes(texto, perfil_nome=None):
     """Gera áudio e devolve BytesIO, ou None. Ordem: ElevenLabs (se tiver
