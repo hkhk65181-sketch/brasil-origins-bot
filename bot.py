@@ -1647,6 +1647,19 @@ def _tts_terror_multivoz(texto):
     return io.BytesIO(b"".join(partes))
 
 
+def _tts_ultron(texto):
+    """Voz estilo vilão robô: grave, lenta e fria, numa voz só.
+    Não é a voz exata de nenhum personagem/ator, é o estilo."""
+    import os
+    chave = os.getenv("SPEECHIFY_API_KEY", "").strip()
+    if not chave:
+        return None
+    modelo = os.getenv("SPEECHIFY_MODEL", "").strip() or "simba-3.0"
+    vozes = _speechify_vozes(chave, modelo)
+    voz = vozes[-1] if vozes else None
+    return _speechify_tts(texto, "robo", voz_id=voz, ritmo="x-slow", tom="-35%")
+
+
 def _speechify_status():
     """Confere a chave Speechify sem gastar cota de voz."""
     import os, urllib.error, urllib.request
@@ -1929,7 +1942,9 @@ async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
         # (antes vinham 3 mensagens separadas).
         falhado = _texto_com_falhas(texto[:500])
         if _terror_modo() == "ultron":
-            buf = await asyncio.to_thread(_tts_bytes, falhado, "robo")
+            buf = await asyncio.to_thread(_tts_ultron, falhado)
+            if not buf:
+                buf = await asyncio.to_thread(_tts_bytes, falhado, "robo")
         else:
             buf = await asyncio.to_thread(_tts_terror_multivoz, falhado)
             if not buf:
