@@ -7,7 +7,7 @@ então não corre risco de banimento por usar conta de usuário como bot.
 ## O que ele já faz
 
 - `!ajuda` — lista os comandos
-- `!wiki` — wiki com todos os 94 comandos por categoria (`!wiki economia`, `!wiki moderacao`...), ou os detalhes de um comando (`!wiki daily`); todos os comandos funcionam com `!` e com `/`
+- `!wiki` — wiki com todos os 96 comandos por categoria (`!wiki economia`, `!wiki moderacao`...), ou os detalhes de um comando (`!wiki daily`); todos os comandos funcionam com `!` e com `/`
 - `!ip` — IP `bosmp.bedrock.net.br` e porta `20273`
 - `!site` — https://brasilorigins.pages.dev
 - `!discord` — convite https://discord.gg/sT9xtzjyUD
@@ -46,14 +46,16 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - **Parceria nos tickets:** dentro de um ticket de parceria, ela pergunta o nome do servidor, quantos membros tem e o que oferece. Só aceita se tiver **no mínimo 50 membros** — com menos, ela recusa e explica o motivo. Quando aceita, avisa a staff (cargo de suporte) no ticket.
 - **Economia (Origins Coins, estilo Lobão):** `!daily` (bônus diário com streak), `!saldo`, `!ranking`, `!transferir @user <qtd>`, `!transacoes`, `!job` / `!trabalhar` (mineiro, fazendeiro, pescador, construtor, caçador, cavaleiro), `!minerar`, `!caixa` (caixa misteriosa, 100 🪙), `!comprar cafe|energetico|ver` (loja e inventário), `!mines <aposta> <1-9>` (aposta, se não for a bomba dobra).
 - **Diversão e RP (estilo Lobão):** `!abracar`, `!beijar`, `!cafune`, `!cocegas`, `!soco`, `!tapa` (todos com @user), `!ppt <pedra|papel|tesoura>` contra o bot e `!velha @user` (jogo da velha com botões).
-- **Áudio:** `!audio <texto>` (também `/audio`) — o bot fala o texto e manda como áudio; também funciona pedindo pra IA ("manda um áudio falando oi"). Voz em português, grátis, sem chave (edge-tts, com gTTS de reserva). **Modos:** `!modo audio|mensagem` (ou o botão 🔊 Modo no painel `!setup`) escolhe se a IA responde falando (áudio) ou escrevendo (mensagem). **Voz e tom:** `!voz <antonio|francisca|thalita>` e `!tom <grave|normal|agudo>` (também `/voz`, `/tom` e os botões 🎙️ Voz e 🎵 Tom no `!setup`). **Efeitos sonoros:** `!efeito <nome>` — os 10 prontos (aplausos, tambor, sirene, laser, apito, sino, erro, vitoria, triste, airhorn), pesquisa qualquer efeito na web (ex: `!efeito tiro`, `!efeito risada`) ou no YouTube (`!efeito yt tiro` pesquisa direto no YouTube e manda só o áudio); `!audio <texto> | <efeito>` manda a voz com o efeito no final.
+- **Áudio:** `!audio <texto>` (também `/audio`) — o bot fala o texto e manda como áudio; também funciona pedindo pra IA ("manda um áudio falando oi"). Voz em português, grátis, sem chave (edge-tts, com gTTS de reserva). **Modos:** `!modo audio|mensagem` (ou o botão 🔊 Modo no painel `!setup`) escolhe se a IA responde falando (áudio) ou escrevendo (mensagem). **Voz e tom:** `!voz <auto|antonio|francisca|thalita|narrador|streamer|terror|robo|grave|agudo|calma|animada>` e `!tom <grave|normal|agudo>` (também `/voz`, `/tom` e os botões 🎙️ Voz e 🎵 Tom no `!setup`). No `auto`, ele escolhe o estilo pelo momento (aviso = narrador, festa = animada, terror = grave/lento). São estilos genéricos — ele não clona a voz exata de youtuber/player.
+- **Modo terror:** `!terror on|off` (ou botão 👻 Terror no `!setup`, ou falando `@Brasil Origins ativa o modo terror`) — suspense na conversa e voz grave/lenta, sem gore nem ameaça de verdade. Só staff.
+- **Vigia:** `!vigia on|off|status` (ou botão 👀 Vigia no `!setup`) — a cada 5 minutos ele verifica permissões do bot, canal de memória, canais/cargos configurados e nomes duplicados, recria o canal de memória se sumir e avisa a staff só quando algo muda. Só staff. **Efeitos sonoros:** `!efeito <nome>` — os 10 prontos (aplausos, tambor, sirene, laser, apito, sino, erro, vitoria, triste, airhorn), pesquisa qualquer efeito na web (ex: `!efeito tiro`, `!efeito risada`) ou no YouTube (`!efeito yt tiro` pesquisa direto no YouTube e manda só o áudio); `!audio <texto> | <efeito>` manda a voz com o efeito no final.
 - **Moderação extra (estilo Lobão):** `!unban <id>`, `!unmute @user`, `!dar_cargo_todos @cargo`, `!tirar_cargo_todos @cargo`, `!say <texto>`, `!limpar <n>`, `!apagar` (apaga a mensagem respondida, a última de um player ou as últimas N — também falando com a IA, ex: `apaga a mensagem do luan`), filtro de palavrões (`!filtro on|off`, `!palavrao <palavra>`, `!palavroes`, `!tirar_palavrao <palavra>`) — o bot apaga sozinho mensagens com palavras proibidas.
 - **Tickets:** `!atender` (staff atende com a saudação), `!saudacao <texto>` (define a frase de atendimento), `!audit` (auditoria dos tickets), `!ticket_limpar` (limpa registros de tickets presos).
 - **Configuração (estilo Lobão):** `!autorole @cargo` (cargo automático pra quem entrar), `!boasvindas #canal [mensagem]` (boas-vindas, usa {user}).
 - **Utilidades (estilo Lobão):** `!afk [motivo]`, `!lembrete <minutos> <texto>`, `!perfil [@user]`, `!ping`, `!botinfo`, `!calc <conta>`, `!usarbot <comando>` (manda um comando de outro bot no chat, só o dono — ex: `!usarbot lobao daily` vira `L daily`; só funciona com bots que aceitam comando vindo de outro bot, pois o Discord não deixa um bot apertar os comandos de outro).
 - **Xingar (só o dono liga):** `!xingar on` (moderado), `!xingar livre` (sem moderação), `!xingar off`. Com o modo xingar ligado, a IA também pode mandar figurinha/GIF com palavrão quando combinar — conteúdo +18 continua sempre bloqueado.
 - **Bump (DISBOARD):** `!bump` e o `/bump` do Brasil Origins explicam como dar bump; para divulgar de verdade, usa o `/bump` do app DISBOARD (1 vez a cada 2h); `!bump_lembrete on #canal` avisa a cada 2h que tá na hora de dar bump. Um bot não consegue dar bump por outro bot — tem que ser uma pessoa digitando `/bump` (e usar ferramenta automática de bump pode banir o servidor no DISBOARD).
-- **Comandos slash (/):** todos os 94 comandos funcionam com `!` e com `/`, usando o mesmo handler e as mesmas permissões — digita `/` no chat para ver a lista. Comandos de staff só aparecem para quem tem a permissão. Os comandos slash são sincronizados só no servidor ao ligar o bot, sem duplicar com registro global.
+- **Comandos slash (/):** todos os 96 comandos funcionam com `!` e com `/`, usando o mesmo handler e as mesmas permissões — digita `/` no chat para ver a lista. Comandos de staff só aparecem para quem tem a permissão. Os comandos slash são sincronizados só no servidor ao ligar o bot, sem duplicar com registro global.
 - **Memes e pesquisa:** `!meme [termo]` manda um meme pesquisado na web, `!gif <termo>` manda um GIF, `!google <termo>` pesquisa na web e manda os 3 primeiros resultados. Também com `/meme`, `/gif`, `/google`. A IA também manda meme/GIF quando pedirem pra ela (marcando ela ou com `!ia`/`/ia`) — dá pra desligar isso no painel `!setup` (botão 😂 Memes da IA) ou com `!memes_ia off` (só staff). Os GIFs vêm do Tenor, GIPHY, GIFER e Pixabay (nesta ordem), com filtro contra conteúdo adulto — termos adultos são recusados e as APIs usam filtro de segurança quando há chave (variáveis opcionais `TENOR_API_KEY`, `GIPHY_API_KEY`, `PIXABAY_API_KEY` no Railway; sem elas o bot usa a busca pública de cada site).
 - **Proteção de ADM:** ninguém consegue punir (warn/mute/kick/ban) um Administrador — só quem tem cargo maior que ele. O bot obedece o ADM, e só desobedece se o alvo tiver cargo maior que o de quem pediu.
 
@@ -61,10 +63,16 @@ então não corre risco de banimento por usar conta de usuário como bot.
 - Ela reconhece nick por parte do nome: `lotuz` acha `Hk lotuz.bbmodel`. Também tem o comando `!player <nick>` para ver as infos de um player.
 - Ela só fala o IP e a porta quando perguntarem sobre entrar no servidor ou sobre o IP — não repete o IP em toda resposta.
 - As listas de canal e cargo no setup agora são os seletores nativos do Discord: dá para digitar e procurar qualquer canal ou cargo, não só os 25 primeiros.
-- Quem tem cargo de **Administrador** (ou Gerenciar Servidor/Canais/Cargos) pode pedir para ela mexer em canal/cargo falando, ex:
-  - `!ia cria um canal de texto chamado avisos`
+- Quem tem **Gerenciar Canais** pode pedir mexida em canal e quem tem **Gerenciar Cargos** pode pedir mexida em cargo (Administrador/dono pode tudo), falando com ela — os pedidos comuns funcionam mesmo com a cota da IA estourada:
+  - `!ia cria um canal de texto chamado avisos na categoria Eventos`
+  - `@Brasil Origins cria categoria Eventos`
+  - `@Brasil Origins muda o tópico desse canal para regras do evento`
+  - `@Brasil Origins coloca slowmode de 5 segundos nesse canal`
+  - `@Brasil Origins tranca esse canal` / `destranca esse canal`
+  - `@Brasil Origins move o canal avisos para categoria Geral`
   - `@Brasil Origins cria o cargo VIP na cor roxa`
   - `@Brasil Origins muda a cor do cargo VIP para azul`
+  - `@Brasil Origins deixa o cargo VIP separado`
   - `@Brasil Origins renomeia o canal chat-br para conversa`
   - `@Brasil Origins dá o cargo VIP para @fulano`
 - Só quem tem permissão consegue — qualquer outra pessoa recebe um "não pode".

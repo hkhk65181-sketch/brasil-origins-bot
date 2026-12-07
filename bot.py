@@ -402,7 +402,8 @@ def info_servidor(guild, incluir_membros=True):
 PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "renomeia", "renomear", "apaga", "apagar", "exclui", "excluir",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
-                  "deixa", "deixar")
+                  "deixa", "deixar", "tranca", "trancar", "destranca", "destrancar",
+                  "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico")
 
 
 def pode_administrar(member, acao):
@@ -416,23 +417,99 @@ def pode_administrar(member, acao):
     perms = member.guild_permissions
     if perms.administrator:
         return True
-    if acao in ("criar_canal", "renomear_canal", "refazer_canal", "apagar_canal"):
-        return perms.manage_channels and perms.manage_guild
+    if acao in ("criar_canal", "renomear_canal", "refazer_canal", "apagar_canal",
+                "criar_categoria", "mover_canal", "topico_canal", "slowmode_canal",
+                "trancar_canal", "destrancar_canal"):
+        return perms.manage_channels
     if acao in ("criar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo"):
-        return perms.manage_roles and perms.manage_guild
+        return perms.manage_roles
     return perms.manage_guild
 
 
+def _chave_nome_discord(nome):
+    return re.sub(r"[^a-z0-9]+", "-", _normalizar_texto(nome or "")).strip("-")
+
+
 def _achar_canal(guild, nome):
-    nome = (nome or "").strip().lower().lstrip("#").replace(" ", "-")
-    return discord.utils.get(guild.text_channels + guild.voice_channels, name=nome)
+    chave = _chave_nome_discord((nome or "").strip().lstrip("#"))
+    achados = [c for c in guild.text_channels + guild.voice_channels
+               if _chave_nome_discord(c.name) == chave]
+    return achados[0] if len(achados) == 1 else None
+
+
+def _achar_categoria(guild, nome):
+    chave = _chave_nome_discord(nome)
+    achados = [c for c in guild.categories if _chave_nome_discord(c.name) == chave]
+    return achados[0] if len(achados) == 1 else None
 
 
 def _achar_cargo(guild, nome):
-    nome = (nome or "").strip()
-    for c in guild.roles:
-        if c.name.lower() == nome.lower():
-            return c
+    chave = _normalizar_texto((nome or "").strip().lstrip("@"))
+    achados = [c for c in guild.roles if _normalizar_texto(c.name) == chave]
+    return achados[0] if len(achados) == 1 else None
+
+
+def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
+    """Parser determinístico dos pedidos comuns de canal/cargo.
+    Funciona mesmo com a cota do Gemini estourada; a IA só entra no resto."""
+    texto = re.sub(r"\s+", " ", (pergunta or "").strip().strip(".!?"))
+    baixo = texto.lower()
+    def limpa(v):
+        return (v or "").strip(" .!?,#@")
+    m = re.search(r"\bcria(?:r)?\s+(?:uma\s+)?categoria\s+(?:chamada\s+)?(.+)$", texto, re.I)
+    if m:
+        return {"acao": "criar_categoria", "nome": limpa(m.group(1))}
+    m = re.search(r"\bcria(?:r)?\s+(?:um\s+)?(?:canal|chat)(?:\s+de\s+(texto|voz))?\s+(?:chamado\s+)?(.+?)(?:\s+na\s+categoria\s+(.+))?$", texto, re.I)
+    if m:
+        return {"acao": "criar_canal", "tipo": m.group(1) or "texto",
+                "nome": limpa(m.group(2)), "categoria": limpa(m.group(3))}
+    m = re.search(r"\b(?:renomeia|muda\s+o\s+nome\s+d[eo])\s+(?:o\s+|a\s+)?(?:canal|chat)\s+(.+?)\s+para\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "renomear_canal", "nome": limpa(m.group(1)), "novo_nome": limpa(m.group(2))}
+    m = re.search(r"\b(?:renomeia|muda\s+o\s+nome)\s+(?:desse|deste|esse|este)\s+(?:canal|chat)\s+para\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "renomear_canal", "nome": "__atual__", "novo_nome": limpa(m.group(1))}
+    m = re.search(r"\b(?:apaga|exclui|refaz|refazer)\s+(?:o\s+)?(?:canal|chat)\s+(.+)$", texto, re.I)
+    if m:
+        acao = "refazer_canal" if baixo.split()[0].startswith("refa") else "apagar_canal"
+        return {"acao": acao, "nome": limpa(m.group(1))}
+    m = re.search(r"\b(?:muda|coloca|define)\s+o\s+t[oó]pico\s+(?:desse|deste|do)\s+(?:canal|chat)(?:\s+(\S+))?\s+para\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "topico_canal", "nome": limpa(m.group(1)) or "__atual__", "topico": m.group(2).strip()}
+    m = re.search(r"\b(?:coloca|define|ativa)\s+(?:slowmode|modo\s+lento)(?:\s+de)?\s+(\d+)\s*(?:s|segundos?)?(?:\s+(?:nesse|neste|no)\s+(?:canal|chat)(?:\s+(\S+))?)?$", texto, re.I)
+    if m:
+        return {"acao": "slowmode_canal", "nome": limpa(m.group(2)) or "__atual__", "slowmode": int(m.group(1))}
+    if re.search(r"\b(?:tira|desativa|remove)\s+(?:o\s+)?(?:slowmode|modo\s+lento)\b", texto, re.I):
+        return {"acao": "slowmode_canal", "nome": "__atual__", "slowmode": 0}
+    m = re.search(r"\b(tranca|destranca)(?:r)?\s+(?:esse|este|o)?\s*(?:canal|chat)?\s*(\S+)?$", texto, re.I)
+    if m and ("canal" in baixo or "chat" in baixo):
+        return {"acao": "trancar_canal" if m.group(1) == "tranca" else "destrancar_canal",
+                "nome": limpa(m.group(2)) or "__atual__"}
+    m = re.search(r"\bmove(?:r)?\s+(?:o\s+)?(?:canal|chat)\s+(.+?)\s+para\s+(?:a\s+)?categoria\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "mover_canal", "nome": limpa(m.group(1)), "categoria": limpa(m.group(2))}
+    m = re.search(r"\bcria(?:r)?\s+(?:o\s+)?cargo\s+(.+?)(?:\s+na\s+cor\s+(.+))?$", texto, re.I)
+    if m:
+        return {"acao": "criar_cargo", "nome": limpa(m.group(1)), "cor": limpa(m.group(2))}
+    m = re.search(r"\bmuda\s+a\s+cor\s+do\s+cargo\s+(.+?)\s+para\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(1)), "cor": limpa(m.group(2))}
+    m = re.search(r"\b(?:renomeia|muda\s+o\s+nome\s+do)\s+(?:o\s+)?cargo\s+(.+?)\s+para\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(1)), "novo_nome": limpa(m.group(2))}
+    m = re.search(r"\bdeixa\s+o\s+cargo\s+(.+?)\s+(separado|mencion[aá]vel|n[aã]o\s+mencion[aá]vel)$", texto, re.I)
+    if m:
+        campo = "hoist" if m.group(2) == "separado" else "mentionable"
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(1)), campo: not m.group(2).startswith("n")}
+    m = re.search(r"\b(?:apaga|exclui)\s+(?:o\s+)?cargo\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "apagar_cargo", "nome": limpa(m.group(1))}
+    m = re.search(r"\b(?:d[aá]|dar|adiciona)\s+(?:o\s+)?cargo\s+(.+?)\s+para\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    m = re.search(r"\b(?:tira|tirar|remove)\s+(?:o\s+)?cargo\s+(.+?)\s+d[eo]\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     return None
 
 
@@ -527,10 +604,12 @@ async def interpretar_pedido_admin(pergunta, canal_atual=None):
     prompt = (
         "Transforma o pedido abaixo num JSON, só o JSON, sem explicação.\n"
         "Ações possíveis: criar_canal, renomear_canal, refazer_canal, apagar_canal, "
-        "criar_cargo, modificar_cargo, apagar_cargo, dar_cargo, tirar_cargo, nenhuma.\n"
+        "criar_categoria, mover_canal, topico_canal, slowmode_canal, trancar_canal, "
+        "destrancar_canal, criar_cargo, modificar_cargo, apagar_cargo, dar_cargo, "
+        "tirar_cargo, nenhuma.\n"
         "Campos: acao, nome (nome do canal ou cargo), novo_nome, tipo (texto ou voz "
-        "para canal), cor (nome ou #hex para cargo), membro (nome ou menção para "
-        "dar/tirar cargo).\n"
+        "para canal), categoria, topico, slowmode (segundos), cor (nome ou #hex para "
+        "cargo), membro (nome ou menção para dar/tirar cargo), hoist, mentionable.\n"
         "'Chat' significa canal. 'Desse chat', 'esse chat' ou 'o chat' sem nome "
         f"significa o canal atual, que se chama '{nome_atual}' — nesse caso usa "
         "nome '__atual__'. Se pedirem para deixar o nome do canal mais bonito "
@@ -576,32 +655,52 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
     texto_baixo = pergunta.lower()
     if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
         return None
-    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome")):
+    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento")):
         return None
-    pedido = await interpretar_pedido_admin(pergunta, canal_atual)
+    pedido = _interpretar_pedido_admin_local(pergunta, canal_atual)
+    if pedido is None:
+        pedido = await interpretar_pedido_admin(pergunta, canal_atual)
     acao = pedido.get("acao") or "nenhuma"
     if acao == "nenhuma":
         return None
     if not pode_administrar(autor, acao):
         return ("Você não tem permissão para isso 🙂 Só quem tem cargo de "
                 "Administrador (ou Gerenciar Servidor/Canais/Cargos) pode pedir "
-                "para eu mexer em canais e cargos.")
+                "para eu mexer em canais e cargos. Quem tem Gerenciar Canais mexe em canal; quem tem Gerenciar Cargos mexe em cargo.")
     nome = (pedido.get("nome") or "").strip()
+    def canal_do_pedido():
+        if nome in ("__atual__", "", "desse chat", "esse chat", "o chat", "desse canal", "esse canal"):
+            return canal_atual
+        return _achar_canal(guild, nome)
+    def cargo_mexivel(cargo):
+        return bool(cargo and not cargo.is_default() and not cargo.managed
+                    and cargo < guild.me.top_role
+                    and (autor.id == guild.owner_id or cargo < autor.top_role))
     try:
+        if acao == "criar_categoria":
+            if _achar_categoria(guild, nome):
+                return f"A categoria **{nome}** já existe 🙂"
+            categoria = await guild.create_category(nome[:100], reason=f"Pedido por {autor}")
+            return f"Categoria criada: **{categoria.name}** ✅"
         if acao == "criar_canal":
             tipo = (pedido.get("tipo") or "texto").lower()
+            categoria = None
+            if pedido.get("categoria"):
+                categoria = _achar_categoria(guild, str(pedido["categoria"]))
+                if categoria is None:
+                    categoria = await guild.create_category(str(pedido["categoria"])[:100], reason=f"Pedido por {autor}")
+            nome_canal = nome.lower().replace(" ", "-")[:100]
             if tipo in ("voz", "voice"):
-                canal = await guild.create_voice_channel(nome.lower().replace(" ", "-"))
+                canal = await guild.create_voice_channel(nome_canal, category=categoria, reason=f"Pedido por {autor}")
             else:
-                canal = await guild.create_text_channel(nome.lower().replace(" ", "-"))
+                canal = await guild.create_text_channel(nome_canal, category=categoria, reason=f"Pedido por {autor}")
             return f"Canal criado: {canal.mention} ✅"
         if acao == "renomear_canal":
-            if nome in ("__atual__", "", "desse chat", "esse chat", "o chat"):
-                canal = canal_atual
-            else:
-                canal = _achar_canal(guild, nome)
+            canal = canal_do_pedido()
             if not canal:
                 return f"Não achei o canal #{nome}."
+            if canal.name == CANAL_MEMORIA_NOME:
+                return "Esse é o canal da minha memória — não mexo nele pra não esquecer tudo 🙂"
             novo = (pedido.get("novo_nome") or "").strip()
             if not novo:
                 novo = f"✨-{canal.name}"
@@ -609,47 +708,78 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             await canal.edit(name=novo)
             return f"Canal renomeado para #{novo} ✅"
         if acao == "refazer_canal":
-            if nome in ("__atual__", "", "desse chat", "esse chat", "o chat"):
-                canal = canal_atual
-            else:
-                canal = _achar_canal(guild, nome)
+            canal = canal_do_pedido()
             if not canal:
                 return f"Não achei o canal #{nome}."
+            if canal.name == CANAL_MEMORIA_NOME:
+                return "Esse é o canal da minha memória — não mexo nele pra não esquecer tudo 🙂"
             posicao, categoria = canal.position, canal.category
             novo = await canal.clone(reason=f"Refazer, pedido por {autor}")
             await canal.delete(reason=f"Refazer, pedido por {autor}")
             await novo.edit(position=posicao, category=categoria)
             return f"Canal refeito: {novo.mention} ✅"
         if acao == "apagar_canal":
-            if nome in ("__atual__", "", "desse chat", "esse chat", "o chat"):
-                canal = canal_atual
-            else:
-                canal = _achar_canal(guild, nome)
+            canal = canal_do_pedido()
             if not canal:
                 return f"Não achei o canal #{nome}."
+            if canal.name == CANAL_MEMORIA_NOME:
+                return "Esse é o canal da minha memória — não mexo nele pra não esquecer tudo 🙂"
             await canal.delete(reason=f"Apagar, pedido por {autor}")
             return f"Canal #{nome} apagado ✅"
+        if acao in ("mover_canal", "topico_canal", "slowmode_canal", "trancar_canal", "destrancar_canal"):
+            canal = canal_do_pedido()
+            if not canal:
+                return f"Não achei o canal #{nome}."
+            if canal.name == CANAL_MEMORIA_NOME and acao != "mover_canal":
+                return "Esse é o canal da minha memória — não mexo nele pra não esquecer tudo 🙂"
+            if acao == "mover_canal":
+                categoria = _achar_categoria(guild, str(pedido.get("categoria") or ""))
+                if categoria is None:
+                    categoria = await guild.create_category(str(pedido.get("categoria"))[:100], reason=f"Pedido por {autor}")
+                await canal.edit(category=categoria, reason=f"Pedido por {autor}")
+                return f"Canal {canal.mention} movido para a categoria **{categoria.name}** ✅"
+            if acao == "topico_canal":
+                if not hasattr(canal, "topic"):
+                    return "Só canal de texto tem tópico 🙂"
+                await canal.edit(topic=str(pedido.get("topico") or "")[:1024], reason=f"Pedido por {autor}")
+                return f"Tópico do {canal.mention} atualizado ✅"
+            if acao == "slowmode_canal":
+                if not hasattr(canal, "slowmode_delay"):
+                    return "Só canal de texto tem modo lento 🙂"
+                segundos = max(0, min(21600, int(pedido.get("slowmode") or 0)))
+                await canal.edit(slowmode_delay=segundos, reason=f"Pedido por {autor}")
+                return f"Modo lento do {canal.mention}: **{segundos}s** ✅" if segundos else f"Modo lento do {canal.mention} desligado ✅"
+            if acao == "trancar_canal":
+                await canal.set_permissions(guild.default_role, send_messages=False, reason=f"Pedido por {autor}")
+                await canal.set_permissions(guild.me, send_messages=True, reason=f"Pedido por {autor}")
+                return f"Canal {canal.mention} trancado 🔒 — só a staff fala agora."
+            await canal.set_permissions(guild.default_role, send_messages=None, reason=f"Pedido por {autor}")
+            return f"Canal {canal.mention} destrancado 🔓"
         if acao == "criar_cargo":
             cor = cor_de_texto(str(pedido.get("cor") or "")) or discord.Color.default()
-            cargo = await guild.create_role(name=nome, colour=cor, mentionable=True)
+            cargo = await guild.create_role(name=nome[:100], colour=cor, mentionable=True,
+                                            permissions=discord.Permissions.none(), reason=f"Pedido por {autor}")
             return f"Cargo criado: {cargo.mention} ✅"
         if acao == "modificar_cargo":
             cargo = _achar_cargo(guild, nome)
             if not cargo:
                 return f"Não achei o cargo {nome}."
-            if not pode_agir_sobre(autor, cargo):
-                return "Você não pode mexer nesse cargo — ele é maior ou igual ao seu."
+            if not cargo_mexivel(cargo):
+                return "Não posso mexer nesse cargo — ele é maior/igual ao seu ou ao meu, ou é cargo do sistema."
             novo_nome = (pedido.get("novo_nome") or "").strip()
             cor = cor_de_texto(str(pedido.get("cor") or ""))
-            await cargo.edit(name=novo_nome or cargo.name,
-                             colour=cor if cor else cargo.colour)
+            await cargo.edit(name=(novo_nome or cargo.name)[:100],
+                             colour=cor if cor else cargo.colour,
+                             hoist=bool(pedido["hoist"]) if "hoist" in pedido else cargo.hoist,
+                             mentionable=bool(pedido["mentionable"]) if "mentionable" in pedido else cargo.mentionable,
+                             reason=f"Pedido por {autor}")
             return f"Cargo modificado: {cargo.mention} ✅"
         if acao == "apagar_cargo":
             cargo = _achar_cargo(guild, nome)
             if not cargo:
                 return f"Não achei o cargo {nome}."
-            if not pode_agir_sobre(autor, cargo):
-                return "Você não pode apagar esse cargo — ele é maior ou igual ao seu."
+            if not cargo_mexivel(cargo):
+                return "Não posso apagar esse cargo — ele é maior/igual ao seu ou ao meu, ou é cargo do sistema."
             await cargo.delete(reason=f"Apagar, pedido por {autor}")
             return f"Cargo {nome} apagado ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
@@ -659,8 +789,11 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
                 return f"Não achei o cargo {nome}."
             if not membro:
                 return "Não achei esse membro. Marca ele com @ na mensagem."
-            if not pode_agir_sobre(autor, cargo) or not pode_agir_sobre(autor, membro):
-                return "Você não pode dar/tirar esse cargo — ele é maior ou igual ao seu, ou a pessoa tem cargo maior que o seu."
+            if not cargo_mexivel(cargo) or not pode_agir_sobre(autor, membro):
+                return "Não posso dar/tirar esse cargo — ele é maior/igual ao seu ou ao meu, ou a pessoa tem cargo maior que o seu."
+            perigosas = cargo.permissions.administrator or cargo.permissions.manage_guild or cargo.permissions.manage_roles or cargo.permissions.manage_channels or cargo.permissions.ban_members or cargo.permissions.kick_members
+            if acao == "dar_cargo" and perigosas and autor.id != guild.owner_id and not autor.guild_permissions.administrator:
+                return "Cargo com permissão forte só o dono/Administrador pode mandar dar 🙂"
             if acao == "dar_cargo":
                 await membro.add_roles(cargo, reason=f"Pedido por {autor}")
                 return f"Cargo {cargo.mention} dado para {membro.mention} ✅"
@@ -1169,10 +1302,39 @@ ultimo_efeito = {}  # anti-spam de efeitos: user_id -> timestamp (5s)
 
 # Vozes e tons dos áudios (config "voz" e "tom" no config.json).
 VOZES = {
-    "antonio": ("pt-BR-AntonioNeural", "masculina"),
-    "francisca": ("pt-BR-FranciscaNeural", "feminina"),
-    "thalita": ("pt-BR-ThalitaNeural", "feminina"),
+    "auto": ("pt-BR-AntonioNeural", "o bot escolhe pelo momento", None, None),
+    "antonio": ("pt-BR-AntonioNeural", "masculina", None, None),
+    "francisca": ("pt-BR-FranciscaNeural", "feminina", None, None),
+    "thalita": ("pt-BR-ThalitaNeural", "feminina", None, None),
+    "narrador": ("pt-BR-AntonioNeural", "narrador grave e calmo", "-8Hz", "-10%"),
+    "streamer": ("pt-BR-AntonioNeural", "animado estilo streamer", "+8Hz", "+15%"),
+    "terror": ("pt-BR-AntonioNeural", "grave, lento e sombrio", "-25Hz", "-25%"),
+    "robo": ("pt-BR-FranciscaNeural", "robótico e pausado", "-5Hz", "-5%"),
+    "grave": ("pt-BR-AntonioNeural", "bem grave", "-20Hz", "-5%"),
+    "agudo": ("pt-BR-ThalitaNeural", "bem agudo", "+25Hz", "+10%"),
+    "calma": ("pt-BR-FranciscaNeural", "calma e suave", "-5Hz", "-15%"),
+    "animada": ("pt-BR-ThalitaNeural", "animada e rápida", "+10Hz", "+15%"),
 }
+
+
+def _escolher_perfil_voz(texto):
+    """Nome do preset de voz para este áudio. No auto, escolhe pelo clima
+    do texto/modo — estilo genérico, nunca clone da voz de uma pessoa."""
+    if config.get("terror"):
+        return "terror"
+    atual = str(config.get("voz", "antonio")).lower()
+    if atual in VOZES and atual != "auto":
+        return atual
+    baixo = _normalizar_texto(texto)
+    if any(p in baixo for p in ("terror", "medo", "assombra", "fantasma", "escuro", "morte", "sombra")):
+        return "terror"
+    if any(p in baixo for p in ("parabens", "festa", "kkkk", "vitoria", "ganhou", "bora jogar")):
+        return "animada"
+    if any(p in baixo for p in ("atencao", "aviso", "regras", "anuncio", "evento")):
+        return "narrador"
+    if any(p in baixo for p in ("calma", "respira", "boa noite", "descansa")):
+        return "calma"
+    return "antonio"
 TONS = {"grave": "-12Hz", "normal": "+0Hz", "agudo": "+12Hz"}
 
 _TAXA_EFEITO = 22050  # Hz dos efeitos sonoros (WAV mono 16-bit)
@@ -1302,9 +1464,11 @@ def _tts_bytes(texto):
         import edge_tts
 
         async def _gerar_edge():
-            voz = VOZES.get(config.get("voz", "antonio"), VOZES["antonio"])[0]
-            tom = config.get("tom", "+0Hz")
-            comm = edge_tts.Communicate(texto, voice=voz, pitch=tom)
+            perfil = VOZES[_escolher_perfil_voz(texto)]
+            voz = perfil[0]
+            tom = perfil[2] or config.get("tom", "+0Hz")
+            velocidade = perfil[3] or "+0%"
+            comm = edge_tts.Communicate(texto, voice=voz, pitch=tom, rate=velocidade)
             buf = io.BytesIO()
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
@@ -1568,6 +1732,11 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                       "Você também pode mandar figurinha/GIF com palavrão quando combinar "
                       "(termina a resposta com [GIF: palavrão]), mas nunca conteúdo +18."],
         })
+    if config.get("terror"):
+        contexto.append({
+            "role": "user",
+            "parts": ["MODO TERROR LIGADO: fala em clima de suspense, frases curtas, pausas com reticências, humor sombrio leve. Sem gore detalhado, sem ameaça de verdade contra pessoa real, sem humilhar ninguém. Se a pessoa disser que ficou com medo ou pedir pra parar, sai do personagem e responde normal e acolhedor."],
+        })
     # Memórias salvas entram no contexto, para a IA lembrar delas.
     mem = texto_memorias(pergunta)
     if mem:
@@ -1691,8 +1860,10 @@ async def postar_painel_setup(guild, canal):
             "🎫 **Tickets** — configura o sistema de tickets (parceria, suporte, etc.)\n"
             "😂 **Memes da IA** — liga/desliga os memes e GIFs que a IA manda\n"
             "🔊 **Modo** — a IA responde falando (áudio) ou escrevendo (mensagem)\n"
-            "🎙️ **Voz** — muda a voz dos áudios (antonio/francisca/thalita)\n"
-            "🎵 **Tom** — muda o tom da voz (grave/normal/agudo)"
+            "🎙️ **Voz** — muda a voz/estilo dos áudios (auto escolhe pelo momento)\n"
+            "🎵 **Tom** — muda o tom da voz (grave/normal/agudo)\n"
+            "👻 **Terror** — liga/desliga o modo terror da IA e da voz\n"
+            "👀 **Vigia** — o bot verifica canais/cargos/permissões e avisa problema"
         ),
         color=discord.Color.purple(),
     )
@@ -2243,6 +2414,32 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(label="👻 Terror", style=discord.ButtonStyle.secondary, custom_id="setup_terror")
+    async def terror(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        ligado = not config.get("terror", False)
+        config["terror"] = ligado
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            "👻 Modo TERROR ligado... agora eu falo em clima de suspense e a voz fica grave e lenta." if ligado else "Modo terror desligado 🙂 voltei ao normal.",
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="👀 Vigia", style=discord.ButtonStyle.secondary, custom_id="setup_vigia")
+    async def vigia(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        ligado = not config.get("vigia_ativo", True)
+        config["vigia_ativo"] = ligado
+        if ligado:
+            config["vigia_canal_id"] = interaction.channel_id
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            "👀 Vigia ligado — verifico canais, cargos e permissões a cada 5 minutos e aviso aqui se algo quebrar." if ligado else "👀 Vigia desligado.",
+            ephemeral=True,
+        )
+
     @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary, custom_id="setup_tickets")
     async def tickets(self, interaction, button):
         if not await self._checar(interaction):
@@ -2472,6 +2669,9 @@ async def on_ready():
     if not getattr(bot, "_loop_agendamentos_iniciado", False):
         bot._loop_agendamentos_iniciado = True
         asyncio.create_task(_loop_agendamentos())
+    if not getattr(bot, "_loop_vigia_iniciado", False):
+        bot._loop_vigia_iniciado = True
+        asyncio.create_task(_loop_vigia())
     if not getattr(bot, "_views_persistentes_registradas", False):
         bot._views_persistentes_registradas = True
         bot.add_view(PainelTicketView())
@@ -2655,7 +2855,7 @@ def texto_ajuda():
         "\n**🎮 Diversão:**\n"
         "`!abracar @user` `!beijar @user` `!cafune @user` `!cocegas @user` `!soco @user` `!tapa @user`\n"
         "`!ppt <pedra|papel|tesoura>` — contra o bot | `!velha @user` — jogo da velha | `!audio <texto>` — o bot fala o texto e manda como áudio\n"
-        "🎙️ `!voz <antonio|francisca|thalita>` — muda a voz dos áudios | `!tom <grave|normal|agudo>` — muda o tom da voz | `!efeito <nome>` — manda um efeito sonoro: os 10 prontos (aplausos, tambor, sirene, laser, apito, sino, erro, vitoria, triste, airhorn) ou pesquisa qualquer um na web (ex: `!efeito tiro`) — `!efeito yt <termo>` pesquisa direto no YouTube | `!audio <texto> | <efeito>` — áudio com efeito no final — voz e tom também trocam no painel `!setup` (botões 🎙️ Voz e 🎵 Tom)\n"        "\n**🛡️ Moderação extra:**\n"
+        "🎙️ `!voz <auto|antonio|francisca|thalita|narrador|streamer|terror|robo|grave|agudo|calma|animada>` — muda a voz/estilo dos áudios (auto escolhe pelo momento) | `!tom <grave|normal|agudo>` — muda o tom da voz | `!efeito <nome>` — manda um efeito sonoro: os 10 prontos (aplausos, tambor, sirene, laser, apito, sino, erro, vitoria, triste, airhorn) ou pesquisa qualquer um na web (ex: `!efeito tiro`) — `!efeito yt <termo>` pesquisa direto no YouTube | `!audio <texto> | <efeito>` — áudio com efeito no final — voz e tom também trocam no painel `!setup` (botões 🎙️ Voz e 🎵 Tom)\n"        "\n**🛡️ Moderação extra:**\n"
         "`!unban <id>` `!unmute @user` `!dar_cargo_todos @cargo` `!tirar_cargo_todos @cargo` `!say <texto>` `!limpar <n>` `!apagar` — apaga a mensagem respondida, a última de um player ou as últimas N (só staff)\n"
         "`!filtro on|off` — liga/desliga o filtro que apaga mensagens com palavrão | `!palavrao <palavra>` adiciona palavra proibida | `!palavroes` lista | `!tirar_palavrao <palavra>` tira (só staff)\n"
         "\n**🎫 Tickets:**\n"
@@ -2669,7 +2869,8 @@ def texto_ajuda():
         "📺 Memes só vão no chat de mídia — escolhe ele com `!canal_midia #canal` (ou crio um canal chamado mídia). GIF pode em qualquer chat 🙂\n"
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"
-        "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
+        "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"
+        "👻 `!terror on|off` — modo terror: suspense na conversa e voz grave/lenta (só staff) | 👀 `!vigia on|off|status` — o bot verifica canais/cargos/permissões a cada 5 min e avisa problema (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
         "Todos os comandos também funcionam com `/` 🙂\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -2681,7 +2882,7 @@ def texto_ajuda():
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n"
         "`!wiki` — wiki com todos os comandos, por categoria | `!wiki <comando>` mostra os detalhes de um comando\n"
-        "Todos os 94 comandos também funcionam com `/` — digita `/` no chat pra ver a lista completa.\n\n"
+        "Todos os 96 comandos também funcionam com `/` — digita `/` no chat pra ver a lista completa.\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
         "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
         "Parceria só é aceita com no mínimo 50 membros no servidor."
@@ -2690,7 +2891,7 @@ def texto_ajuda():
 
 # --- Wiki (!wiki / /wiki) ---------------------------------------------------
 # Uma só fonte de verdade: cada comando aparece em exatamente uma categoria.
-# "quem" usa as mesmas permissões do !ajuda/README. Todos os 94 comandos
+# "quem" usa as mesmas permissões do !ajuda/README. Todos os 96 comandos
 # existem com ! e com /.
 _ACENTOS = str.maketrans(
     "áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ", "aaaaeeioooucAAAAEEIOOOUC"
@@ -2756,7 +2957,7 @@ WIKI_CATEGORIAS = [
         {"nome": "google", "uso": "!google <termo>", "desc": "Pesquisa na web e manda os 3 primeiros resultados", "quem": "Todo mundo", "slash": True},
         {"nome": "foto", "uso": "!foto <descrição>", "desc": "Gera uma foto/imagem com IA", "quem": "Só Administrador", "slash": True},
         {"nome": "audio", "uso": "!audio <texto>", "desc": "O bot fala o texto e manda como áudio", "quem": "Todo mundo", "slash": True},
-        {"nome": "voz", "uso": "!voz <antonio|francisca|thalita>", "desc": "Muda a voz dos áudios da IA", "quem": "Staff", "slash": True},
+        {"nome": "voz", "uso": "!voz <auto|antonio|francisca|thalita|narrador|streamer|terror|robo|grave|agudo|calma|animada>", "desc": "Muda a voz/estilo dos áudios; auto escolhe pelo momento", "quem": "Staff", "slash": True},
         {"nome": "tom", "uso": "!tom <grave|normal|agudo>", "desc": "Muda o tom (grave/normal/agudo) da voz", "quem": "Staff", "slash": True},
         {"nome": "efeito", "uso": "!efeito <nome> | !efeito yt <termo>", "desc": "Manda um efeito sonoro — pronto, da web ou do YouTube", "quem": "Todo mundo", "slash": True},
         {"nome": "calc", "uso": "!calc <conta>", "desc": "Calcula uma conta", "quem": "Todo mundo", "slash": True},
@@ -2797,6 +2998,8 @@ WIKI_CATEGORIAS = [
         {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": True},
         {"nome": "xingar", "uso": "!xingar on|off|livre", "desc": "Liga ou desliga o modo xingar da IA", "quem": "Só o dono", "slash": True},
         {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": True},
+        {"nome": "terror", "uso": "!terror on|off", "desc": "Modo terror: suspense na conversa e voz grave/lenta", "quem": "Staff", "slash": True},
+        {"nome": "vigia", "uso": "!vigia on|off|status", "desc": "Verifica canais, cargos e permissões e avisa problema", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @everyone revive", "desc": "Agenda uma mensagem para uma hora", "quem": "Staff", "slash": True},
@@ -3633,6 +3836,46 @@ async def modo_cmd(ctx, estado: str = ""):
         await ctx.send(f"Modo atual: {'ÁUDIO 🔊' if atual == 'audio' else 'MENSAGEM 💬'} — usa `!modo audio` ou `!modo mensagem` (ou troca no painel `!setup`, botão 🔊 Modo)")
 
 
+@bot.command(name="terror")
+@commands.has_permissions(manage_guild=True)
+async def terror_cmd(ctx, estado: str = ""):
+    """!terror on|off — modo terror da IA e da voz (só staff)."""
+    estado = estado.strip().lower()
+    if estado in ("on", "ligar", "ligado", "sim"):
+        config["terror"] = True
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("👻 Modo TERROR ligado... agora eu falo em clima de suspense e a voz fica grave e lenta. Testa com `!audio quem está aí?`")
+    elif estado in ("off", "desligar", "desligado", "não", "nao"):
+        config["terror"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("Modo terror desligado 🙂 voltei ao normal.")
+    else:
+        await ctx.send(f"Modo terror: {'ligado 👻' if config.get('terror') else 'desligado'} — usa `!terror on` ou `!terror off`")
+
+
+@bot.command(name="vigia")
+@commands.has_permissions(manage_guild=True)
+async def vigia_cmd(ctx, estado: str = ""):
+    """!vigia on|off|status — verificação contínua do servidor (só staff)."""
+    estado = estado.strip().lower()
+    if estado in ("on", "ligar", "ligado", "sim"):
+        config["vigia_ativo"] = True
+        config["vigia_canal_id"] = ctx.channel.id
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("👀 Vigia ligado — verifico canais, cargos, permissões e configurações a cada 5 minutos e aviso neste canal se algo quebrar.")
+    elif estado in ("off", "desligar", "desligado", "não", "nao"):
+        config["vigia_ativo"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("👀 Vigia desligado.")
+    else:
+        problemas = _problemas_servidor(ctx.guild)
+        estado_txt = "ligado" if config.get("vigia_ativo", True) else "desligado"
+        if problemas:
+            await ctx.send(f"👀 Vigia {estado_txt}. Achei {len(problemas)} problema(s):\n" + "\n".join(f"• {p}" for p in problemas[:10]))
+        else:
+            await ctx.send(f"👀 Vigia {estado_txt}. Verifiquei agora: canais, cargos, permissões e configurações principais estão ok ✅")
+
+
 @bot.command(name="memes_ia")
 @commands.has_permissions(manage_guild=True)
 async def memes_ia_cmd(ctx, estado: str = ""):
@@ -4315,6 +4558,89 @@ def _parse_quando(texto):
     return quando
 
 
+def _problemas_servidor(guild):
+    """Verificação de saúde do servidor: permissões do bot, canal de
+    memória e referências salvas na config que podem ter quebrado."""
+    problemas = []
+    if guild is None or guild.me is None:
+        return ["não consegui ver o servidor"]
+    perms = guild.me.guild_permissions
+    faltando = []
+    for nome, ok in (("Gerenciar Canais", perms.manage_channels),
+                     ("Gerenciar Cargos", perms.manage_roles),
+                     ("Gerenciar Mensagens", perms.manage_messages),
+                     ("Enviar Mensagens", perms.send_messages),
+                     ("Inserir Links", perms.embed_links),
+                     ("Adicionar Reações", perms.add_reactions)):
+        if not ok and not perms.administrator:
+            faltando.append(nome)
+    if faltando:
+        problemas.append("faltam permissões pro bot: " + ", ".join(faltando))
+    if discord.utils.get(guild.text_channels, name=CANAL_MEMORIA_NOME) is None:
+        problemas.append(f"canal de memória #{CANAL_MEMORIA_NOME} não existe")
+    for chave, rotulo in (("canal_setup_id", "canal de setup"), ("canal_midia_id", "canal de mídia"),
+                          ("welcome_canal_id", "canal de boas-vindas"), ("vigia_canal_id", "canal do vigia")):
+        canal_id = config.get(chave)
+        if canal_id and guild.get_channel(canal_id) is None:
+            problemas.append(f"{rotulo} configurado não existe mais")
+    bump_cfg = config.get("bump_lembrete") or {}
+    if bump_cfg.get("ativo") and bump_cfg.get("canal_id") and guild.get_channel(bump_cfg["canal_id"]) is None:
+        problemas.append("canal do lembrete de bump não existe mais")
+    autorole_id = config.get("autorole_id")
+    if autorole_id:
+        cargo = guild.get_role(autorole_id)
+        if cargo is None:
+            problemas.append("cargo automático (autorole) não existe mais")
+        elif cargo.managed or cargo >= guild.me.top_role:
+            problemas.append("cargo automático está acima do cargo do bot ou é do sistema")
+    cfg_ticket = config_ticket()
+    if cfg_ticket.get("canal_painel_id") and guild.get_channel(cfg_ticket["canal_painel_id"]) is None:
+        problemas.append("canal do painel de tickets não existe mais")
+    if cfg_ticket.get("cargo_suporte_id") and guild.get_role(cfg_ticket["cargo_suporte_id"]) is None:
+        problemas.append("cargo de suporte dos tickets não existe mais")
+    nomes = {}
+    for canal in guild.text_channels:
+        nomes.setdefault(_chave_nome_discord(canal.name), []).append(canal.name)
+    duplicados = [v[0] for v in nomes.values() if len(v) > 1]
+    if duplicados:
+        problemas.append("canais de texto com nome duplicado: " + ", ".join(duplicados[:5]))
+    return problemas
+
+
+async def _loop_vigia():
+    """Fica verificando o servidor a cada 5 minutos e avisa a staff
+    só quando o estado muda (sem spam). Recria o canal de memória."""
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            if config.get("vigia_ativo", True):
+                guild = bot.get_guild(GUILD_OFICIAL_ID)
+                if guild is not None:
+                    if discord.utils.get(guild.text_channels, name=CANAL_MEMORIA_NOME) is None:
+                        try:
+                            await _canal_memoria(guild, criar=True)
+                            _agendar_snapshot_memoria(2)
+                            print("Vigia: canal de memória recriado")
+                        except Exception as erro:
+                            print(f"Vigia: não consegui recriar canal de memória: {erro}")
+                    problemas = _problemas_servidor(guild)
+                    assinatura = " | ".join(problemas)
+                    if assinatura != config.get("vigia_ultimo_status", ""):
+                        canal_id = config.get("vigia_canal_id") or config.get("canal_setup_id")
+                        canal = guild.get_channel(canal_id) if canal_id else None
+                        if canal is not None:
+                            if problemas:
+                                await canal.send("👀 **Vigia do Brasil Origins** achei problema(s):\n" + "\n".join(f"• {p}" for p in problemas[:10]))
+                            elif config.get("vigia_ultimo_status"):
+                                await canal.send("👀 **Vigia do Brasil Origins:** os problemas foram resolvidos ✅")
+                        print(f"Vigia: {len(problemas)} problema(s)")
+                        config["vigia_ultimo_status"] = assinatura
+                        salvar_json(ARQUIVO_CONFIG, config)
+        except Exception as erro:
+            print(f"Erro no loop do vigia: {erro}")
+        await asyncio.sleep(300)
+
+
 async def _loop_agendamentos():
     await bot.wait_until_ready()
     while not bot.is_closed():
@@ -4640,6 +4966,34 @@ async def executar_apagar_natural(guild, autor, pergunta, canal, mensagem=None):
     return f"🗑️ Apaguei a mensagem de {alvo.author.display_name}."
 
 
+async def executar_config_natural(guild, autor, pergunta, canal):
+    """'Ativa o modo terror', 'usa voz de streamer', 'liga o vigia'.
+    Só staff (Gerenciar Servidor). Devolve texto ou None."""
+    baixo = _normalizar_texto(pergunta)
+    quer_terror = "terror" in baixo and any(p in baixo for p in ("ativa", "liga", "desativa", "desliga", "modo terror"))
+    quer_vigia = "vigia" in baixo and any(p in baixo for p in ("ativa", "liga", "desativa", "desliga", "verifica"))
+    m_voz = re.search(r"voz\s+(?:de\s+|do\s+|da\s+)?(auto|narrador|streamer|terror|robo|grave|agudo|calma|animada|antonio|francisca|thalita)\b", baixo)
+    if not (quer_terror or quer_vigia or m_voz):
+        return None
+    if not (autor.id == guild.owner_id or autor.guild_permissions.manage_guild):
+        return "Só a staff pode mudar modo terror, voz e vigia 🙂"
+    desligar = any(p in baixo for p in ("desativa", "desliga", "para", "sai"))
+    if quer_terror:
+        config["terror"] = not desligar
+        salvar_json(ARQUIVO_CONFIG, config)
+        return "👻 Modo TERROR ligado... suspense na conversa e voz grave e lenta." if config["terror"] else "Modo terror desligado 🙂 voltei ao normal."
+    if quer_vigia:
+        config["vigia_ativo"] = not desligar
+        if config["vigia_ativo"]:
+            config["vigia_canal_id"] = canal.id
+        salvar_json(ARQUIVO_CONFIG, config)
+        return "👀 Vigia ligado — verifico o servidor a cada 5 minutos e aviso aqui se algo quebrar." if config["vigia_ativo"] else "👀 Vigia desligado."
+    nome = m_voz.group(1)
+    config["voz"] = nome
+    salvar_json(ARQUIVO_CONFIG, config)
+    return f"🎙️ Voz mudada para {nome} ({VOZES[nome][1]}) — testa com `!audio oi` 🙂"
+
+
 async def executar_aprendizado_natural(guild, autor, pergunta, canal):
     """'Aprende que...', 'ensina que...', 'o certo é...', 'me chama de...'.
 
@@ -4916,6 +5270,10 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     if feito:
         await ctx.send(feito)
         return
+    feito = await executar_config_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
+    if feito:
+        await ctx.send(feito)
+        return
     # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
     async with ctx.typing():
         feito = await executar_marcar_natural(ctx.guild, ctx.author, pergunta, ctx.channel, ctx.message)
@@ -5108,6 +5466,10 @@ async def on_message(message):
             await message.channel.send(feito)
             return
         feito = await executar_aprendizado_natural(message.guild, message.author, pergunta, message.channel)
+        if feito:
+            await message.channel.send(feito)
+            return
+        feito = await executar_config_natural(message.guild, message.author, pergunta, message.channel)
         if feito:
             await message.channel.send(feito)
             return
@@ -5518,16 +5880,16 @@ async def audio_cmd(ctx, *, texto: str = ""):
 @bot.command(name="voz")
 @commands.has_permissions(manage_guild=True)
 async def voz_cmd(ctx, nome: str = ""):
-    """!voz <antonio|francisca|thalita> — muda a voz dos áudios (só staff)."""
-    nome = nome.strip().lower()
+    """!voz <auto|estilo> — muda a voz/estilo dos áudios (só staff)."""
+    nome = _normalizar_texto(nome.strip())
     if nome in VOZES:
         config["voz"] = nome
         salvar_json(ARQUIVO_CONFIG, config)
         await ctx.send(f"🎙️ Voz mudada para {nome} ({VOZES[nome][1]}) — testa com `!audio oi` 🙂")
     else:
         atual = config.get("voz", "antonio")
-        opcoes = ", ".join(f"{n} ({d})" for n, (_, d) in VOZES.items())
-        await ctx.send(f"Voz atual: {atual} — opções: {opcoes} — ex: `!voz francisca`")
+        opcoes = ", ".join(f"{n} ({v[1]})" for n, v in VOZES.items())
+        await ctx.send(f"Voz atual: {atual} — opções: {opcoes} — ex: `!voz auto` ou `!voz streamer`. Não clono a voz exata de youtuber/player; são estilos genéricos.")
 
 
 @bot.command(name="tom")
@@ -5588,7 +5950,7 @@ async def google_cmd(ctx, *, termo: str = ""):
 
 
 # --- Comandos slash (/) -----------------------------------------------------
-# Todos os 94 comandos existem com ! e com /. As versões slash chamam o
+# Todos os 96 comandos existem com ! e com /. As versões slash chamam o
 # mesmo handler do prefixo, para não divergirem de comportamento nem de
 # permissão. O contexto abaixo adapta a interação para o formato que os
 # handlers já usam (ctx.author/guild/channel/send/typing/message).
@@ -5926,6 +6288,16 @@ async def slash_xingar(interaction: discord.Interaction, estado: Literal["on", "
 async def slash_modo(interaction: discord.Interaction, estado: Literal["audio", "mensagem"] | None = None):
     await _executar_comando_slash(interaction, "modo", estado=estado or "")
 
+@bot.tree.command(name="terror", description="Modo terror: suspense na conversa e voz grave/lenta")
+@discord.app_commands.describe(estado="Opção")
+async def slash_terror(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None):
+    await _executar_comando_slash(interaction, "terror", estado=estado or "")
+
+@bot.tree.command(name="vigia", description="Verifica canais, cargos e permissões e avisa problema")
+@discord.app_commands.describe(estado="Opção")
+async def slash_vigia(interaction: discord.Interaction, estado: Literal["on", "off", "status"] | None = None):
+    await _executar_comando_slash(interaction, "vigia", estado=estado or "")
+
 @bot.tree.command(name="memes_ia", description="Liga ou desliga os memes que a IA manda")
 @discord.app_commands.describe(estado="Opção")
 async def slash_memes_ia(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None):
@@ -6177,7 +6549,7 @@ async def slash_audio(interaction: discord.Interaction, texto: str, efeito: str 
 
 @bot.tree.command(name="voz", description="Muda a voz dos áudios da IA")
 @discord.app_commands.describe(nome="Nome")
-async def slash_voz(interaction: discord.Interaction, nome: Literal["antonio", "francisca", "thalita"] | None = None):
+async def slash_voz(interaction: discord.Interaction, nome: Literal["auto", "antonio", "francisca", "thalita", "narrador", "streamer", "terror", "robo", "grave", "agudo", "calma", "animada"] | None = None):
     await _executar_comando_slash(interaction, "voz", nome=nome or "")
 
 @bot.tree.command(name="tom", description="Muda o tom (grave/normal/agudo) da voz")
@@ -6199,6 +6571,7 @@ async def slash_google(interaction: discord.Interaction, termo: str):
 # handler continua valendo). Comandos de dono/admin usam Administrator.
 _PERMISSOES_SLASH = {
     "setup": "manage_guild", "canal_midia": "manage_guild", "modo": "manage_guild",
+    "terror": "manage_guild", "vigia": "manage_guild",
     "memes_ia": "manage_guild", "aprendizado": "manage_guild",
     "esquecer_aprendizado": "manage_guild", "audit": "manage_guild",
     "ticket_limpar": "manage_guild", "saudacao": "manage_guild", "atender": "manage_guild",
