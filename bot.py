@@ -686,9 +686,97 @@ async def interpretar_pedido_admin(pergunta, canal_atual=None):
         return {"acao": "nenhuma"}
 
 
+
+EMOJIS_CANAL = [
+    (("boas-vindas", "bem-vindo", "welcome"), "👋"),
+    (("regras", "regra"), "📜"),
+    (("avisos", "aviso", "anuncios", "anuncio", "novidades"), "📢"),
+    (("midia", "fotos", "foto", "imagens", "clips"), "📷"),
+    (("memes", "meme"), "😂"),
+    (("parceria", "parcerias"), "🤝"),
+    (("suporte", "ajuda"), "🛠️"),
+    (("denuncia", "denuncias"), "🚨"),
+    (("ticket", "tickets"), "🎫"),
+    (("staff", "equipe", "admin", "administracao"), "🛡️"),
+    (("vip", "premium"), "⭐"),
+    (("loja", "shop", "comprar"), "🛒"),
+    (("eventos", "evento", "sorteio", "sorteios"), "🎉"),
+    (("musica", "musicas"), "🎵"),
+    (("jogos", "jogo", "games", "game"), "🎮"),
+    (("minecraft", "servidor", "smp", "ip"), "⛏️"),
+    (("economia", "coins", "dinheiro"), "💰"),
+    (("sugestoes", "sugestao", "ideias"), "💡"),
+    (("comandos", "comando", "bot"), "🤖"),
+    (("youtube", "videos", "video"), "▶️"),
+    (("site", "links", "link"), "🌐"),
+    (("brasil", "br"), "🇧🇷"),
+    (("chat", "conversa", "geral", "bate-papo"), "💬"),
+    (("voz", "call", "chamada"), "🔊"),
+]
+
+
+def _nome_bonito_canal(nome_atual, tipo="text"):
+    """'chat-br' -> '🇧🇷┃chat-br'; já bonito continua igual (não duplica emoji)."""
+    base = nome_atual.strip()
+    # Tira prefixo antigo de emoji/separador para não empilhar.
+    base_limpo = re.sub(r"^[^\wÀ-ÿ]+[┃|・·-]*", "", base).strip("┃|・·- ")
+    if not base_limpo:
+        base_limpo = base
+    chave = _normalizar_texto(base_limpo).replace("_", "-").replace(" ", "-")
+    emoji = "✨"
+    m_emoji = re.match(r"^([^\wÀ-ÿ\s┃|・·-]{1,4})", base)
+    if m_emoji and any(ord(c) > 8000 for c in m_emoji.group(1)):
+        emoji = m_emoji.group(1)
+        return (f"{emoji}┃{base_limpo}" if tipo == "voice" else f"{emoji}┃{chave}")[:100]
+    for palavras, em in EMOJIS_CANAL:
+        if any(palavra in chave.split("-") or palavra == chave for palavra in palavras):
+            emoji = em
+            break
+    if tipo == "voice":
+        bonito = f"{emoji}┃{base_limpo}"
+    else:
+        bonito = f"{emoji}┃{chave}"[:100]
+    return bonito
+
+
+async def _embelezar_todos_canais(guild, autor):
+    renomeados, ja_bonitos, falhou = [], 0, []
+    for canal in sorted(guild.channels, key=lambda c: (c.position, c.id)):
+        if isinstance(canal, discord.CategoryChannel):
+            continue
+        if canal.name in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME) or canal.name.startswith("ticket-"):
+            continue
+        novo = _nome_bonito_canal(canal.name, str(canal.type))
+        if novo == canal.name:
+            ja_bonitos += 1
+            continue
+        try:
+            antigo = canal.name
+            await canal.edit(name=novo, reason=f"Nomes bonitos pedido por {autor}")
+            renomeados.append(f"#{antigo} → #{novo}")
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            falhou.append(f"#{canal.name} ({erro})")
+    partes = [f"✨ Pronto! Renomeei **{len(renomeados)} chat(s)** pra deixar mais bonito."]
+    if renomeados:
+        partes.append("\n".join(renomeados[:25]))
+    if ja_bonitos:
+        partes.append(f"{ja_bonitos} já estavam bonitos.")
+    if falhou:
+        partes.append("Não consegui mexer nestes (permissão/hierarquia): " + ", ".join(falhou[:10]))
+    partes.append("Não mexi no canal da minha memória, no de backup nem nos tickets.")
+    return "\n".join(partes)
+
+
 async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
+    # "refaz o nome de todos os chats pra deixar mais bonitos" — todos de uma vez.
+    if ("todos" in texto_baixo and any(p in texto_baixo for p in ("chat", "canal", "canais"))
+            and any(p in texto_baixo for p in ("nome", "bonito", "bonitos", "refaz", "renomeia", "muda", "arruma", "organiza", "embelez"))):
+        if not pode_administrar(autor, "renomear_canal"):
+            return "Só quem tem Gerenciar Canais (ou Administrador) pode pedir pra renomear todos os chats 🙂"
+        return await _embelezar_todos_canais(guild, autor)
     if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
         return None
     if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento")):
@@ -2907,6 +2995,14 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(label="✨ Nomes bonitos", style=discord.ButtonStyle.secondary, custom_id="setup_nomes_bonitos")
+    async def nomes_bonitos_btn(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
+        resultado = await _embelezar_todos_canais(interaction.guild, interaction.user)
+        await interaction.followup.send(resultado[:1900], ephemeral=True)
+
     @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary, custom_id="setup_tickets")
     async def tickets(self, interaction, button):
         if not await self._checar(interaction):
@@ -3479,6 +3575,7 @@ WIKI_CATEGORIAS = [
         {"nome": "backup", "uso": "!backup", "desc": "Backup de todos os chats, cargos e últimas 100 mensagens de cada chat, salvo em canal privado", "quem": "Staff", "slash": True},
         {"nome": "restaurar_backup", "uso": "!restaurar_backup confirmar", "desc": "Recria categorias, cargos e canais que faltam do último backup (não apaga nada)", "quem": "Staff", "slash": True},
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
+        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
@@ -6202,6 +6299,14 @@ async def restaurar_backup_cmd(ctx, confirmar: str = ""):
         await ctx.send(await _restaurar_backup(ctx.guild))
 
 
+@bot.command(name="nomes_bonitos")
+@commands.has_permissions(manage_channels=True)
+async def nomes_bonitos_cmd(ctx):
+    """!nomes_bonitos — renomeia todos os chats com emoji pra deixar bonito (só staff)."""
+    async with ctx.typing():
+        await ctx.send(await _embelezar_todos_canais(ctx.guild, ctx.author))
+
+
 @bot.command(name="antiraid")
 @commands.has_permissions(manage_guild=True)
 async def antiraid_cmd(ctx, estado: str = ""):
@@ -7296,6 +7401,10 @@ async def slash_backup(interaction: discord.Interaction):
 async def slash_restaurar_backup(interaction: discord.Interaction, confirmar: str = ''):
     await _executar_comando_slash(interaction, "restaurar_backup", confirmar=confirmar)
 
+@bot.tree.command(name="nomes_bonitos", description="Renomeia todos os chats com emoji pra deixar bonito")
+async def slash_nomes_bonitos(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "nomes_bonitos")
+
 @bot.tree.command(name="antiraid", description="Protecao contra raid e spam")
 @discord.app_commands.describe(estado="Opção")
 async def slash_antiraid(interaction: discord.Interaction, estado: Literal["on", "off", "status"] | None = None):
@@ -7575,7 +7684,7 @@ async def slash_google(interaction: discord.Interaction, termo: str):
 _PERMISSOES_SLASH = {
     "setup": "manage_guild", "canal_midia": "manage_guild", "modo": "manage_guild",
     "terror": "manage_guild", "vigia": "manage_guild", "backup": "manage_guild",
-    "restaurar_backup": "manage_guild", "antiraid": "manage_guild",
+    "restaurar_backup": "manage_guild", "antiraid": "manage_guild", "nomes_bonitos": "manage_channels",
     "memes_ia": "manage_guild", "aprendizado": "manage_guild",
     "esquecer_aprendizado": "manage_guild", "audit": "manage_guild",
     "ticket_limpar": "manage_guild", "saudacao": "manage_guild", "atender": "manage_guild",

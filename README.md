@@ -182,3 +182,5 @@ colocando o `DISCORD_TOKEN` nas variáveis de ambiente do serviço
   responda que eu ajusto o código
 
 - **Backup e anti-raid:** `!backup` (ou botão 💾 Backup no `!setup`, só staff) salva todos os chats (estrutura, permissões, tópico, slowmode), cargos e as últimas 100 mensagens de cada chat num JSON no canal privado `#backup-do-bot` (mantém os 5 mais novos). `!restaurar_backup confirmar` recria categorias/cargos/canais que faltarem, sem apagar nada; mensagens ficam no arquivo (o Discord não deixa repostar como autor original). `!antiraid on|off|status` (botão 🛡️ Anti-raid no setup, ligado por padrão): entrada em massa (5+ contas em 10s) alerta a staff e coloca slowmode de 10s; spam, menção em massa e convite de outro servidor por conta nova têm a mensagem apagada e timeout de 5 min quando possível. Staff/dono são isentos.
+
+- **Nomes bonitos:** `!nomes_bonitos` (botão ✨ no `!setup`, só staff) ou falando "refaz o nome de todos os chats pra deixar mais bonitos" renomeia todos os chats com emoji por tema (ex.: `chat-br` → `🇧🇷┃chat-br`), sem duplicar emoji e sem mexer no canal de memória, no de backup nem nos tickets.
