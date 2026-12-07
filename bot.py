@@ -1833,31 +1833,18 @@ async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
     if not texto:
         return False
     if config.get("terror"):
-        # Voz falhando: texto gaguejado, fragmentos com timbres diferentes
-        # e um glitch sonoro no final.
+        # Voz falhando em UM áudio só: gagueira/cortes no texto, sem
+        # fragmentos nem glitch separados (antes vinham 3 mensagens).
         falhado = _texto_com_falhas(texto[:500])
-        palavras = falhado.split()
-        if len(palavras) > 14:
-            meio = len(palavras) // 2
-            fragmentos = [" ".join(palavras[:meio]), " ".join(palavras[meio:])]
-        else:
-            fragmentos = [falhado]
-        perfis = ["terror", "robo", "grave"]
-        mandou = False
-        for i, fragmento in enumerate(fragmentos):
-            buf = await asyncio.to_thread(_tts_bytes, fragmento, perfis[i % len(perfis)])
-            if buf:
-                await enviar(file=discord.File(buf, filename=f"audio-falha-{i + 1}.mp3"))
-                mandou = True
-            await asyncio.sleep(0.4)
-        glitch = _efeito_bytes("falha")
-        if glitch:
-            await enviar(file=discord.File(glitch, filename="falha.wav"))
+        buf = await asyncio.to_thread(_tts_bytes, falhado, "terror")
+        if not buf:
+            if avisar:
+                await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
+            return False
+        await enviar(file=discord.File(buf, filename="audio-terror.mp3"))
         if efeito:
             await _mandar_efeito(enviar, efeito)
-        if not mandou and avisar:
-            await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
-        return mandou
+        return True
     buf = await asyncio.to_thread(_tts_bytes, texto[:500])
     if not buf:
         if avisar:
