@@ -180,3 +180,5 @@ colocando o `DISCORD_TOKEN` nas variáveis de ambiente do serviço
 - Foto do bot: em **Bot**, no Developer Portal
 - Comandos e respostas: edita o `bot.py` — me fala o que você quer que ele
   responda que eu ajusto o código
+
+- **Backup e anti-raid:** `!backup` (ou botão 💾 Backup no `!setup`, só staff) salva todos os chats (estrutura, permissões, tópico, slowmode), cargos e as últimas 100 mensagens de cada chat num JSON no canal privado `#backup-do-bot` (mantém os 5 mais novos). `!restaurar_backup confirmar` recria categorias/cargos/canais que faltarem, sem apagar nada; mensagens ficam no arquivo (o Discord não deixa repostar como autor original). `!antiraid on|off|status` (botão 🛡️ Anti-raid no setup, ligado por padrão): entrada em massa (5+ contas em 10s) alerta a staff e coloca slowmode de 10s; spam, menção em massa e convite de outro servidor por conta nova têm a mensagem apagada e timeout de 5 min quando possível. Staff/dono são isentos.

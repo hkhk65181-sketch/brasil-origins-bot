@@ -45,6 +45,7 @@ O bot NÃO usa a conta @brasilorigins — ele tem a conta própria dele.
 """
 
 import asyncio
+import io
 import json
 import os
 import re
@@ -53,7 +54,7 @@ import time
 import traceback
 from collections import defaultdict, deque
 from typing import Literal
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord.ext import commands
@@ -2886,6 +2887,26 @@ class PainelSetupView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(label="💾 Backup", style=discord.ButtonStyle.secondary, custom_id="setup_backup")
+    async def backup_btn(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
+        resultado = await _fazer_backup(interaction.guild, interaction.user.display_name)
+        await interaction.followup.send(resultado, ephemeral=True)
+
+    @discord.ui.button(label="🛡️ Anti-raid", style=discord.ButtonStyle.secondary, custom_id="setup_antiraid")
+    async def antiraid_btn(self, interaction, button):
+        if not await self._checar(interaction):
+            return
+        ligado = not config.get("antiraid", True)
+        config["antiraid"] = ligado
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            "🛡️ Anti-raid ligado — entrada em massa, spam, menção em massa e convite de conta nova são barrados." if ligado else "Anti-raid desligado.",
+            ephemeral=True,
+        )
+
     @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary, custom_id="setup_tickets")
     async def tickets(self, interaction, button):
         if not await self._checar(interaction):
@@ -3155,6 +3176,10 @@ async def on_ready():
 async def on_member_join(member):
     """Boas-vindas para quem entrar no servidor."""
     _registrar_pessoa(member)
+    try:
+        await _antiraid_entrada(member)
+    except Exception as erro:
+        print(f"Anti-raid entrada: {erro}")
     # Autorole: dá o cargo automático pra quem entrar.
     autorole_id = config.get("autorole_id")
     if autorole_id:
@@ -3321,7 +3346,7 @@ def texto_ajuda():
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"
         "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"
-        "👻 `!terror classico|ultron|ameaca|off|agora` — 3 modos de terror (clássico, Ultron robô e ameaça de ficção), voz com falhas e ele fala sozinho a cada 3 minutos (só staff) | 👀 `!vigia on|off|status` — o bot verifica canais/cargos/permissões a cada 5 min e avisa problema (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
+        "👻 `!terror classico|ultron|ameaca|off|agora` — 3 modos de terror (clássico, Ultron robô e ameaça de ficção), voz com falhas e ele fala sozinho a cada 3 minutos (só staff) | 👀 `!vigia on|off|status` — verifica canais/cargos/permissões a cada 5 min (só staff) | 💾 `!backup` — backup de todos os chats/cargos/mensagens em canal privado, `!restaurar_backup confirmar` recria o que faltar (só staff) | 🛡️ `!antiraid on|off` — anti-raid e spam (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
         "Todos os comandos também funcionam com `/` 🙂\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -3451,6 +3476,9 @@ WIKI_CATEGORIAS = [
         {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": True},
         {"nome": "terror", "uso": "!terror classico|ultron|ameaca|off|agora", "desc": "3 modos de terror: clássico, Ultron (robô) e ameaça (ficção); voz com falhas e fala sozinho a cada 3 minutos", "quem": "Staff", "slash": True},
         {"nome": "vigia", "uso": "!vigia on|off|status", "desc": "Verifica canais, cargos e permissões e avisa problema", "quem": "Staff", "slash": True},
+        {"nome": "backup", "uso": "!backup", "desc": "Backup de todos os chats, cargos e últimas 100 mensagens de cada chat, salvo em canal privado", "quem": "Staff", "slash": True},
+        {"nome": "restaurar_backup", "uso": "!restaurar_backup confirmar", "desc": "Recria categorias, cargos e canais que faltam do último backup (não apaga nada)", "quem": "Staff", "slash": True},
+        {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
@@ -5983,6 +6011,283 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     await _enviar_resposta_modo(ctx.send, resposta)
 
 
+
+# --- Backup de todos os chats + anti-raid --------------------------------
+CANAL_BACKUP_NOME = "backup-do-bot"
+MARCADOR_BACKUP = "BRASIL_ORIGINS_BACKUP_V1"
+_entradas_recentes = deque(maxlen=50)
+_msgs_recentes = defaultdict(lambda: deque(maxlen=20))
+_antiraid_alerta_em = 0.0
+
+
+async def _canal_backup(guild):
+    canal = discord.utils.get(guild.text_channels, name=CANAL_BACKUP_NOME)
+    if canal is None:
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(read_messages=False),
+            guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True),
+        }
+        canal = await guild.create_text_channel(
+            CANAL_BACKUP_NOME, overwrites=overwrites,
+            topic="Backups do servidor feitos pelo bot Brasil Origins — não apagar.",
+            reason="Guardar backups do servidor",
+        )
+    return canal
+
+
+def _overwrites_json(canal):
+    saida = []
+    for alvo, ow in canal.overwrites.items():
+        permitir, negar = ow.pair()
+        saida.append({
+            "tipo": "cargo" if isinstance(alvo, discord.Role) else "membro",
+            "id": alvo.id, "nome": getattr(alvo, "name", str(alvo.id)),
+            "permitir": permitir.value, "negar": negar.value,
+        })
+    return saida
+
+
+async def _dados_backup(guild, autor_nome, limite_msgs=100):
+    """Estrutura completa + últimas mensagens de cada chat de texto."""
+    canais = []
+    for canal in sorted(guild.channels, key=lambda c: (c.position, c.id)):
+        item = {
+            "id": canal.id, "nome": canal.name, "tipo": str(canal.type),
+            "posicao": canal.position,
+            "categoria": canal.category.name if getattr(canal, "category", None) else None,
+            "topico": getattr(canal, "topic", None),
+            "slowmode": getattr(canal, "slowmode_delay", 0),
+            "nsfw": bool(getattr(canal, "nsfw", False)),
+            "permissoes": _overwrites_json(canal),
+            "mensagens": [],
+        }
+        if isinstance(canal, discord.TextChannel) and canal.name not in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME):
+            try:
+                msgs = []
+                async for msg in canal.history(limit=limite_msgs):
+                    msgs.append({
+                        "autor": msg.author.display_name, "usuario": msg.author.name,
+                        "autor_id": msg.author.id, "bot": bool(msg.author.bot),
+                        "quando": msg.created_at.isoformat(),
+                        "texto": msg.content[:2000],
+                        "anexos": [a.url for a in msg.attachments],
+                    })
+                item["mensagens"] = list(reversed(msgs))
+            except Exception as erro:
+                item["erro_mensagens"] = str(erro)[:200]
+        canais.append(item)
+    cargos = [{
+        "id": c.id, "nome": c.name, "cor": c.color.value, "posicao": c.position,
+        "separado": c.hoist, "mencionavel": c.mentionable,
+        "permissoes": c.permissions.value, "gerenciado": c.managed,
+        "membros": len(c.members),
+    } for c in sorted(guild.roles, key=lambda c: c.position)]
+    return {
+        "versao": 1, "quando": datetime.now().isoformat(), "autor": autor_nome,
+        "servidor": {"id": guild.id, "nome": guild.name, "membros": guild.member_count},
+        "categorias": [c.name for c in sorted(guild.categories, key=lambda c: c.position)],
+        "canais": canais, "cargos": cargos,
+    }
+
+
+async def _fazer_backup(guild, autor_nome):
+    try:
+        dados = await _dados_backup(guild, autor_nome)
+        texto = json.dumps(dados, ensure_ascii=False)
+        canal = await _canal_backup(guild)
+        nome_arquivo = f"backup-{datetime.now().strftime('%Y%m%d-%H%M')}.json"
+        await canal.send(
+            f"{MARCADOR_BACKUP} {dados['quando']} por {autor_nome} — "
+            f"{len(dados['canais'])} canais, {len(dados['cargos'])} cargos, "
+            f"{sum(len(c['mensagens']) for c in dados['canais'])} mensagens salvas.",
+            file=discord.File(io.BytesIO(texto.encode("utf-8")), filename=nome_arquivo),
+        )
+        # Mantém só os 5 backups mais novos.
+        backups = []
+        async for msg in canal.history(limit=50):
+            if msg.author.id == bot.user.id and msg.content.startswith(MARCADOR_BACKUP):
+                backups.append(msg)
+        for antiga in backups[5:]:
+            try:
+                await antiga.delete()
+            except Exception:
+                pass
+        config["ultimo_backup"] = dados["quando"]
+        salvar_json(ARQUIVO_CONFIG, config)
+        return (f"💾 Backup feito: **{len(dados['canais'])} canais**, **{len(dados['cargos'])} cargos** e "
+                f"**{sum(len(c['mensagens']) for c in dados['canais'])} mensagens** salvas no canal privado #{CANAL_BACKUP_NOME}. "
+                "Pra restaurar a estrutura que faltar: `!restaurar_backup confirmar`.")
+    except Exception as erro:
+        print(f"Erro no backup: {erro}")
+        return f"Não consegui fazer o backup agora: {erro}"
+
+
+async def _ultimo_backup(guild):
+    canal = discord.utils.get(guild.text_channels, name=CANAL_BACKUP_NOME)
+    if canal is None:
+        return None
+    async for msg in canal.history(limit=20):
+        if msg.author.id == bot.user.id and msg.content.startswith(MARCADOR_BACKUP):
+            for anexo in msg.attachments:
+                if anexo.filename.endswith(".json"):
+                    return json.loads((await anexo.read()).decode("utf-8"))
+    return None
+
+
+async def _restaurar_backup(guild):
+    """Recria categorias/cargos/canais que faltam. Nunca apaga nada e
+    não finge restaurar mensagem com autor original."""
+    dados = await _ultimo_backup(guild)
+    if not dados:
+        return "Não achei nenhum backup. Faz um com `!backup` primeiro."
+    criados = {"categorias": 0, "cargos": 0, "canais": 0}
+    categorias = {c.name: c for c in guild.categories}
+    for nome in dados.get("categorias", []):
+        if nome not in categorias:
+            categorias[nome] = await guild.create_category(nome, reason="Restaurar backup")
+            criados["categorias"] += 1
+    cargos = {c.name: c for c in guild.roles}
+    for item in dados.get("cargos", []):
+        nome = item.get("nome")
+        if not nome or nome == "@everyone" or nome in cargos or item.get("gerenciado"):
+            continue
+        try:
+            cargos[nome] = await guild.create_role(
+                name=nome, colour=discord.Colour(item.get("cor") or 0),
+                hoist=bool(item.get("separado")), mentionable=bool(item.get("mencionavel")),
+                permissions=discord.Permissions(item.get("permissoes") or 0),
+                reason="Restaurar backup")
+            criados["cargos"] += 1
+        except Exception as erro:
+            print(f"Restaurar cargo {nome}: {erro}")
+    existentes = {(str(c.type), c.name) for c in guild.channels}
+    for item in dados.get("canais", []):
+        nome, tipo = item.get("nome"), item.get("tipo")
+        if not nome or (tipo, nome) in existentes or tipo == "category":
+            continue
+        categoria = categorias.get(item.get("categoria"))
+        try:
+            if tipo == "text":
+                await guild.create_text_channel(nome, category=categoria, topic=item.get("topico"),
+                                                slowmode_delay=item.get("slowmode") or 0,
+                                                nsfw=bool(item.get("nsfw")), reason="Restaurar backup")
+            elif tipo == "voice":
+                await guild.create_voice_channel(nome, category=categoria, reason="Restaurar backup")
+            else:
+                continue
+            criados["canais"] += 1
+        except Exception as erro:
+            print(f"Restaurar canal {nome}: {erro}")
+    return (f"♻️ Restauração pronta: recriei {criados['categorias']} categoria(s), "
+            f"{criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam. "
+            "Nada foi apagado. As mensagens do backup ficam no arquivo JSON (o Discord não deixa repostar como autor original).")
+
+
+@bot.command(name="backup")
+@commands.has_permissions(manage_guild=True)
+async def backup_cmd(ctx):
+    """!backup — backup de todos os chats, cargos e últimas mensagens (só staff)."""
+    async with ctx.typing():
+        await ctx.send(await _fazer_backup(ctx.guild, ctx.author.display_name))
+
+
+@bot.command(name="restaurar_backup")
+@commands.has_permissions(manage_guild=True)
+async def restaurar_backup_cmd(ctx, confirmar: str = ""):
+    """!restaurar_backup confirmar — recria o que faltar do último backup (só staff)."""
+    if confirmar.strip().lower() not in ("confirmar", "sim", "confirmo"):
+        await ctx.send("Isso recria categorias, cargos e canais que faltam do último backup (não apaga nada). Confirma com `!restaurar_backup confirmar`.")
+        return
+    async with ctx.typing():
+        await ctx.send(await _restaurar_backup(ctx.guild))
+
+
+@bot.command(name="antiraid")
+@commands.has_permissions(manage_guild=True)
+async def antiraid_cmd(ctx, estado: str = ""):
+    """!antiraid on|off|status — proteção contra raid e spam (só staff)."""
+    estado = estado.strip().lower()
+    if estado in ("on", "ligar", "ligado"):
+        config["antiraid"] = True
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🛡️ Anti-raid ligado — entrada em massa, spam, menção em massa e convite de conta nova são barrados.")
+    elif estado in ("off", "desligar", "desligado"):
+        config["antiraid"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("Anti-raid desligado.")
+    else:
+        await ctx.send(f"🛡️ Anti-raid: {'ligado' if config.get('antiraid', True) else 'desligado'} — usa `!antiraid on` ou `!antiraid off`")
+
+
+async def _alerta_antiraid(guild, texto):
+    canal_id = config.get("vigia_canal_id") or config.get("canal_setup_id")
+    canal = guild.get_channel(canal_id) if canal_id else None
+    if canal is not None and hasattr(canal, "send"):
+        try:
+            await canal.send(f"🛡️ **Anti-raid:** {texto}")
+        except Exception:
+            pass
+    print(f"Anti-raid: {texto}")
+
+
+async def _antiraid_entrada(member):
+    """Entrada em massa: 5+ contas em 10s = alerta + slowmode temporário."""
+    global _antiraid_alerta_em
+    if not config.get("antiraid", True):
+        return
+    agora = time.time()
+    _entradas_recentes.append(agora)
+    recentes = [t for t in _entradas_recentes if agora - t <= 10]
+    if len(recentes) >= 5 and agora - _antiraid_alerta_em > 120:
+        _antiraid_alerta_em = agora
+        await _alerta_antiraid(member.guild, f"entrada em massa detectada ({len(recentes)} contas em 10s). Coloquei slowmode de 10s nos chats principais por segurança.")
+        for canal in member.guild.text_channels:
+            if canal.name in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME):
+                continue
+            try:
+                if canal.slowmode_delay < 10:
+                    await canal.edit(slowmode_delay=10, reason="Anti-raid: entrada em massa")
+            except Exception:
+                pass
+
+
+async def _antiraid_mensagem(message):
+    """Spam, menção em massa e convite de conta nova. True = mensagem barrada."""
+    if not config.get("antiraid", True):
+        return False
+    autor = message.author
+    if autor.id == message.guild.owner_id or autor.guild_permissions.manage_messages:
+        return False
+    agora = time.time()
+    historico_msgs = _msgs_recentes[autor.id]
+    historico_msgs.append((agora, message.content.strip().lower()))
+    recentes = [(t, c) for t, c in historico_msgs if agora - t <= 5]
+    repetidas = sum(1 for _, c in recentes if c and c == message.content.strip().lower())
+    mencoes = len(message.mentions) + len(message.role_mentions)
+    conta_nova = (datetime.now(timezone.utc) - autor.created_at).days < 7
+    convite = bool(re.search(r"discord(?:\.gg|\.com/invite)/", message.content.lower()))
+    motivo = None
+    if mencoes >= 5 or message.mention_everyone:
+        motivo = "menção em massa"
+    elif len(recentes) >= 6 or repetidas >= 4:
+        motivo = "spam de mensagens"
+    elif convite and conta_nova:
+        motivo = "convite de outro servidor por conta nova"
+    if not motivo:
+        return False
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    try:
+        if autor.top_role < message.guild.me.top_role:
+            await autor.timeout(timedelta(minutes=5), reason=f"Anti-raid: {motivo}")
+    except Exception:
+        pass
+    await _alerta_antiraid(message.guild, f"{autor.display_name} barrado por {motivo} em #{message.channel.name} (mensagem apagada, timeout de 5 min se possível).")
+    return True
+
+
 @bot.event
 async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
@@ -5998,6 +6303,8 @@ async def on_message(message):
         return
 
     _registrar_pessoa(message.author, contou_mensagem=True)
+    if await _antiraid_mensagem(message):
+        return
 
     # Filtro de palavrões/palavras proibidas: apaga a mensagem na hora.
     # Staff e dono são isentos; comandos (!...) não passam pelo filtro.
@@ -6980,6 +7287,20 @@ async def slash_terror(interaction: discord.Interaction, estado: Literal["classi
 async def slash_vigia(interaction: discord.Interaction, estado: Literal["on", "off", "status"] | None = None):
     await _executar_comando_slash(interaction, "vigia", estado=estado or "")
 
+@bot.tree.command(name="backup", description="Backup de todos os chats, cargos e mensagens")
+async def slash_backup(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "backup")
+
+@bot.tree.command(name="restaurar_backup", description="Recria o que faltar do ultimo backup")
+@discord.app_commands.describe(confirmar="Escreve confirmar")
+async def slash_restaurar_backup(interaction: discord.Interaction, confirmar: str = ''):
+    await _executar_comando_slash(interaction, "restaurar_backup", confirmar=confirmar)
+
+@bot.tree.command(name="antiraid", description="Protecao contra raid e spam")
+@discord.app_commands.describe(estado="Opção")
+async def slash_antiraid(interaction: discord.Interaction, estado: Literal["on", "off", "status"] | None = None):
+    await _executar_comando_slash(interaction, "antiraid", estado=estado or "")
+
 @bot.tree.command(name="memes_ia", description="Liga ou desliga os memes que a IA manda")
 @discord.app_commands.describe(estado="Opção")
 async def slash_memes_ia(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None):
@@ -7253,7 +7574,8 @@ async def slash_google(interaction: discord.Interaction, termo: str):
 # handler continua valendo). Comandos de dono/admin usam Administrator.
 _PERMISSOES_SLASH = {
     "setup": "manage_guild", "canal_midia": "manage_guild", "modo": "manage_guild",
-    "terror": "manage_guild", "vigia": "manage_guild",
+    "terror": "manage_guild", "vigia": "manage_guild", "backup": "manage_guild",
+    "restaurar_backup": "manage_guild", "antiraid": "manage_guild",
     "memes_ia": "manage_guild", "aprendizado": "manage_guild",
     "esquecer_aprendizado": "manage_guild", "audit": "manage_guild",
     "ticket_limpar": "manage_guild", "saudacao": "manage_guild", "atender": "manage_guild",
