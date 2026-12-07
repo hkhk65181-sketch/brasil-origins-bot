@@ -6637,6 +6637,16 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
             pass
     if resposta:
         await _falar_na_call(membro, resposta[:500])
+    apelidos = [str(a).strip().lower() for a in (config.get("apelidos_bot") or []) if str(a).strip()]
+    apelidos += ["brasil origins"]
+    if any(a in transcricao.lower() for a in apelidos):
+        estado = _ouvindo_call.get(guild.id)
+        autor = (estado or {}).get("autor") or membro
+        canal = (estado or {}).get("canal_texto") or canal_texto
+        print("Call: falaram o apelido, reiniciando o ouvido")
+        _parar_ouvir_call(guild)
+        await asyncio.sleep(0.5)
+        await _ouvir_call(autor, canal)
 
 
 async def _loop_ouvir_call(guild):
@@ -6732,7 +6742,7 @@ async def _ouvir_call(autor, canal_texto):
         # Chamar de novo reinicia o ouvido (destrava se parou de responder).
         _parar_ouvir_call(guild)
         await asyncio.sleep(0.5)
-    estado = {"buffers": {}, "canal_texto": canal_texto, "ultima_resposta": 0}
+    estado = {"buffers": {}, "canal_texto": canal_texto, "ultima_resposta": 0, "autor": autor}
     _ouvindo_call[guild.id] = estado
 
     def _receber(membro, dados):
