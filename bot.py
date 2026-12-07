@@ -6537,7 +6537,11 @@ async def _entrar_call(autor):
             if vc.channel.id != canal_voz.id:
                 await vc.move_to(canal_voz)
         else:
-            vc = await canal_voz.connect(timeout=20, reconnect=True)
+            try:
+                from discord.ext import voice_recv
+                vc = await canal_voz.connect(cls=voice_recv.VoiceRecvClient, timeout=20, reconnect=True)
+            except ImportError:
+                vc = await canal_voz.connect(timeout=20, reconnect=True)
     except Exception as erro:
         print(f"Erro ao entrar na call: {erro}")
         return None, f"Não consegui entrar na call: {erro}"
@@ -6568,6 +6572,120 @@ async def _falar_na_call(autor, texto):
     return f"🎙️ Falando na call **{vc.channel.name}**: _{texto[:120]}_"
 
 
+
+# --- Ouvir voz na call e responder falando -------------------------------
+_ouvindo_call = {}
+
+
+def _wav_de_pcm(pcm):
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(bytes(pcm))
+    return buf.getvalue()
+
+
+async def _processar_fala_call(guild, membro, pcm, canal_texto):
+    if ia_modelo is None:
+        return
+    wav = _wav_de_pcm(pcm)
+    prompt = ("Você é o bot Brasil Origins numa call de voz do Discord. "
+              "Transcreva o áudio em português e responda curto e natural, como numa conversa. "
+              "Se for só ruído ou silêncio, responda exatamente: NADA\n"
+              "Formato:\nTRANSCRIÇÃO: <o que a pessoa falou>\nRESPOSTA: <sua resposta curta>")
+    def _chamar(modelo):
+        return modelo.generate_content([prompt, {"mime_type": "audio/wav", "data": wav}]).text
+    try:
+        texto = await asyncio.to_thread(_gerar_com_fallback, _chamar)
+    except Exception as erro:
+        print(f"Erro ao entender voz da call: {erro}")
+        return
+    if not texto or texto.strip().upper().startswith("NADA"):
+        return
+    transcricao = ""
+    resposta = texto.strip()
+    for linha in texto.splitlines():
+        if linha.upper().startswith("TRANSCRI"):
+            transcricao = linha.split(":", 1)[-1].strip()
+        elif linha.upper().startswith("RESPOSTA"):
+            resposta = linha.split(":", 1)[-1].strip()
+    if canal_texto is not None:
+        try:
+            await canal_texto.send(f"🎧 **{membro.display_name}** falou na call: _{transcricao[:300]}_\n🤖 {resposta[:500]}")
+        except Exception:
+            pass
+    if resposta:
+        await _falar_na_call(membro, resposta[:500])
+
+
+async def _loop_ouvir_call(guild):
+    estado = _ouvindo_call.get(guild.id)
+    while estado is not None and _ouvindo_call.get(guild.id) is estado:
+        await asyncio.sleep(0.5)
+        agora = time.time()
+        for uid, dados in list(estado["buffers"].items()):
+            if agora - dados["ultimo"] >= 1.2 and len(dados["pcm"]) >= 48000 * 2 * 2 // 2:
+                pcm = bytes(dados["pcm"])
+                membro = dados["membro"]
+                del estado["buffers"][uid]
+                if agora - estado.get("ultima_resposta", 0) < 4:
+                    continue
+                estado["ultima_resposta"] = agora
+                asyncio.create_task(_processar_fala_call(guild, membro, pcm, estado.get("canal_texto")))
+
+
+async def _ouvir_call(autor, canal_texto):
+    vc, erro = await _entrar_call(autor)
+    if erro:
+        return erro
+    try:
+        from discord.ext import voice_recv
+    except ImportError:
+        return "A biblioteca de ouvir call não tá instalada no servidor 😅"
+    if not isinstance(vc, voice_recv.VoiceRecvClient):
+        return "Entrei na call mas sem suporte a ouvir. Usa `!call sair` e tenta de novo."
+    guild = autor.guild
+    if guild.id in _ouvindo_call:
+        return "Já tô ouvindo a call 🎧 Fala aí que eu respondo."
+    estado = {"buffers": {}, "canal_texto": canal_texto, "ultima_resposta": 0}
+    _ouvindo_call[guild.id] = estado
+
+    def _receber(membro, dados):
+        if membro is None or getattr(membro, "bot", False):
+            return
+        pcm = getattr(dados, "pcm", None)
+        if not pcm:
+            return
+        buf = estado["buffers"].setdefault(membro.id, {"pcm": bytearray(), "ultimo": time.time(), "membro": membro})
+        buf["pcm"].extend(pcm)
+        buf["ultimo"] = time.time()
+        if len(buf["pcm"]) > 48000 * 2 * 2 * 20:
+            del buf["pcm"][:48000 * 2 * 2 * 5]
+
+    try:
+        vc.listen(voice_recv.BasicSink(_receber))
+    except Exception as erro:
+        _ouvindo_call.pop(guild.id, None)
+        print(f"Erro ao ouvir call: {erro}")
+        return f"Não consegui começar a ouvir a call: {erro}"
+    estado["task"] = asyncio.create_task(_loop_ouvir_call(guild))
+    return f"🎧 Tô ouvindo a call **{vc.channel.name}**. Fala aí que eu respondo falando. Para parar: `!call parar_ouvir`."
+
+
+def _parar_ouvir_call(guild):
+    estado = _ouvindo_call.pop(guild.id, None)
+    vc = guild.voice_client
+    if vc is not None:
+        try:
+            vc.stop_listening()
+        except Exception:
+            pass
+    return "Parei de ouvir a call 🎧" if estado else "Eu não tava ouvindo a call."
+
+
 @bot.command(name="call")
 async def call_cmd(ctx, acao: str = "", *, texto: str = ""):
     """!call entrar|sair|falar <texto> — o bot fala no canal de voz."""
@@ -6582,6 +6700,10 @@ async def call_cmd(ctx, acao: str = "", *, texto: str = ""):
             await ctx.send("Saí da call 👋")
         else:
             await ctx.send("Eu não tô em nenhuma call.")
+    elif acao in ("ouvir", "ouve", "escutar", "escuta"):
+        await ctx.send(await _ouvir_call(ctx.author, ctx.channel))
+    elif acao in ("parar_ouvir", "para_ouvir", "parar"):
+        await ctx.send(_parar_ouvir_call(ctx.guild))
     elif acao in ("falar", "fala", "diz", "diga"):
         async with ctx.typing():
             await ctx.send(await _falar_na_call(ctx.author, texto))
@@ -6590,7 +6712,7 @@ async def call_cmd(ctx, acao: str = "", *, texto: str = ""):
         async with ctx.typing():
             await ctx.send(await _falar_na_call(ctx.author, f"{acao} {texto}".strip()))
     else:
-        await ctx.send("Usa `!call entrar`, `!call falar oi pessoal` ou `!call sair`.")
+        await ctx.send("Usa `!call entrar`, `!call falar oi pessoal`, `!call ouvir` (respondo quando falarem) ou `!call sair`.")
 
 
 async def executar_call_natural(guild, autor, pergunta, canal):
@@ -6598,6 +6720,10 @@ async def executar_call_natural(guild, autor, pergunta, canal):
     baixo = pergunta.lower().strip()
     if "call" not in baixo and "canal de voz" not in baixo:
         return None
+    if any(p in baixo for p in ("para de ouvir", "parar de ouvir")):
+        return _parar_ouvir_call(guild)
+    if any(p in baixo for p in ("ouve a call", "ouvir a call", "escuta a call", "responde quando eu falar", "responder quando eu falar")):
+        return await _ouvir_call(autor, canal)
     if any(p in baixo for p in ("sai da call", "sair da call", "desconecta")):
         vc = guild.voice_client
         if vc is not None and vc.is_connected():
