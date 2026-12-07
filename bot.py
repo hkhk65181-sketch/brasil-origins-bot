@@ -3310,6 +3310,7 @@ async def on_ready():
     if not getattr(bot, "_loop_terror_iniciado", False):
         bot._loop_terror_iniciado = True
         asyncio.create_task(_loop_terror())
+    asyncio.create_task(_auto_ouvir_dono())
     if not getattr(bot, "_views_persistentes_registradas", False):
         bot._views_persistentes_registradas = True
         bot.add_view(PainelTicketView())
@@ -6769,6 +6770,37 @@ def _parar_ouvir_call(guild):
         except Exception:
             pass
     return "Parei de ouvir a call 🎧" if estado else "Eu não tava ouvindo a call."
+
+
+
+async def _auto_ouvir_dono(guild=None):
+    """Entra sozinho na call do dono e já fica ouvindo, sem comando."""
+    for g in ([guild] if guild is not None else list(bot.guilds)):
+        if g.id in _ouvindo_call:
+            continue
+        dono = g.get_member(g.owner_id) if g.owner_id else None
+        if dono is not None and getattr(dono, "voice", None) and dono.voice.channel:
+            print(f"Auto-ouvir: entrando na call do dono {dono.voice.channel.name}")
+            await _ouvir_call(dono, g.system_channel)
+
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    if member.bot or member.guild is None:
+        return
+    if member.id != member.guild.owner_id:
+        return
+    if after.channel is not None and after.channel != before.channel:
+        await asyncio.sleep(1)
+        await _auto_ouvir_dono(member.guild)
+    elif after.channel is None and before.channel is not None:
+        _parar_ouvir_call(member.guild)
+        vc = member.guild.voice_client
+        if vc is not None:
+            try:
+                await vc.disconnect()
+            except Exception:
+                pass
 
 
 @bot.command(name="call")
