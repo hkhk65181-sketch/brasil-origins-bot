@@ -6681,9 +6681,24 @@ def _aplicar_patch_dave():
                 estado = vc._connection
                 if getattr(estado, "dave_session", None) is not None and getattr(estado, "dave_protocol_version", 0) > 0:
                     uid = getattr(self, "_cached_id", None) or vc._get_id_from_ssrc(self.ssrc)
-                    if not uid:
-                        raise LookupError("sem usuário pro ssrc")
-                    packet.decrypted_data = estado.dave_session.decrypt(int(uid), davey.MediaType.audio, dados)
+                    candidatos = []
+                    if uid:
+                        candidatos.append(int(uid))
+                    canal = getattr(vc, "channel", None)
+                    for membro in getattr(canal, "members", []) or []:
+                        if not membro.bot and membro.id not in candidatos:
+                            candidatos.append(membro.id)
+                    ultimo_erro = None
+                    for cand in candidatos:
+                        try:
+                            packet.decrypted_data = estado.dave_session.decrypt(cand, davey.MediaType.audio, dados)
+                            self._cached_id = cand
+                            ultimo_erro = None
+                            break
+                        except Exception as erro_cand:
+                            ultimo_erro = erro_cand
+                    if ultimo_erro is not None:
+                        raise ultimo_erro
         except Exception as erro:
             falhas["n"] += 1
             if falhas["n"] % 50 == 1:
