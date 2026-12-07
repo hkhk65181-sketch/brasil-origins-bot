@@ -829,20 +829,11 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
     if "backup" in texto_baixo and any(p in texto_baixo for p in ("volta pro", "volta ao", "voltar pro", "restaura o backup", "restaurar backup", "volta pros nomes", "desfaz")):
         if not pode_administrar(autor, "renomear_canal"):
             return "Só quem tem Gerenciar Canais (ou Administrador) pode voltar os nomes pelo backup 🙂"
-        dados = await _ultimo_backup(guild)
-        if not dados:
-            return "Não achei nenhum backup pra voltar. Faz um com `!backup`."
-        voltados = 0
-        for item in dados.get("canais", []):
-            canal_b = guild.get_channel(item.get("id"))
-            if canal_b is not None and item.get("nome") and canal_b.name != item["nome"]:
-                try:
-                    await canal_b.edit(name=item["nome"], reason=f"Voltar backup pedido por {autor}")
-                    voltados += 1
-                    await asyncio.sleep(0.4)
-                except Exception:
-                    pass
-        return f"↩️ Voltei os nomes de **{voltados} chat(s)** pro último backup."
+        qual = "primeiro" if "primeiro" in texto_baixo else "ultimo"
+        m_num = re.search(r"backup\s+(\d+)", texto_baixo)
+        if m_num:
+            qual = m_num.group(1)
+        return await _restaurar_backup(guild, qual)
     quer_todos = ("todos" in texto_baixo and any(p in texto_baixo for p in ("chat", "canal", "canais"))
                   and any(p in texto_baixo for p in ("nome", "bonito", "bonitos", "refaz", "renomeia", "muda", "arruma", "organiza", "embelez")))
     quer_plural = (any(p in texto_baixo for p in ("os chats", "os canais", "chats", "canais"))
@@ -3653,6 +3644,7 @@ WIKI_CATEGORIAS = [
         {"nome": "vigia", "uso": "!vigia on|off|status", "desc": "Verifica canais, cargos e permissões e avisa problema", "quem": "Staff", "slash": True},
         {"nome": "backup", "uso": "!backup", "desc": "Backup de todos os chats, cargos e últimas 100 mensagens de cada chat, salvo em canal privado", "quem": "Staff", "slash": True},
         {"nome": "restaurar_backup", "uso": "!restaurar_backup confirmar", "desc": "Recria categorias, cargos e canais que faltam do último backup (não apaga nada)", "quem": "Staff", "slash": True},
+        {"nome": "backups", "uso": "!backups", "desc": "Lista os backups salvos do primeiro pro último; volta com !restaurar_backup primeiro confirmar ou falando volta pro primeiro backup", "quem": "Staff", "slash": False},
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
@@ -6278,12 +6270,12 @@ async def _fazer_backup(guild, autor_nome):
             f"{sum(len(c['mensagens']) for c in dados['canais'])} mensagens salvas.",
             file=discord.File(io.BytesIO(texto.encode("utf-8")), filename=nome_arquivo),
         )
-        # Mantém só os 5 backups mais novos.
+        # Mantém os 20 backups mais novos (o primeiro dura mais).
         backups = []
         async for msg in canal.history(limit=50):
             if msg.author.id == bot.user.id and msg.content.startswith(MARCADOR_BACKUP):
                 backups.append(msg)
-        for antiga in backups[5:]:
+        for antiga in backups[20:]:
             try:
                 await antiga.delete()
             except Exception:
@@ -6298,6 +6290,36 @@ async def _fazer_backup(guild, autor_nome):
         return f"Não consegui fazer o backup agora: {erro}"
 
 
+async def _listar_backups(guild):
+    """Backups salvos, do mais antigo (1º) pro mais novo."""
+    canal = discord.utils.get(guild.text_channels, name=CANAL_BACKUP_NOME)
+    if canal is None:
+        return []
+    achados = []
+    async for msg in canal.history(limit=100):
+        if msg.author.id == bot.user.id and msg.content.startswith(MARCADOR_BACKUP):
+            for anexo in msg.attachments:
+                if anexo.filename.endswith(".json"):
+                    achados.append((msg, anexo))
+    return list(reversed(achados))
+
+
+async def _backup_escolhido(guild, qual="ultimo"):
+    """qual: 'primeiro', 'ultimo' ou número (1 = primeiro). Devolve (dados, numero, total)."""
+    lista = await _listar_backups(guild)
+    if not lista:
+        return None, 0, 0
+    if str(qual).strip().lower() in ("primeiro", "1", "primeira"):
+        indice = 0
+    elif str(qual).strip().isdigit():
+        indice = min(max(int(qual) - 1, 0), len(lista) - 1)
+    else:
+        indice = len(lista) - 1
+    _msg, anexo = lista[indice]
+    dados = json.loads((await anexo.read()).decode("utf-8"))
+    return dados, indice + 1, len(lista)
+
+
 async def _ultimo_backup(guild):
     canal = discord.utils.get(guild.text_channels, name=CANAL_BACKUP_NOME)
     if canal is None:
@@ -6310,10 +6332,11 @@ async def _ultimo_backup(guild):
     return None
 
 
-async def _restaurar_backup(guild):
-    """Recria categorias/cargos/canais que faltam. Nunca apaga nada e
-    não finge restaurar mensagem com autor original."""
-    dados = await _ultimo_backup(guild)
+async def _restaurar_backup(guild, qual="ultimo"):
+    """Volta chats e cargos pro backup escolhido (primeiro/último/número).
+    Recria o que falta e restaura nome/tópico/slowmode/categoria dos chats
+    e nome/cor/separado/mencionável/permissões dos cargos. Nunca apaga nada."""
+    dados, numero, total = await _backup_escolhido(guild, qual)
     if not dados:
         return "Não achei nenhum backup. Faz um com `!backup` primeiro."
     criados = {"categorias": 0, "cargos": 0, "canais": 0}
@@ -6354,9 +6377,58 @@ async def _restaurar_backup(guild):
             criados["canais"] += 1
         except Exception as erro:
             print(f"Restaurar canal {nome}: {erro}")
-    return (f"♻️ Restauração pronta: recriei {criados['categorias']} categoria(s), "
-            f"{criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam. "
-            "Nada foi apagado. As mensagens do backup ficam no arquivo JSON (o Discord não deixa repostar como autor original).")
+    # Restaura chats existentes pelo ID (nome, tópico, slowmode, categoria).
+    chats_voltados = 0
+    for item in dados.get("canais", []):
+        canal_b = guild.get_channel(item.get("id"))
+        if canal_b is None or not item.get("nome"):
+            continue
+        mudancas = {}
+        if canal_b.name != item["nome"]:
+            mudancas["name"] = item["nome"]
+        if isinstance(canal_b, discord.TextChannel):
+            if (canal_b.topic or None) != (item.get("topico") or None):
+                mudancas["topic"] = item.get("topico")
+            if canal_b.slowmode_delay != (item.get("slowmode") or 0):
+                mudancas["slowmode_delay"] = item.get("slowmode") or 0
+        categoria_b = categorias.get(item.get("categoria"))
+        if categoria_b is not None and getattr(canal_b, "category", None) != categoria_b:
+            mudancas["category"] = categoria_b
+        if mudancas:
+            try:
+                await canal_b.edit(**mudancas, reason="Voltar pro backup")
+                chats_voltados += 1
+                await asyncio.sleep(0.4)
+            except Exception as erro:
+                print(f"Voltar chat {item.get('nome')}: {erro}")
+    # Restaura cargos existentes pelo ID (abaixo do cargo do bot).
+    cargos_voltados = 0
+    for item in dados.get("cargos", []):
+        cargo_b = guild.get_role(item.get("id"))
+        if cargo_b is None or cargo_b.is_default() or cargo_b.managed or not cargo_b < guild.me.top_role:
+            continue
+        mudancas = {}
+        if item.get("nome") and cargo_b.name != item["nome"]:
+            mudancas["name"] = item["nome"]
+        if cargo_b.color.value != (item.get("cor") or 0):
+            mudancas["colour"] = discord.Colour(item.get("cor") or 0)
+        if cargo_b.hoist != bool(item.get("separado")):
+            mudancas["hoist"] = bool(item.get("separado"))
+        if cargo_b.mentionable != bool(item.get("mencionavel")):
+            mudancas["mentionable"] = bool(item.get("mencionavel"))
+        if cargo_b.permissions.value != (item.get("permissoes") or 0):
+            mudancas["permissions"] = discord.Permissions(item.get("permissoes") or 0)
+        if mudancas:
+            try:
+                await cargo_b.edit(**mudancas, reason="Voltar pro backup")
+                cargos_voltados += 1
+                await asyncio.sleep(0.4)
+            except Exception as erro:
+                print(f"Voltar cargo {item.get('nome')}: {erro}")
+    return (f"↩️ Voltei pro backup **{numero} de {total}** ({str(dados.get('quando', ''))[:16]}): "
+            f"{chats_voltados} chat(s) e {cargos_voltados} cargo(s) restaurados, "
+            f"recriei {criados['categorias']} categoria(s), {criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam. "
+            "Nada foi apagado. As mensagens ficam no arquivo JSON do backup.")
 
 
 @bot.command(name="backup")
@@ -6367,15 +6439,33 @@ async def backup_cmd(ctx):
         await ctx.send(await _fazer_backup(ctx.guild, ctx.author.display_name))
 
 
+@bot.command(name="backups")
+@commands.has_permissions(manage_guild=True)
+async def backups_cmd(ctx):
+    """!backups — lista os backups salvos, do primeiro pro último (só staff)."""
+    lista = await _listar_backups(ctx.guild)
+    if not lista:
+        await ctx.send("Nenhum backup salvo ainda. Faz um com `!backup`.")
+        return
+    linhas = [f"**{i}.** {msg.content[len(MARCADOR_BACKUP):].strip()[:110]}" for i, (msg, _a) in enumerate(lista, 1)]
+    await ctx.send("💾 **Backups salvos** (1 = primeiro)\n" + "\n".join(linhas) +
+                   "\nVolta com `!restaurar_backup primeiro confirmar` ou falando: volta pro primeiro backup")
+
+
 @bot.command(name="restaurar_backup")
 @commands.has_permissions(manage_guild=True)
-async def restaurar_backup_cmd(ctx, confirmar: str = ""):
-    """!restaurar_backup confirmar — recria o que faltar do último backup (só staff)."""
-    if confirmar.strip().lower() not in ("confirmar", "sim", "confirmo"):
-        await ctx.send("Isso recria categorias, cargos e canais que faltam do último backup (não apaga nada). Confirma com `!restaurar_backup confirmar`.")
+async def restaurar_backup_cmd(ctx, *, confirmar: str = ""):
+    """!restaurar_backup [primeiro|número] confirmar — volta chats e cargos pro backup (só staff)."""
+    partes = confirmar.strip().lower().split()
+    qual = "ultimo"
+    if partes and (partes[0] in ("primeiro", "primeira") or partes[0].isdigit()):
+        qual = partes[0]
+        partes = partes[1:]
+    if not partes or partes[0] not in ("confirmar", "sim", "confirmo"):
+        await ctx.send("Isso volta chats e cargos pro backup escolhido (não apaga nada). Confirma com `!restaurar_backup confirmar` ou `!restaurar_backup primeiro confirmar`. Lista: `!backups`.")
         return
     async with ctx.typing():
-        await ctx.send(await _restaurar_backup(ctx.guild))
+        await ctx.send(await _restaurar_backup(ctx.guild, qual))
 
 
 @bot.command(name="nomes_bonitos")
@@ -7763,7 +7853,7 @@ async def slash_google(interaction: discord.Interaction, termo: str):
 _PERMISSOES_SLASH = {
     "setup": "manage_guild", "canal_midia": "manage_guild", "modo": "manage_guild",
     "terror": "manage_guild", "vigia": "manage_guild", "backup": "manage_guild",
-    "restaurar_backup": "manage_guild", "antiraid": "manage_guild", "nomes_bonitos": "manage_channels",
+    "restaurar_backup": "manage_guild", "backups": "manage_guild", "antiraid": "manage_guild", "nomes_bonitos": "manage_channels",
     "memes_ia": "manage_guild", "aprendizado": "manage_guild",
     "esquecer_aprendizado": "manage_guild", "audit": "manage_guild",
     "ticket_limpar": "manage_guild", "saudacao": "manage_guild", "atender": "manage_guild",
