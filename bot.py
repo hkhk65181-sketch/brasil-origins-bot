@@ -6613,6 +6613,57 @@ async def executar_call_natural(guild, autor, pergunta, canal):
     return None
 
 
+
+def _apelidos_bot():
+    apelidos = config.get("apelidos_bot")
+    if not isinstance(apelidos, list):
+        apelidos = []
+    return [str(a).strip() for a in apelidos if str(a).strip()]
+
+
+def _apelido_chamado(texto):
+    """Apelido usado pra chamar o bot na frase, ou None."""
+    normalizado = " " + _normalizar_texto(texto) + " "
+    for apelido in _apelidos_bot():
+        chave = _normalizar_texto(apelido)
+        if chave and f" {chave} " in normalizado.replace(",", " ").replace("!", " ").replace("?", " "):
+            return apelido
+    return None
+
+
+@bot.command(name="apelido_bot")
+@commands.has_permissions(manage_guild=True)
+async def apelido_bot_cmd(ctx, acao: str = "", *, nome: str = ""):
+    """!apelido_bot <nome> — ele responde quando chamarem por esse apelido (só staff)."""
+    acao_baixo = acao.strip().lower()
+    apelidos = _apelidos_bot()
+    if acao_baixo in ("lista", "listar", ""):
+        if apelidos:
+            await ctx.send("🏷️ Apelidos que eu respondo: " + ", ".join(f"**{a}**" for a in apelidos) +
+                           "\nAdiciona com `!apelido_bot <nome>`, tira com `!apelido_bot tirar <nome>`.")
+        else:
+            await ctx.send("Ainda não tenho apelido. Coloca um: `!apelido_bot <nome>` — aí eu respondo quando chamarem por ele.")
+        return
+    if acao_baixo in ("tirar", "remover", "apagar"):
+        alvo = nome.strip()
+        novos = [a for a in apelidos if _normalizar_texto(a) != _normalizar_texto(alvo)]
+        if len(novos) == len(apelidos):
+            await ctx.send(f"Não achei o apelido **{alvo}**.")
+            return
+        config["apelidos_bot"] = novos
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"Tirei o apelido **{alvo}**.")
+        return
+    novo = f"{acao} {nome}".strip()[:40]
+    if _normalizar_texto(novo) in [_normalizar_texto(a) for a in apelidos]:
+        await ctx.send(f"Já respondo por **{novo}** 🙂")
+        return
+    apelidos.append(novo)
+    config["apelidos_bot"] = apelidos
+    salvar_json(ARQUIVO_CONFIG, config)
+    await ctx.send(f"🏷️ Pronto! Agora respondo quando chamarem **{novo}**, tipo: _{novo}, qual o ip?_")
+
+
 @bot.command(name="antiraid")
 @commands.has_permissions(manage_guild=True)
 async def antiraid_cmd(ctx, estado: str = ""):
@@ -6762,7 +6813,8 @@ async def on_message(message):
         and isinstance(getattr(message.reference, "resolved", None), discord.Message)
         and message.reference.resolved.author.id == bot.user.id
     )
-    falando_com_bot = bot.user in message.mentions or respondendo_bot
+    apelido_usado = None if message.content.startswith("!") else _apelido_chamado(message.content)
+    falando_com_bot = bot.user in message.mentions or respondendo_bot or apelido_usado is not None
     eh_staff_regra = message.author.id == message.guild.owner_id or message.author.guild_permissions.manage_guild
     if falando_com_bot and eh_staff_regra and not message.content.startswith("!"):
         for gatilho in GATILHOS_PROIBICAO:
@@ -6832,11 +6884,13 @@ async def on_message(message):
         return
 
     # Se marcaram o bot, responde com a IA (ou com a resposta pronta, se a IA estiver off).
-    if bot.user in message.mentions:
+    if bot.user in message.mentions or apelido_usado:
         pergunta = message.content
         for menção in message.mentions:
             pergunta = pergunta.replace(f"<@{menção.id}>", "").replace(f"<@!{menção.id}>", "")
-        pergunta = pergunta.strip() or "oi"
+        if apelido_usado:
+            pergunta = re.sub(re.escape(apelido_usado), "", pergunta, count=1, flags=re.I)
+        pergunta = pergunta.strip(" ,.!?") or "oi"
 
         texto_baixo = pergunta.lower()
         # Respostas rápidas e certas para o básico, sem gastar IA.
