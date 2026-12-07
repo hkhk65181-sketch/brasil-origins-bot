@@ -6526,8 +6526,23 @@ async def limpar_duplicados_cmd(ctx, confirmar: str = ""):
 
 
 # --- Falar em call (canal de voz) ----------------------------------------
+def _carregar_opus():
+    if discord.opus.is_loaded():
+        return True
+    for nome in ("libopus.so.0", "libopus.so", "opus", "/usr/lib/x86_64-linux-gnu/libopus.so.0"):
+        try:
+            discord.opus.load_opus(nome)
+            print(f"Opus carregado: {nome}")
+            return True
+        except Exception:
+            continue
+    print("Opus NAO carregado (ouvir call nao funciona)")
+    return False
+
+
 async def _entrar_call(autor):
     """Entra no canal de voz de quem pediu. Devolve (voice_client, erro)."""
+    _carregar_opus()
     canal_voz = autor.voice.channel if getattr(autor, "voice", None) else None
     if canal_voz is None:
         return None, "Entra numa call primeiro, aí eu entro junto 🙂"
