@@ -6619,6 +6619,7 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
         print(f"Erro ao entender voz da call: {erro}")
         return
     if not texto or texto.strip().upper().startswith("NADA"):
+        print("Call: áudio sem fala entendida (NADA)")
         return
     transcricao = ""
     resposta = texto.strip()
@@ -6627,6 +6628,7 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
             transcricao = linha.split(":", 1)[-1].strip()
         elif linha.upper().startswith("RESPOSTA"):
             resposta = linha.split(":", 1)[-1].strip()
+    print(f"Call ouviu {membro.display_name}: {transcricao[:120]} -> {resposta[:120]}")
     if canal_texto is not None:
         try:
             await canal_texto.send(f"🎧 **{membro.display_name}** falou na call: _{transcricao[:300]}_\n🤖 {resposta[:500]}")
@@ -6726,7 +6728,9 @@ async def _ouvir_call(autor, canal_texto):
         return "Entrei na call mas sem suporte a ouvir. Usa `!call sair` e tenta de novo."
     guild = autor.guild
     if guild.id in _ouvindo_call:
-        return "Já tô ouvindo a call 🎧 Fala aí que eu respondo."
+        # Chamar de novo reinicia o ouvido (destrava se parou de responder).
+        _parar_ouvir_call(guild)
+        await asyncio.sleep(0.5)
     estado = {"buffers": {}, "canal_texto": canal_texto, "ultima_resposta": 0}
     _ouvindo_call[guild.id] = estado
 
