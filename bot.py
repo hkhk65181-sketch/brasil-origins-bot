@@ -3646,6 +3646,7 @@ WIKI_CATEGORIAS = [
         {"nome": "restaurar_backup", "uso": "!restaurar_backup confirmar", "desc": "Recria categorias, cargos e canais que faltam do último backup (não apaga nada)", "quem": "Staff", "slash": True},
         {"nome": "backups", "uso": "!backups", "desc": "Lista os backups salvos do primeiro pro último; volta com !restaurar_backup primeiro confirmar ou falando volta pro primeiro backup", "quem": "Staff", "slash": False},
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
+        {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "O bot entra na sua call e fala o texto com a voz configurada (ou pede falando: entra na call e fala oi)", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
@@ -6148,6 +6149,10 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     if feito:
         await ctx.send(feito)
         return
+    feito = await executar_call_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
+    if feito:
+        await ctx.send(feito)
+        return
     feito = await executar_config_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
     if feito:
         await ctx.send(feito)
@@ -6519,6 +6524,95 @@ async def limpar_duplicados_cmd(ctx, confirmar: str = ""):
     await ctx.send(texto)
 
 
+
+# --- Falar em call (canal de voz) ----------------------------------------
+async def _entrar_call(autor):
+    """Entra no canal de voz de quem pediu. Devolve (voice_client, erro)."""
+    canal_voz = autor.voice.channel if getattr(autor, "voice", None) else None
+    if canal_voz is None:
+        return None, "Entra numa call primeiro, aí eu entro junto 🙂"
+    vc = autor.guild.voice_client
+    try:
+        if vc is not None and vc.is_connected():
+            if vc.channel.id != canal_voz.id:
+                await vc.move_to(canal_voz)
+        else:
+            vc = await canal_voz.connect(timeout=20, reconnect=True)
+    except Exception as erro:
+        print(f"Erro ao entrar na call: {erro}")
+        return None, f"Não consegui entrar na call: {erro}"
+    return vc, None
+
+
+async def _falar_na_call(autor, texto):
+    texto = (texto or "").strip()[:500]
+    if not texto:
+        return "Falar o quê? Ex: `!call falar oi pessoal`"
+    vc, erro = await _entrar_call(autor)
+    if erro:
+        return erro
+    buf = await asyncio.to_thread(_tts_bytes, texto)
+    if not buf:
+        return "Não consegui gerar a voz agora 😅"
+    # Espera terminar a fala anterior, se tiver.
+    for _ in range(60):
+        if not vc.is_playing():
+            break
+        await asyncio.sleep(0.5)
+    try:
+        fonte = discord.FFmpegPCMAudio(buf, pipe=True)
+        vc.play(fonte)
+    except Exception as erro:
+        print(f"Erro ao falar na call: {erro}")
+        return f"Entrei na call mas não consegui falar: {erro}"
+    return f"🎙️ Falando na call **{vc.channel.name}**: _{texto[:120]}_"
+
+
+@bot.command(name="call")
+async def call_cmd(ctx, acao: str = "", *, texto: str = ""):
+    """!call entrar|sair|falar <texto> — o bot fala no canal de voz."""
+    acao = acao.strip().lower()
+    if acao in ("entrar", "entra", "join"):
+        vc, erro = await _entrar_call(ctx.author)
+        await ctx.send(erro or f"🎙️ Entrei na call **{vc.channel.name}**. Usa `!call falar oi pessoal` pra eu falar.")
+    elif acao in ("sair", "sai", "leave"):
+        vc = ctx.guild.voice_client
+        if vc is not None and vc.is_connected():
+            await vc.disconnect()
+            await ctx.send("Saí da call 👋")
+        else:
+            await ctx.send("Eu não tô em nenhuma call.")
+    elif acao in ("falar", "fala", "diz", "diga"):
+        async with ctx.typing():
+            await ctx.send(await _falar_na_call(ctx.author, texto))
+    elif acao:
+        # !call oi pessoal = falar direto
+        async with ctx.typing():
+            await ctx.send(await _falar_na_call(ctx.author, f"{acao} {texto}".strip()))
+    else:
+        await ctx.send("Usa `!call entrar`, `!call falar oi pessoal` ou `!call sair`.")
+
+
+async def executar_call_natural(guild, autor, pergunta, canal):
+    """'entra na call e fala X' / 'sai da call' falando normal."""
+    baixo = pergunta.lower().strip()
+    if "call" not in baixo and "canal de voz" not in baixo:
+        return None
+    if any(p in baixo for p in ("sai da call", "sair da call", "desconecta")):
+        vc = guild.voice_client
+        if vc is not None and vc.is_connected():
+            await vc.disconnect()
+            return "Saí da call 👋"
+        return "Eu não tô em nenhuma call."
+    m = re.search(r"(?:fala|diz|diga)\s+(.+)$", pergunta, re.I)
+    if m and any(p in baixo for p in ("call", "canal de voz")):
+        return await _falar_na_call(autor, m.group(1).strip(" .!?"))
+    if any(p in baixo for p in ("entra na call", "entrar na call", "vem pra call", "vem para a call")):
+        vc, erro = await _entrar_call(autor)
+        return erro or f"🎙️ Entrei na call **{vc.channel.name}**. Pede pra eu falar alguma coisa."
+    return None
+
+
 @bot.command(name="antiraid")
 @commands.has_permissions(manage_guild=True)
 async def antiraid_cmd(ctx, estado: str = ""):
@@ -6772,6 +6866,10 @@ async def on_message(message):
             await message.channel.send(feito)
             return
         feito = await executar_aprendizado_natural(message.guild, message.author, pergunta, message.channel)
+        if feito:
+            await message.channel.send(feito)
+            return
+        feito = await executar_call_natural(message.guild, message.author, pergunta, message.channel)
         if feito:
             await message.channel.send(feito)
             return

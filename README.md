@@ -186,3 +186,5 @@ colocando o `DISCORD_TOKEN` nas variáveis de ambiente do serviço
 - **Nomes bonitos:** `!nomes_bonitos` (botão ✨ no `!setup`, só staff) ou falando "refaz o nome de todos os chats pra deixar mais bonitos" renomeia todos os chats com emoji por tema (ex.: `chat-br` → `🇧🇷┃chat-br`), sem duplicar emoji e sem mexer no canal de memória, no de backup nem nos tickets.
 
 - **Voltar pro primeiro backup:** `!backups` lista os backups salvos (1 = primeiro, mantém 20). Falando "volta pro primeiro backup" ou `!restaurar_backup primeiro confirmar` (ou número: `!restaurar_backup 2 confirmar`) ele volta chats (nome/tópico/slowmode/categoria) e cargos (nome/cor/separado/mencionável/permissões) pro backup escolhido e recria o que faltar, sem apagar nada. `!backups` é só com `!` porque o Discord limita 100 comandos slash.
+
+- **Falar em call:** entra numa call e usa `!call entrar`, `!call falar oi pessoal`, `!call sair` (ou falando "entra na call e fala oi pessoal"). Usa a voz do `!voz`. Precisa PyNaCl + ffmpeg/libopus no servidor (requirements.txt + nixpacks.toml).
