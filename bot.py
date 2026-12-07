@@ -6348,7 +6348,7 @@ async def _restaurar_backup(guild, qual="ultimo"):
     cargos = {c.name: c for c in guild.roles}
     for item in dados.get("cargos", []):
         nome = item.get("nome")
-        if not nome or nome == "@everyone" or nome in cargos or item.get("gerenciado"):
+        if not nome or nome == "@everyone" or nome in cargos or item.get("gerenciado") or guild.get_role(item.get("id")) is not None:
             continue
         try:
             cargos[nome] = await guild.create_role(
@@ -6362,7 +6362,7 @@ async def _restaurar_backup(guild, qual="ultimo"):
     existentes = {(str(c.type), c.name) for c in guild.channels}
     for item in dados.get("canais", []):
         nome, tipo = item.get("nome"), item.get("tipo")
-        if not nome or (tipo, nome) in existentes or tipo == "category":
+        if not nome or (tipo, nome) in existentes or tipo == "category" or guild.get_channel(item.get("id")) is not None:
             continue
         categoria = categorias.get(item.get("categoria"))
         try:
@@ -6474,6 +6474,49 @@ async def nomes_bonitos_cmd(ctx):
     """!nomes_bonitos — renomeia todos os chats com emoji pra deixar bonito (só staff)."""
     async with ctx.typing():
         await ctx.send(await _embelezar_todos_canais(ctx.guild, ctx.author))
+
+
+@bot.command(name="limpar_duplicados")
+@commands.has_permissions(manage_channels=True)
+async def limpar_duplicados_cmd(ctx, confirmar: str = ""):
+    """!limpar_duplicados confirmar — apaga cópias vazias de chats duplicados (só staff)."""
+    if confirmar.strip().lower() not in ("confirmar", "sim", "confirmo"):
+        await ctx.send("Isso apaga só as cópias **vazias** de chats com nome repetido (o original fica). Confirma com `!limpar_duplicados confirmar`.")
+        return
+    grupos = {}
+    for canal in ctx.guild.channels:
+        if isinstance(canal, discord.CategoryChannel):
+            continue
+        chave = (str(canal.type), canal.name, canal.category_id)
+        grupos.setdefault(chave, []).append(canal)
+    apagados, mantidos = [], []
+    for canais in grupos.values():
+        if len(canais) < 2:
+            continue
+        canais.sort(key=lambda c: c.created_at)
+        for copia in canais[1:]:
+            vazia = True
+            if isinstance(copia, discord.TextChannel):
+                try:
+                    async for _msg in copia.history(limit=1):
+                        vazia = False
+                        break
+                except Exception:
+                    vazia = False
+            if vazia:
+                try:
+                    nome_copia = copia.name
+                    await copia.delete(reason="Limpar chat duplicado vazio")
+                    apagados.append(nome_copia)
+                    await asyncio.sleep(0.4)
+                except Exception as erro:
+                    mantidos.append(f"{copia.name} ({erro})")
+            else:
+                mantidos.append(f"{copia.name} (tem mensagem, não apaguei)")
+    texto = f"🧹 Apaguei **{len(apagados)} chat(s) duplicado(s) vazio(s)**."
+    if mantidos:
+        texto += "\nMantidos: " + ", ".join(mantidos[:15])
+    await ctx.send(texto)
 
 
 @bot.command(name="antiraid")
