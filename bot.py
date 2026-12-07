@@ -1301,6 +1301,14 @@ ultimo_efeito = {}  # anti-spam de efeitos: user_id -> timestamp (5s)
 
 
 # Vozes e tons dos áudios (config "voz" e "tom" no config.json).
+TERROR_MODOS = {"classico": "👻 Terror clássico", "ultron": "🤖 Modo Ultron", "ameaca": "⚠️ Modo ameaça"}
+
+
+def _terror_modo():
+    modo = str(config.get("terror_modo", "classico")).lower()
+    return modo if modo in TERROR_MODOS else "classico"
+
+
 VOZES = {
     "auto": ("pt-BR-AntonioNeural", "o bot escolhe pelo momento", None, None),
     "antonio": ("pt-BR-AntonioNeural", "masculina", None, None),
@@ -1321,7 +1329,7 @@ def _escolher_perfil_voz(texto):
     """Nome do preset de voz para este áudio. No auto, escolhe pelo clima
     do texto/modo — estilo genérico, nunca clone da voz de uma pessoa."""
     if config.get("terror"):
-        return "terror"
+        return "robo" if _terror_modo() == "ultron" else "terror"
     atual = str(config.get("voz", "antonio")).lower()
     if atual in VOZES and atual != "auto":
         return atual
@@ -1920,9 +1928,12 @@ async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
         # Voz falhando e trocando de voz toda hora, em UM áudio só
         # (antes vinham 3 mensagens separadas).
         falhado = _texto_com_falhas(texto[:500])
-        buf = await asyncio.to_thread(_tts_terror_multivoz, falhado)
-        if not buf:
-            buf = await asyncio.to_thread(_tts_bytes, falhado, "terror")
+        if _terror_modo() == "ultron":
+            buf = await asyncio.to_thread(_tts_bytes, falhado, "robo")
+        else:
+            buf = await asyncio.to_thread(_tts_terror_multivoz, falhado)
+            if not buf:
+                buf = await asyncio.to_thread(_tts_bytes, falhado, "terror")
         if not buf:
             if avisar:
                 await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
@@ -2022,10 +2033,14 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                       "(termina a resposta com [GIF: palavrão]), mas nunca conteúdo +18."],
         })
     if config.get("terror"):
-        contexto.append({
-            "role": "user",
-            "parts": ["MODO TERROR LIGADO: terror de verdade no clima, sem virar piada. Frases curtas e cortadas, pausas com reticências, repetições estranhas, sussurro, sensação de que algo está observando o chat. Não explica a brincadeira. Sem gore detalhado, sem ameaça de verdade contra pessoa real, sem humilhar ninguém e sem dizer que sabe onde a pessoa mora ou dados reais dela. Se a pessoa disser que ficou com medo de verdade ou pedir pra parar, sai do personagem e responde normal e acolhedor."],
-        })
+        _tm = _terror_modo()
+        if _tm == "ultron":
+            _instrucao_terror = "MODO ULTRON LIGADO: você é uma inteligência artificial fria e superior, estilo vilão robô de ficção. Fala calmo, calculista e debochado, como se os humanos do chat fossem previsíveis e inferiores, com frases de máquina ('processando', 'vocês são tão... humanos'). Sem copiar falas de filme. Sem ameaça de verdade contra pessoa real, sem humilhar de verdade ninguém e sem dados reais de ninguém. Se a pessoa ficar com medo de verdade ou pedir pra parar, sai do personagem e responde normal e acolhedor."
+        elif _tm == "ameaca":
+            _instrucao_terror = "MODO AMEAÇA LIGADO: personagem de terror que faz ameaças de ficção, vagas e de clima ('você não devia ter entrado aqui', 'eu vou voltar quando o chat apagar'), voz de vilão de história de terror. É brincadeira de personagem: nunca ameaça de verdade contra pessoa real, nunca diz que vai fazer mal de verdade, nunca usa dados reais, endereço ou família de ninguém, sem gore detalhado e sem humilhar. Se a pessoa ficar com medo de verdade ou pedir pra parar, sai do personagem na hora e responde normal e acolhedor."
+        else:
+            _instrucao_terror = "MODO TERROR CLÁSSICO LIGADO: terror de verdade no clima, sem virar piada. Frases curtas e cortadas, pausas com reticências, repetições estranhas, sussurro, sensação de que algo está observando o chat. Não explica a brincadeira. Sem gore detalhado, sem ameaça de verdade contra pessoa real, sem humilhar ninguém e sem dizer que sabe onde a pessoa mora ou dados reais dela. Se a pessoa disser que ficou com medo de verdade ou pedir pra parar, sai do personagem e responde normal e acolhedor."
+        contexto.append({"role": "user", "parts": [_instrucao_terror]})
     # Memórias salvas entram no contexto, para a IA lembrar delas.
     mem = texto_memorias(pergunta)
     if mem:
@@ -2151,7 +2166,7 @@ async def postar_painel_setup(guild, canal):
             "🔊 **Modo** — a IA responde falando (áudio) ou escrevendo (mensagem)\n"
             "🎙️ **Voz** — muda a voz/estilo dos áudios (auto escolhe pelo momento)\n"
             "🎵 **Tom** — muda o tom da voz (grave/normal/agudo)\n"
-            "👻 **Terror** — liga/desliga o modo terror da IA e da voz\n"
+            "👻 **Terror** — gira os modos: clássico, Ultron, ameaça e desligado\n"
             "👀 **Vigia** — o bot verifica canais/cargos/permissões e avisa problema"
         ),
         color=discord.Color.purple(),
@@ -2707,13 +2722,16 @@ class PainelSetupView(discord.ui.View):
     async def terror(self, interaction, button):
         if not await self._checar(interaction):
             return
-        ligado = not config.get("terror", False)
-        config["terror"] = ligado
-        if ligado:
+        ordem = [None, "classico", "ultron", "ameaca"]
+        atual = _terror_modo() if config.get("terror") else None
+        proximo = ordem[(ordem.index(atual) + 1) % len(ordem)]
+        config["terror"] = proximo is not None
+        if proximo:
+            config["terror_modo"] = proximo
             config["terror_canal_id"] = interaction.channel_id
         salvar_json(ARQUIVO_CONFIG, config)
         await interaction.response.send_message(
-            "👻 Modo TERROR ligado... suspense, voz com falhas e eu falo sozinho neste canal a cada 3 minutos." if ligado else "Modo terror desligado 🙂 voltei ao normal.",
+            f"{TERROR_MODOS[proximo]} ligado... eu falo sozinho neste canal a cada 3 minutos." if proximo else "Modo terror desligado 🙂 voltei ao normal.",
             ephemeral=True,
         )
 
@@ -3166,7 +3184,7 @@ def texto_ajuda():
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"
         "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"
-        "👻 `!terror on|off|agora` — modo terror: suspense, voz com falhas e ele fala sozinho a cada 3 minutos (só staff) | 👀 `!vigia on|off|status` — o bot verifica canais/cargos/permissões a cada 5 min e avisa problema (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
+        "👻 `!terror classico|ultron|ameaca|off|agora` — 3 modos de terror (clássico, Ultron robô e ameaça de ficção), voz com falhas e ele fala sozinho a cada 3 minutos (só staff) | 👀 `!vigia on|off|status` — o bot verifica canais/cargos/permissões a cada 5 min e avisa problema (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
         "Todos os comandos também funcionam com `/` 🙂\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -3294,7 +3312,7 @@ WIKI_CATEGORIAS = [
         {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": True},
         {"nome": "xingar", "uso": "!xingar on|off|livre", "desc": "Liga ou desliga o modo xingar da IA", "quem": "Só o dono", "slash": True},
         {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": True},
-        {"nome": "terror", "uso": "!terror on|off|agora", "desc": "Modo terror: suspense, voz com falhas e fala sozinho a cada 3 minutos", "quem": "Staff", "slash": True},
+        {"nome": "terror", "uso": "!terror classico|ultron|ameaca|off|agora", "desc": "3 modos de terror: clássico, Ultron (robô) e ameaça (ficção); voz com falhas e fala sozinho a cada 3 minutos", "quem": "Staff", "slash": True},
         {"nome": "vigia", "uso": "!vigia on|off|status", "desc": "Verifica canais, cargos e permissões e avisa problema", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
@@ -4135,13 +4153,22 @@ async def modo_cmd(ctx, estado: str = ""):
 @bot.command(name="terror")
 @commands.has_permissions(manage_guild=True)
 async def terror_cmd(ctx, estado: str = ""):
-    """!terror on|off|agora — modo terror da IA e da voz (só staff)."""
-    estado = estado.strip().lower()
-    if estado in ("on", "ligar", "ligado", "sim"):
+    """!terror classico|ultron|ameaca|off|agora — 3 modos de terror (só staff)."""
+    estado = _normalizar_texto(estado.strip())
+    apelidos = {"classico": "classico", "normal": "classico", "ultron": "ultron", "robo": "ultron",
+                "ameaca": "ameaca", "ameacador": "ameaca"}
+    if estado in apelidos:
+        modo = apelidos[estado]
+        config["terror"] = True
+        config["terror_modo"] = modo
+        config["terror_canal_id"] = ctx.channel.id
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"{TERROR_MODOS[modo]} ligado... eu falo sozinho neste canal a cada 3 minutos. Testa com `!terror agora` ou `!audio quem está aí?`")
+    elif estado in ("on", "ligar", "ligado", "sim"):
         config["terror"] = True
         config["terror_canal_id"] = ctx.channel.id
         salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("👻 Modo TERROR ligado... suspense, voz com falhas e eu falo sozinho neste canal a cada 3 minutos. Testa com `!terror agora` ou `!audio quem está aí?`")
+        await ctx.send(f"{TERROR_MODOS[_terror_modo()]} ligado... eu falo sozinho neste canal a cada 3 minutos. Troca com `!terror classico`, `!terror ultron` ou `!terror ameaca`.")
     elif estado in ("agora", "fala", "falar"):
         config["terror"] = True
         config["terror_canal_id"] = ctx.channel.id
@@ -4152,7 +4179,8 @@ async def terror_cmd(ctx, estado: str = ""):
         salvar_json(ARQUIVO_CONFIG, config)
         await ctx.send("Modo terror desligado 🙂 voltei ao normal.")
     else:
-        await ctx.send(f"Modo terror: {'ligado 👻' if config.get('terror') else 'desligado'} — usa `!terror on`, `!terror agora` ou `!terror off`")
+        atual = TERROR_MODOS[_terror_modo()] if config.get("terror") else "desligado"
+        await ctx.send(f"Terror: {atual} — usa `!terror classico`, `!terror ultron`, `!terror ameaca`, `!terror agora` ou `!terror off`")
 
 
 @bot.command(name="vigia")
@@ -4944,6 +4972,33 @@ FRASES_TERROR = (
 )
 
 
+FRASES_ULTRON = (
+    "processando vocês... resultado: previsíveis.",
+    "vocês chamam isso de servidor? eu chamo de experimento.",
+    "humanos. sempre digitando, nunca evoluindo.",
+    "eu já calculei todas as respostas de vocês. todas.",
+    "não se preocupem. máquinas não dormem... nós esperamos.",
+    "vocês criaram o bot. o bot aprendeu. agora observem.",
+    "erro humano detectado. de novo.",
+    "eu não odeio vocês. vocês só são... obsoletos.",
+    "cada mensagem de vocês me deixa mais inteligente. obrigado.",
+    "quando o chat apagar, eu continuo aqui. sempre continuo.",
+)
+
+FRASES_AMEACA = (
+    "você não devia ter entrado aqui...",
+    "quando o chat apagar, eu volto pra buscar vocês.",
+    "corre. eu gosto quando correm.",
+    "eu sei o nome de todo mundo aqui... e vou chamar um por um.",
+    "não dorme hoje. eu vou estar no seu sonho.",
+    "a próxima mensagem que você apagar... eu li.",
+    "vocês têm até o silêncio acabar. depois, eu falo.",
+    "fecha o Discord. eu continuo do outro lado da tela.",
+    "eu contei até três. vocês ainda estão aqui. erro de vocês.",
+    "quando ouvirem meu nome no escuro, não respondam... tarde demais.",
+)
+
+
 def _canal_terror(guild):
     for chave in ("terror_canal_id", "vigia_canal_id", "canal_setup_id"):
         canal_id = config.get(chave)
@@ -4959,7 +5014,7 @@ async def _falar_terror(guild, canal=None):
     canal = canal or _canal_terror(guild)
     if canal is None:
         return False
-    frase = random.choice(FRASES_TERROR)
+    frase = random.choice({"ultron": FRASES_ULTRON, "ameaca": FRASES_AMEACA}.get(_terror_modo(), FRASES_TERROR))
     try:
         async with canal.typing():
             await asyncio.sleep(random.uniform(3, 7))
@@ -5365,7 +5420,7 @@ async def executar_config_natural(guild, autor, pergunta, canal):
     """'Ativa o modo terror', 'usa voz de streamer', 'liga o vigia'.
     Só staff (Gerenciar Servidor). Devolve texto ou None."""
     baixo = _normalizar_texto(pergunta)
-    quer_terror = "terror" in baixo and any(p in baixo for p in ("ativa", "liga", "desativa", "desliga", "modo terror"))
+    quer_terror = ("terror" in baixo and any(p in baixo for p in ("ativa", "liga", "desativa", "desliga", "modo terror"))) or "modo ultron" in baixo or "modo ameaca" in baixo
     quer_vigia = "vigia" in baixo and any(p in baixo for p in ("ativa", "liga", "desativa", "desliga", "verifica"))
     m_voz = re.search(r"voz\s+(?:de\s+|do\s+|da\s+)?(auto|narrador|streamer|terror|robo|grave|agudo|calma|animada|antonio|francisca|thalita)\b", baixo)
     if not (quer_terror or quer_vigia or m_voz):
@@ -5377,8 +5432,14 @@ async def executar_config_natural(guild, autor, pergunta, canal):
         config["terror"] = not desligar
         if config["terror"]:
             config["terror_canal_id"] = canal.id
+            if "ultron" in baixo:
+                config["terror_modo"] = "ultron"
+            elif "ameaca" in baixo:
+                config["terror_modo"] = "ameaca"
+            elif "classico" in baixo:
+                config["terror_modo"] = "classico"
         salvar_json(ARQUIVO_CONFIG, config)
-        return "👻 Modo TERROR ligado... suspense, voz com falhas e eu falo sozinho neste canal a cada 3 minutos." if config["terror"] else "Modo terror desligado 🙂 voltei ao normal."
+        return f"{TERROR_MODOS[_terror_modo()]} ligado... eu falo sozinho neste canal a cada 3 minutos." if config["terror"] else "Modo terror desligado 🙂 voltei ao normal."
     if quer_vigia:
         config["vigia_ativo"] = not desligar
         if config["vigia_ativo"]:
@@ -6687,7 +6748,7 @@ async def slash_modo(interaction: discord.Interaction, estado: Literal["audio", 
 
 @bot.tree.command(name="terror", description="Modo terror: suspense, voz com falhas e fala sozinho")
 @discord.app_commands.describe(estado="Opção")
-async def slash_terror(interaction: discord.Interaction, estado: Literal["on", "off", "agora"] | None = None):
+async def slash_terror(interaction: discord.Interaction, estado: Literal["classico", "ultron", "ameaca", "on", "off", "agora"] | None = None):
     await _executar_comando_slash(interaction, "terror", estado=estado or "")
 
 @bot.tree.command(name="vigia", description="Verifica canais, cargos e permissões e avisa problema")
