@@ -1483,6 +1483,95 @@ def _texto_com_falhas(texto):
     return " ".join(saida)
 
 
+_speechify_voz_cache = None
+
+
+def _speechify_voz(chave, modelo):
+    """Acha uma voz em português no catálogo Speechify (com cache)."""
+    global _speechify_voz_cache
+    import json, os, urllib.parse, urllib.request
+    voz_env = os.getenv("SPEECHIFY_VOICE_ID", "").strip()
+    if voz_env:
+        return voz_env
+    if _speechify_voz_cache:
+        return _speechify_voz_cache
+    for locale in ("pt-BR", "pt"):
+        url = "https://api.speechify.ai/v1/voices?" + urllib.parse.urlencode(
+            {"type": "shared", "locale": locale, "model": modelo, "limit": 50})
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {chave}"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                dados = json.loads(resp.read().decode("utf-8"))
+            vozes = dados.get("voices") or dados.get("data") or dados.get("items") or []
+            if isinstance(dados, list):
+                vozes = dados
+            for voz in vozes:
+                if isinstance(voz, dict) and voz.get("id"):
+                    _speechify_voz_cache = voz["id"]
+                    print(f"Speechify: voz em português escolhida ({voz.get('name') or voz['id']})")
+                    return _speechify_voz_cache
+        except Exception as erro:
+            print(f"Speechify: não consegui listar vozes {locale}: {erro}")
+    return "george"
+
+
+def _speechify_tts(texto, perfil_nome=None):
+    """SpeechifyAI, se SPEECHIFY_API_KEY estiver no Railway. Modelo padrão
+    simba-3.0 (português e maior cota grátis). Devolve BytesIO ou None."""
+    import base64, io, json, os, urllib.error, urllib.request
+    from xml.sax.saxutils import escape
+    chave = os.getenv("SPEECHIFY_API_KEY", "").strip()
+    if not chave:
+        return None
+    modelo = os.getenv("SPEECHIFY_MODEL", "").strip() or "simba-3.0"
+    terror = bool(config.get("terror")) or perfil_nome in ("terror", "robo", "grave")
+    entrada = texto
+    if terror:
+        entrada = f'<speak><prosody rate="slow" pitch="-20%">{escape(texto)}</prosody></speak>'
+    payload = {
+        "input": entrada,
+        "voice_id": _speechify_voz(chave, modelo),
+        "model": modelo,
+        "audio_format": "mp3",
+        "language": "pt-BR",
+    }
+    req = urllib.request.Request(
+        "https://api.speechify.ai/v1/audio/speech",
+        data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Authorization": f"Bearer {chave}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            dados = json.loads(resp.read().decode("utf-8"))
+        audio = dados.get("audio_data")
+        if audio:
+            print("Speechify: áudio gerado")
+            return io.BytesIO(base64.b64decode(audio))
+        print("Speechify: resposta sem áudio")
+    except urllib.error.HTTPError as erro:
+        print(f"Speechify falhou: HTTP {erro.code} (confere chave, voz e cota)")
+    except Exception as erro:
+        print(f"Speechify falhou: {erro}")
+    return None
+
+
+def _speechify_status():
+    """Confere a chave Speechify sem gastar cota de voz."""
+    import os, urllib.error, urllib.request
+    chave = os.getenv("SPEECHIFY_API_KEY", "").strip()
+    if not chave:
+        return "sem chave no Railway"
+    req = urllib.request.Request("https://api.speechify.ai/v1/voices?limit=1",
+                                 headers={"Authorization": f"Bearer {chave}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return f"conectado (HTTP {resp.status})"
+    except urllib.error.HTTPError as erro:
+        return f"chave recusada (HTTP {erro.code})"
+    except Exception as erro:
+        return f"não consegui conferir ({erro})"
+
+
 def _elevenlabs_chaves():
     """Chaves do Railway: ELEVENLABS_API_KEYS (separadas por vírgula) e/ou
     ELEVENLABS_API_KEY única. Sem duplicadas, sem mostrar valores."""
@@ -1554,10 +1643,10 @@ def _elevenlabs_status():
     return f"{recusadas} chave(s) recusada(s) (confere permissões Text to Speech/Voices)"
 
 def _tts_bytes(texto, perfil_nome=None):
-    """Gera áudio e devolve BytesIO, ou None. Ordem: ElevenLabs (se tiver
-    chave no Railway), edge-tts e gTTS de reserva."""
+    """Gera áudio e devolve BytesIO, ou None. Ordem: Speechify, ElevenLabs
+    (se tiverem chave no Railway), edge-tts e gTTS de reserva."""
     import io
-    buf = _elevenlabs_tts(texto, perfil_nome)
+    buf = _speechify_tts(texto, perfil_nome) or _elevenlabs_tts(texto, perfil_nome)
     if buf:
         return buf
     try:
@@ -2793,6 +2882,7 @@ class EscolherCanalSetupSelect(discord.ui.ChannelSelect):
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
     print("IA:", "ligada" if ia_modelo else "desligada")
+    print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
     await _carregar_snapshot_memoria()
     print(f"Memórias salvas: {len(memorias)}")
