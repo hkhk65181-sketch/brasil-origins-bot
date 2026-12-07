@@ -757,7 +757,7 @@ def _nome_bonito_canal(nome_atual, tipo="text", estilo=""):
         chave = _normalizar_texto(base).replace("_", "-").replace(" ", "-")
         emoji = None
         for palavras, em in EMOJIS_CANAL:
-            if any(palavra in chave.split("-") or palavra == chave for palavra in palavras):
+            if any(palavra in chave for palavra in palavras):
                 emoji = em
                 break
         if emoji is None:
@@ -774,11 +774,11 @@ def _nome_bonito_canal(nome_atual, tipo="text", estilo=""):
     chave = _normalizar_texto(base_limpo).replace("_", "-").replace(" ", "-")
     emoji = "✨"
     m_emoji = re.match(r"^([^\wÀ-ÿ\s┃|・·-]{1,4})", base)
-    if m_emoji and any(ord(c) > 8000 for c in m_emoji.group(1)):
+    if m_emoji and any(ord(c) > 8000 for c in m_emoji.group(1)) and m_emoji.group(1) != "✨":
         emoji = m_emoji.group(1)
         return (f"{emoji}┃{base_limpo}" if tipo == "voice" else f"{emoji}┃{chave}")[:100]
     for palavras, em in EMOJIS_CANAL:
-        if any(palavra in chave.split("-") or palavra == chave for palavra in palavras):
+        if any(palavra in chave for palavra in palavras):
             emoji = em
             break
     if tipo == "voice":
@@ -826,7 +826,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
     # "refaz o nome de todos os chats pra deixar mais bonitos" — todos de uma vez.
-    if "backup" in texto_baixo and any(p in texto_baixo for p in ("volta", "voltar", "restaura", "restaurar", "desfaz")):
+    if "backup" in texto_baixo and any(p in texto_baixo for p in ("volta pro", "volta ao", "voltar pro", "restaura o backup", "restaurar backup", "volta pros nomes", "desfaz")):
         if not pode_administrar(autor, "renomear_canal"):
             return "Só quem tem Gerenciar Canais (ou Administrador) pode voltar os nomes pelo backup 🙂"
         dados = await _ultimo_backup(guild)
