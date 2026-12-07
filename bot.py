@@ -1407,6 +1407,7 @@ EFEITOS = {
     "vitoria": "fanfarra de vitória 🏆",
     "triste": "trombone triste 😢",
     "airhorn": "buzina 🎺",
+    "falha": "falha/glitch na voz 📻",
 }
 
 
@@ -1430,6 +1431,11 @@ def _efeito_segmentos(nome):
         return [_onda(f, 0.25, volume=0.5, decaimento=2) for f in (523, 659, 784, 1047)]
     if nome == "triste":
         return [_onda(f, 0.4, volume=0.5, decaimento=1.5) for f in (392, 370, 349, 311)]
+    if nome == "falha":
+        silencio = bytes(int(_TAXA_EFEITO * 0.12) * 2)
+        return [_ruido(0.18, volume=0.45, decaimento=3), silencio,
+                _varredura(900, 120, 0.35, volume=0.35), silencio,
+                _ruido(0.25, volume=0.5, decaimento=2)]
     if nome == "airhorn":
         return [_misturar(_onda(220, 1.0, tipo="quadrada", volume=0.25),
                           _onda(277, 1.0, tipo="quadrada", volume=0.25),
@@ -1454,7 +1460,30 @@ def _efeito_bytes(nome):
     return buf
 
 
-def _tts_bytes(texto):
+def _texto_com_falhas(texto):
+    """Gagueira/cortes propositais para a voz do modo terror."""
+    import random
+    palavras = (texto or "").split()
+    if not palavras:
+        return texto
+    rng = random.Random(sum(ord(c) for c in texto) + len(texto))
+    saida = []
+    for i, palavra in enumerate(palavras):
+        limpa = palavra.strip(".,!?")
+        if i == 0 and len(limpa) >= 3:
+            saida.append(f"{limpa[:2]}... {limpa[:2]}-{palavra}")
+        elif rng.random() < 0.18 and len(limpa) >= 4:
+            saida.append(f"{limpa[:3]}—")
+            saida.append("...")
+            saida.append(palavra)
+        else:
+            saida.append(palavra)
+        if rng.random() < 0.12:
+            saida.append("...")
+    return " ".join(saida)
+
+
+def _tts_bytes(texto, perfil_nome=None):
     """Gera áudio com TTS (voz em português) e devolve BytesIO, ou None.
     Tenta edge-tts (voz da Microsoft, grátis, sem chave) e depois gTTS
     (Google, grátis, sem chave) — se um estiver bloqueado, o outro tenta."""
@@ -1464,7 +1493,7 @@ def _tts_bytes(texto):
         import edge_tts
 
         async def _gerar_edge():
-            perfil = VOZES[_escolher_perfil_voz(texto)]
+            perfil = VOZES.get(perfil_nome) or VOZES[_escolher_perfil_voz(texto)]
             voz = perfil[0]
             tom = perfil[2] or config.get("tom", "+0Hz")
             velocidade = perfil[3] or "+0%"
@@ -1642,6 +1671,32 @@ async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
     texto = (texto or "").strip()
     if not texto:
         return False
+    if config.get("terror"):
+        # Voz falhando: texto gaguejado, fragmentos com timbres diferentes
+        # e um glitch sonoro no final.
+        falhado = _texto_com_falhas(texto[:500])
+        palavras = falhado.split()
+        if len(palavras) > 14:
+            meio = len(palavras) // 2
+            fragmentos = [" ".join(palavras[:meio]), " ".join(palavras[meio:])]
+        else:
+            fragmentos = [falhado]
+        perfis = ["terror", "robo", "grave"]
+        mandou = False
+        for i, fragmento in enumerate(fragmentos):
+            buf = await asyncio.to_thread(_tts_bytes, fragmento, perfis[i % len(perfis)])
+            if buf:
+                await enviar(file=discord.File(buf, filename=f"audio-falha-{i + 1}.mp3"))
+                mandou = True
+            await asyncio.sleep(0.4)
+        glitch = _efeito_bytes("falha")
+        if glitch:
+            await enviar(file=discord.File(glitch, filename="falha.wav"))
+        if efeito:
+            await _mandar_efeito(enviar, efeito)
+        if not mandou and avisar:
+            await enviar("Não consegui gerar o áudio agora 🙂 Tenta de novo!")
+        return mandou
     buf = await asyncio.to_thread(_tts_bytes, texto[:500])
     if not buf:
         if avisar:
@@ -2420,9 +2475,11 @@ class PainelSetupView(discord.ui.View):
             return
         ligado = not config.get("terror", False)
         config["terror"] = ligado
+        if ligado:
+            config["terror_canal_id"] = interaction.channel_id
         salvar_json(ARQUIVO_CONFIG, config)
         await interaction.response.send_message(
-            "👻 Modo TERROR ligado... agora eu falo em clima de suspense e a voz fica grave e lenta." if ligado else "Modo terror desligado 🙂 voltei ao normal.",
+            "👻 Modo TERROR ligado... suspense, voz com falhas e de vez em quando eu falo sozinho neste canal." if ligado else "Modo terror desligado 🙂 voltei ao normal.",
             ephemeral=True,
         )
 
@@ -2672,6 +2729,9 @@ async def on_ready():
     if not getattr(bot, "_loop_vigia_iniciado", False):
         bot._loop_vigia_iniciado = True
         asyncio.create_task(_loop_vigia())
+    if not getattr(bot, "_loop_terror_iniciado", False):
+        bot._loop_terror_iniciado = True
+        asyncio.create_task(_loop_terror())
     if not getattr(bot, "_views_persistentes_registradas", False):
         bot._views_persistentes_registradas = True
         bot.add_view(PainelTicketView())
@@ -2870,7 +2930,7 @@ def texto_ajuda():
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"
         "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"
-        "👻 `!terror on|off` — modo terror: suspense na conversa e voz grave/lenta (só staff) | 👀 `!vigia on|off|status` — o bot verifica canais/cargos/permissões a cada 5 min e avisa problema (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
+        "👻 `!terror on|off|agora` — modo terror: suspense, voz com falhas e ele fala sozinho de vez em quando (só staff) | 👀 `!vigia on|off|status` — o bot verifica canais/cargos/permissões a cada 5 min e avisa problema (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
         "Todos os comandos também funcionam com `/` 🙂\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -2998,7 +3058,7 @@ WIKI_CATEGORIAS = [
         {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": True},
         {"nome": "xingar", "uso": "!xingar on|off|livre", "desc": "Liga ou desliga o modo xingar da IA", "quem": "Só o dono", "slash": True},
         {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": True},
-        {"nome": "terror", "uso": "!terror on|off", "desc": "Modo terror: suspense na conversa e voz grave/lenta", "quem": "Staff", "slash": True},
+        {"nome": "terror", "uso": "!terror on|off|agora", "desc": "Modo terror: suspense, voz com falhas e fala sozinho de vez em quando", "quem": "Staff", "slash": True},
         {"nome": "vigia", "uso": "!vigia on|off|status", "desc": "Verifica canais, cargos e permissões e avisa problema", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
@@ -3839,18 +3899,24 @@ async def modo_cmd(ctx, estado: str = ""):
 @bot.command(name="terror")
 @commands.has_permissions(manage_guild=True)
 async def terror_cmd(ctx, estado: str = ""):
-    """!terror on|off — modo terror da IA e da voz (só staff)."""
+    """!terror on|off|agora — modo terror da IA e da voz (só staff)."""
     estado = estado.strip().lower()
     if estado in ("on", "ligar", "ligado", "sim"):
         config["terror"] = True
+        config["terror_canal_id"] = ctx.channel.id
         salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("👻 Modo TERROR ligado... agora eu falo em clima de suspense e a voz fica grave e lenta. Testa com `!audio quem está aí?`")
+        await ctx.send("👻 Modo TERROR ligado... suspense, voz com falhas e de vez em quando eu falo sozinho neste canal. Testa com `!terror agora` ou `!audio quem está aí?`")
+    elif estado in ("agora", "fala", "falar"):
+        config["terror"] = True
+        config["terror_canal_id"] = ctx.channel.id
+        salvar_json(ARQUIVO_CONFIG, config)
+        await _falar_terror(ctx.guild, ctx.channel)
     elif estado in ("off", "desligar", "desligado", "não", "nao"):
         config["terror"] = False
         salvar_json(ARQUIVO_CONFIG, config)
         await ctx.send("Modo terror desligado 🙂 voltei ao normal.")
     else:
-        await ctx.send(f"Modo terror: {'ligado 👻' if config.get('terror') else 'desligado'} — usa `!terror on` ou `!terror off`")
+        await ctx.send(f"Modo terror: {'ligado 👻' if config.get('terror') else 'desligado'} — usa `!terror on`, `!terror agora` ou `!terror off`")
 
 
 @bot.command(name="vigia")
@@ -4607,6 +4673,75 @@ def _problemas_servidor(guild):
     return problemas
 
 
+FRASES_TERROR = (
+    "...vocês ouviram isso?",
+    "tem alguém acordado aí...?",
+    "o servidor ficou quieto demais.",
+    "eu vi uma sombra passando no chat...",
+    "não olha pra trás agora.",
+    "shhh... escuta.",
+    "alguma coisa mudou aqui dentro.",
+    "o silêncio também fala... e ele tá falando alto hoje.",
+    "quem deixou a porta do servidor aberta?",
+    "eu contei os players duas vezes. Na segunda, tinha um a mais...",
+    "a luz piscou de novo.",
+    "tem um eco nas mensagens de vocês...",
+    "não responde se chamarem seu nome no escuro.",
+    "o relógio parou... ou foi só impressão minha?",
+    "eu não lembro de ter aberto esse canal.",
+    "...alguém mais tá vendo isso?",
+)
+
+
+def _canal_terror(guild):
+    for chave in ("terror_canal_id", "vigia_canal_id", "canal_setup_id"):
+        canal_id = config.get(chave)
+        canal = guild.get_channel(canal_id) if canal_id else None
+        if canal is not None and hasattr(canal, "send"):
+            return canal
+    return None
+
+
+async def _falar_terror(guild, canal=None):
+    """Uma fala espontânea do modo terror: texto ou áudio com falhas."""
+    import random
+    canal = canal or _canal_terror(guild)
+    if canal is None:
+        return False
+    frase = random.choice(FRASES_TERROR)
+    try:
+        async with canal.typing():
+            await asyncio.sleep(random.uniform(2, 5))
+        if random.random() < 0.35:
+            if await _enviar_audio(canal.send, frase, avisar=False):
+                return True
+        await canal.send(frase)
+        return True
+    except Exception as erro:
+        print(f"Terror: não consegui falar sozinho: {erro}")
+        return False
+
+
+async def _loop_terror():
+    """No modo terror, fala sozinho a cada 10-20 minutos no canal onde
+    o modo foi ligado. Sem ping, sem spam."""
+    import random, time
+    await bot.wait_until_ready()
+    proxima = time.time() + random.uniform(600, 1200)
+    while not bot.is_closed():
+        try:
+            if config.get("terror") and time.time() >= proxima:
+                guild = bot.get_guild(GUILD_OFICIAL_ID)
+                if guild is not None and await _falar_terror(guild):
+                    config["terror_ultima_fala"] = time.time()
+                    salvar_json(ARQUIVO_CONFIG, config)
+                    print("Terror: falei sozinho no chat")
+                proxima = time.time() + random.uniform(600, 1200)
+        except Exception as erro:
+            print(f"Erro no loop do terror: {erro}")
+        await asyncio.sleep(30)
+
+
 async def _loop_vigia():
     """Fica verificando o servidor a cada 5 minutos e avisa a staff
     só quando o estado muda (sem spam). Recria o canal de memória."""
@@ -4980,8 +5115,10 @@ async def executar_config_natural(guild, autor, pergunta, canal):
     desligar = any(p in baixo for p in ("desativa", "desliga", "para", "sai"))
     if quer_terror:
         config["terror"] = not desligar
+        if config["terror"]:
+            config["terror_canal_id"] = canal.id
         salvar_json(ARQUIVO_CONFIG, config)
-        return "👻 Modo TERROR ligado... suspense na conversa e voz grave e lenta." if config["terror"] else "Modo terror desligado 🙂 voltei ao normal."
+        return "👻 Modo TERROR ligado... suspense, voz com falhas e de vez em quando eu falo sozinho neste canal." if config["terror"] else "Modo terror desligado 🙂 voltei ao normal."
     if quer_vigia:
         config["vigia_ativo"] = not desligar
         if config["vigia_ativo"]:
@@ -6288,9 +6425,9 @@ async def slash_xingar(interaction: discord.Interaction, estado: Literal["on", "
 async def slash_modo(interaction: discord.Interaction, estado: Literal["audio", "mensagem"] | None = None):
     await _executar_comando_slash(interaction, "modo", estado=estado or "")
 
-@bot.tree.command(name="terror", description="Modo terror: suspense na conversa e voz grave/lenta")
+@bot.tree.command(name="terror", description="Modo terror: suspense, voz com falhas e fala sozinho")
 @discord.app_commands.describe(estado="Opção")
-async def slash_terror(interaction: discord.Interaction, estado: Literal["on", "off"] | None = None):
+async def slash_terror(interaction: discord.Interaction, estado: Literal["on", "off", "agora"] | None = None):
     await _executar_comando_slash(interaction, "terror", estado=estado or "")
 
 @bot.tree.command(name="vigia", description="Verifica canais, cargos e permissões e avisa problema")
