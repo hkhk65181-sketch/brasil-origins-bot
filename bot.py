@@ -6594,13 +6594,18 @@ _ouvindo_call = {}
 
 
 def _wav_de_pcm(pcm):
+    # Mono 16 kHz: arquivo 6x menor, IA entende mais rápido.
+    import array as _array
     import wave
+    amostras = _array.array("h")
+    amostras.frombytes(bytes(pcm[:len(pcm) - (len(pcm) % 4)]))
+    mono = _array.array("h", (amostras[i] for i in range(0, len(amostras) - 1, 6)))
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
-        wav.setnchannels(2)
+        wav.setnchannels(1)
         wav.setsampwidth(2)
-        wav.setframerate(48000)
-        wav.writeframes(bytes(pcm))
+        wav.setframerate(16000)
+        wav.writeframes(mono.tobytes())
     return buf.getvalue()
 
 
@@ -6622,7 +6627,7 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
         return
     wav = _wav_de_pcm(pcm)
     prompt = ("Você é o bot Brasil Origins numa call de voz do Discord. "
-              "Transcreva o áudio em português e responda curto e natural, como numa conversa. "
+              "Transcreva o áudio em português e responda em no máximo 12 palavras, natural. "
               "Se for só ruído ou silêncio, responda exatamente: NADA\n"
               "Formato:\nTRANSCRIÇÃO: <o que a pessoa falou>\nRESPOSTA: <sua resposta curta>")
     def _chamar(modelo):
@@ -6668,11 +6673,11 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
 async def _loop_ouvir_call(guild):
     estado = _ouvindo_call.get(guild.id)
     while estado is not None and _ouvindo_call.get(guild.id) is estado:
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.1)
         agora = time.time()
         for uid, dados in list(estado["buffers"].items()):
             # Ao vivo: responde com 0,6s de silêncio ou a cada ~6s de fala contínua.
-            if (agora - dados["ultimo"] >= 0.6 or len(dados["pcm"]) >= 48000 * 2 * 2 * 6) and len(dados["pcm"]) >= 48000 * 2 * 2 * 2 // 5:
+            if (agora - dados["ultimo"] >= 0.35 or len(dados["pcm"]) >= 48000 * 2 * 2 * 4) and len(dados["pcm"]) >= 48000 * 2 * 2 * 2 // 5:
                 pcm = bytes(dados["pcm"])
                 membro = dados["membro"]
                 del estado["buffers"][uid]
