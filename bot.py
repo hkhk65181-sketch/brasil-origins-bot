@@ -6553,6 +6553,11 @@ async def _entrar_call(autor):
             if vc.channel.id != canal_voz.id:
                 await vc.move_to(canal_voz)
         else:
+            if vc is not None:
+                try:
+                    await vc.disconnect(force=True)
+                except Exception:
+                    pass
             try:
                 from discord.ext import voice_recv
                 vc = await canal_voz.connect(cls=voice_recv.VoiceRecvClient, timeout=20, reconnect=True)
@@ -6599,7 +6604,8 @@ def _wav_de_pcm(pcm):
     import wave
     amostras = _array.array("h")
     amostras.frombytes(bytes(pcm[:len(pcm) - (len(pcm) % 4)]))
-    mono = _array.array("h", (amostras[i] for i in range(0, len(amostras) - 1, 6)))
+    mono = _array.array("h", ((amostras[i] + amostras[i + 2] + amostras[i + 4]) // 3
+                              for i in range(0, len(amostras) - 5, 6)))
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
         wav.setnchannels(1)
@@ -6616,14 +6622,16 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
     if ia_modelo is None:
         return
     # Silêncio/ruído baixo não vira resposta nem reinício.
-    try:
+    def _pico():
         import array as _array
         amostras = _array.array("h")
         amostras.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
-        pico = max((abs(a) for a in amostras), default=0)
+        return max((abs(a) for a in amostras), default=0)
+    try:
+        pico = await asyncio.to_thread(_pico)
     except Exception:
         pico = 9999
-    if pico < 500:
+    if pico < 350:
         return
     wav = _wav_de_pcm(pcm)
     prompt = ("Você é o bot Brasil Origins numa call de voz do Discord. "
@@ -6657,9 +6665,12 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
             pass
     if resposta:
         await _falar_na_call(membro, resposta[:500])
-    apelidos = [str(a).strip().lower() for a in (config.get("apelidos_bot") or []) if str(a).strip()]
-    apelidos += ["brasil origins"]
-    if any(a in transcricao.lower() for a in apelidos) and time.time() - _ultimo_reinicio_apelido.get(guild.id, 0) > 30:
+    chamou_apelido = False
+    try:
+        chamou_apelido = _apelido_chamado(transcricao) is not None or "brasil origins" in _normalizar_texto(transcricao)
+    except Exception:
+        chamou_apelido = False
+    if chamou_apelido and time.time() - _ultimo_reinicio_apelido.get(guild.id, 0) > 30:
         _ultimo_reinicio_apelido[guild.id] = time.time()
         estado = _ouvindo_call.get(guild.id)
         autor = (estado or {}).get("autor") or membro
@@ -6673,19 +6684,39 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
 async def _loop_ouvir_call(guild):
     estado = _ouvindo_call.get(guild.id)
     while estado is not None and _ouvindo_call.get(guild.id) is estado:
-        await asyncio.sleep(0.1)
-        agora = time.time()
-        for uid, dados in list(estado["buffers"].items()):
-            # Ao vivo: responde com 0,6s de silêncio ou a cada ~6s de fala contínua.
-            if (agora - dados["ultimo"] >= 0.35 or len(dados["pcm"]) >= 48000 * 2 * 2 * 4) and len(dados["pcm"]) >= 48000 * 2 * 2 * 2 // 5:
-                pcm = bytes(dados["pcm"])
-                membro = dados["membro"]
-                del estado["buffers"][uid]
-                if agora - estado.get("ultima_resposta", 0) < 1.5:
-                    continue
-                estado["ultima_resposta"] = agora
-                asyncio.create_task(_processar_fala_call(guild, membro, pcm, estado.get("canal_texto")))
-
+        try:
+            await asyncio.sleep(0.1)
+            agora = time.time()
+            # Watchdog: sem nenhum pacote por 90s com o dono na call, reinicia o ouvido.
+            if agora - estado.get("ultimo_pacote", agora) > 90:
+                dono = guild.get_member(guild.owner_id) if guild.owner_id else None
+                if dono is not None and getattr(dono, "voice", None) and dono.voice.channel:
+                    print("Call: watchdog reiniciando ouvido (sem pacotes)")
+                    autor = estado.get("autor") or dono
+                    canal = estado.get("canal_texto")
+                    _parar_ouvir_call(guild)
+                    await asyncio.sleep(0.5)
+                    await _ouvir_call(autor, canal)
+                    return
+                estado["ultimo_pacote"] = agora
+            for uid, dados in list(estado["buffers"].items()):
+                fala_acabou = agora - dados.get("ultimo_alto", dados["ultimo"]) >= 0.35
+                cheio = len(dados["pcm"]) >= 48000 * 2 * 2 * 4
+                if (fala_acabou or cheio) and len(dados["pcm"]) >= 48000 * 2 * 2 * 2 // 5:
+                    if agora - estado.get("ultima_resposta", 0) < 1.2 and not cheio:
+                        continue  # espera o cooldown sem apagar a fala
+                    pcm = bytes(dados["pcm"])
+                    membro = dados["membro"]
+                    del estado["buffers"][uid]
+                    estado["ultima_resposta"] = agora
+                    asyncio.create_task(_processar_fala_call(guild, membro, pcm, estado.get("canal_texto")))
+                elif agora - dados["ultimo"] > 10:
+                    del estado["buffers"][uid]  # buffer velho/silêncio
+        except asyncio.CancelledError:
+            raise
+        except Exception as erro:
+            print(f"Erro no loop de ouvir call: {erro}")
+            await asyncio.sleep(0.5)
 
 
 _patch_dave_aplicado = False
@@ -6718,10 +6749,11 @@ def _aplicar_patch_dave():
                     candidatos = []
                     if uid:
                         candidatos.append(int(uid))
-                    canal = getattr(vc, "channel", None)
-                    for membro in getattr(canal, "members", []) or []:
-                        if not membro.bot and membro.id not in candidatos:
-                            candidatos.append(membro.id)
+                    else:
+                        canal = getattr(vc, "channel", None)
+                        for membro in getattr(canal, "members", []) or []:
+                            if not membro.bot and membro.id not in candidatos:
+                                candidatos.append(membro.id)
                     ultimo_erro = None
                     for cand in candidatos:
                         try:
@@ -6763,7 +6795,8 @@ async def _ouvir_call(autor, canal_texto):
         # Chamar de novo reinicia o ouvido (destrava se parou de responder).
         _parar_ouvir_call(guild)
         await asyncio.sleep(0.5)
-    estado = {"buffers": {}, "canal_texto": canal_texto, "ultima_resposta": 0, "autor": autor}
+    estado = {"buffers": {}, "canal_texto": canal_texto, "ultima_resposta": 0, "autor": autor,
+              "ultimo_pacote": time.time()}
     _ouvindo_call[guild.id] = estado
 
     def _receber(membro, dados):
@@ -6772,12 +6805,25 @@ async def _ouvir_call(autor, canal_texto):
         pcm = getattr(dados, "pcm", None)
         if not pcm:
             return
-        vc_atual = membro.guild.voice_client
-        if vc_atual is not None and vc_atual.is_playing():
-            vc_atual.stop()
-        buf = estado["buffers"].setdefault(membro.id, {"pcm": bytearray(), "ultimo": time.time(), "membro": membro})
-        buf["pcm"].extend(pcm)
+        estado["ultimo_pacote"] = time.time()
+        try:
+            import array as _array
+            amostras = _array.array("h")
+            amostras.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
+            alto = max((abs(a) for a in amostras), default=0) >= 350
+        except Exception:
+            alto = True
+        if alto:
+            vc_atual = membro.guild.voice_client
+            if vc_atual is not None and vc_atual.is_playing():
+                vc_atual.stop()
+        buf = estado["buffers"].setdefault(membro.id, {"pcm": bytearray(), "ultimo": time.time(),
+                                                       "ultimo_alto": time.time(), "membro": membro})
+        if buf["pcm"] or alto:
+            buf["pcm"].extend(pcm)
         buf["ultimo"] = time.time()
+        if alto:
+            buf["ultimo_alto"] = time.time()
         if len(buf["pcm"]) > 48000 * 2 * 2 * 20:
             del buf["pcm"][:48000 * 2 * 2 * 5]
 
@@ -6842,6 +6888,7 @@ async def call_cmd(ctx, acao: str = "", *, texto: str = ""):
         vc, erro = await _entrar_call(ctx.author)
         await ctx.send(erro or f"🎙️ Entrei na call **{vc.channel.name}**. Usa `!call falar oi pessoal` pra eu falar.")
     elif acao in ("sair", "sai", "leave"):
+        _parar_ouvir_call(ctx.guild)
         vc = ctx.guild.voice_client
         if vc is not None and vc.is_connected():
             await vc.disconnect()
@@ -6873,6 +6920,7 @@ async def executar_call_natural(guild, autor, pergunta, canal):
     if any(p in baixo for p in ("ouve a call", "ouvir a call", "escuta a call", "responde quando eu falar", "responder quando eu falar")):
         return await _ouvir_call(autor, canal)
     if any(p in baixo for p in ("sai da call", "sair da call", "desconecta")):
+        _parar_ouvir_call(guild)
         vc = guild.voice_client
         if vc is not None and vc.is_connected():
             await vc.disconnect()
