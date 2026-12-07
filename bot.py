@@ -6624,14 +6624,15 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
 async def _loop_ouvir_call(guild):
     estado = _ouvindo_call.get(guild.id)
     while estado is not None and _ouvindo_call.get(guild.id) is estado:
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.2)
         agora = time.time()
         for uid, dados in list(estado["buffers"].items()):
-            if agora - dados["ultimo"] >= 1.2 and len(dados["pcm"]) >= 48000 * 2 * 2 // 2:
+            # Ao vivo: responde com 0,6s de silêncio ou a cada ~6s de fala contínua.
+            if (agora - dados["ultimo"] >= 0.6 or len(dados["pcm"]) >= 48000 * 2 * 2 * 6) and len(dados["pcm"]) >= 48000 * 2 * 2 * 2 // 5:
                 pcm = bytes(dados["pcm"])
                 membro = dados["membro"]
                 del estado["buffers"][uid]
-                if agora - estado.get("ultima_resposta", 0) < 4:
+                if agora - estado.get("ultima_resposta", 0) < 1.5:
                     continue
                 estado["ultima_resposta"] = agora
                 asyncio.create_task(_processar_fala_call(guild, membro, pcm, estado.get("canal_texto")))
@@ -6659,6 +6660,9 @@ async def _ouvir_call(autor, canal_texto):
         pcm = getattr(dados, "pcm", None)
         if not pcm:
             return
+        vc_atual = membro.guild.voice_client
+        if vc_atual is not None and vc_atual.is_playing():
+            vc_atual.stop()
         buf = estado["buffers"].setdefault(membro.id, {"pcm": bytearray(), "ultimo": time.time(), "membro": membro})
         buf["pcm"].extend(pcm)
         buf["ultimo"] = time.time()
@@ -6672,7 +6676,7 @@ async def _ouvir_call(autor, canal_texto):
         print(f"Erro ao ouvir call: {erro}")
         return f"Não consegui começar a ouvir a call: {erro}"
     estado["task"] = asyncio.create_task(_loop_ouvir_call(guild))
-    return f"🎧 Tô ouvindo a call **{vc.channel.name}**. Fala aí que eu respondo falando. Para parar: `!call parar_ouvir`."
+    return f"🎧 Tô ouvindo ao vivo a call **{vc.channel.name}**. Fala aí que eu respondo na hora. Para parar: `!call parar_ouvir`."
 
 
 def _parar_ouvir_call(guild):
