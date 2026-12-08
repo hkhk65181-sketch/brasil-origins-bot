@@ -422,7 +422,7 @@ def pode_administrar(member, acao):
                 "criar_categoria", "mover_canal", "topico_canal", "slowmode_canal",
                 "trancar_canal", "destrancar_canal"):
         return perms.manage_channels
-    if acao in ("criar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo"):
+    if acao in ("criar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo", "permissao_cargo", "permissao_canal"):
         return perms.manage_roles
     return perms.manage_guild
 
@@ -540,7 +540,22 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:apaga|exclui)\s+(?:o\s+)?cargo\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "apagar_cargo", "nome": limpa(m.group(1))}
-    m = re.search(r"\b(?:d[aá]|dar|adiciona)\s+(?:o\s+)?cargo\s+(.+?)\s+para\s+(.+)$", texto, re.I)
+    m = re.search(r"\b(d[aá]|tira|remove|adiciona)\s+(?:a\s+)?permiss[aã]o\s+de\s+(.+?)\s+(?:pro|para\s+o|do|da)\s+cargo\s+(.+?)\s+no\s+(?:chat|canal)\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "permissao_canal", "dar": m.group(1) in ("dá", "da", "adiciona"),
+                "permissao": limpa(m.group(2)), "cargo": limpa(m.group(3)), "nome": limpa(m.group(4))}
+    m = re.search(r"\b(d[aá]|tira|remove|adiciona)\s+(?:a\s+)?permiss[aã]o\s+de\s+(.+?)\s+(?:pro|para\s+o|do|da)\s+cargo\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "permissao_cargo", "dar": m.group(1) in ("dá", "da", "adiciona"),
+                "permissao": limpa(m.group(2)), "nome": limpa(m.group(3))}
+    m = re.search(r"\bdeixa\s+(?:o\s+)?(?:chat|canal)\s+(.+?)\s+s[oó]\s+(?:pro|para\s+o)\s+cargo\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "permissao_canal", "dar": True, "permissao": "ver", "cargo": limpa(m.group(2)),
+                "nome": limpa(m.group(1)), "so_cargo": True}
+    m = re.search(r"\b(?:coloca|bota)\s+(?:o\s+)?cargo\s+(.+?)\s+n[oa]\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    m = re.search(r"\b(?:d[aá]|dar|adiciona)\s+(?:o\s+)?cargo\s+(.+?)\s+(?:para|pro|pra)\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     m = re.search(r"\b(?:tira|tirar|remove)\s+(?:o\s+)?cargo\s+(.+?)\s+d[eo]\s+(.+)$", texto, re.I)
@@ -976,6 +991,45 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
                 return "Não posso apagar esse cargo — ele é maior/igual ao seu ou ao meu, ou é cargo do sistema."
             await cargo.delete(reason=f"Apagar, pedido por {autor}")
             return f"Cargo {nome} apagado ✅"
+        if acao in ("permissao_cargo", "permissao_canal"):
+            mapa_perm = {
+                "administrador": "administrator", "admin": "administrator",
+                "gerenciar servidor": "manage_guild", "gerenciar canais": "manage_channels",
+                "gerenciar cargos": "manage_roles", "gerenciar mensagens": "manage_messages",
+                "banir": "ban_members", "expulsar": "kick_members", "mutar": "moderate_members",
+                "ver": "view_channel", "ver canal": "view_channel", "enviar": "send_messages",
+                "enviar mensagens": "send_messages", "falar": "send_messages",
+                "mencionar todos": "mention_everyone", "marcar todos": "mention_everyone",
+                "anexar": "attach_files", "anexar arquivos": "attach_files",
+                "links": "embed_links", "reagir": "add_reactions",
+                "entrar na call": "connect", "conectar": "connect", "falar na call": "speak",
+            }
+            perm = mapa_perm.get(_normalizar_texto(str(pedido.get("permissao") or "")))
+            if not perm:
+                return "Não conheço essa permissão. Ex: ver, enviar mensagens, gerenciar canais, banir, administrador."
+            dar = bool(pedido.get("dar"))
+            if acao == "permissao_cargo":
+                cargo = _achar_cargo(guild, nome)
+                if not cargo or not cargo_mexivel(cargo):
+                    return "Não achei esse cargo ou ele é maior/igual ao seu ou ao meu."
+                if perm in ("administrator", "manage_guild", "manage_roles") and dar and autor.id != guild.owner_id:
+                    return "Permissão forte só o dono pode mandar dar 🙂"
+                perms = cargo.permissions
+                setattr(perms, perm, dar)
+                await cargo.edit(permissions=perms, reason=f"Pedido por {autor}")
+                return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} ✅"
+            canal = canal_do_pedido()
+            cargo = _achar_cargo(guild, str(pedido.get("cargo") or ""))
+            if not canal:
+                return f"Não achei o chat {nome}."
+            if not cargo:
+                return "Não achei esse cargo."
+            if pedido.get("so_cargo"):
+                await canal.set_permissions(guild.default_role, view_channel=False)
+            overwrite = canal.overwrites_for(cargo)
+            setattr(overwrite, perm, dar)
+            await canal.set_permissions(cargo, overwrite=overwrite)
+            return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
             cargo = _achar_cargo(guild, nome)
             if not cargo:
