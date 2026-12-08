@@ -4270,7 +4270,31 @@ async def foto_cmd(ctx, *, descricao: str = ""):
     descricao = descricao[:300]
     await ctx.send(f"🎨 Gerando sua foto: *{descricao}* ...")
     dados = None
-    # 1º tenta o Gemini (usa a mesma chave da IA do bot, sem serviço novo).
+    # 1º Cloudflare Workers AI FLUX (grátis ~170/dia) se tiver token no Railway.
+    conta_cf = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    token_cf = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    if conta_cf and token_cf:
+        def _gerar_flux():
+            import urllib.request
+            url = f"https://api.cloudflare.com/client/v4/accounts/{conta_cf}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+            corpo = json.dumps({"prompt": descricao, "steps": 4}).encode()
+            req = urllib.request.Request(url, data=corpo, headers={
+                "Authorization": f"Bearer {token_cf}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                resultado = json.loads(resp.read().decode())
+            imagem_b64 = (resultado.get("result") or {}).get("image")
+            if imagem_b64:
+                import base64
+                return base64.b64decode(imagem_b64)
+            return None
+        try:
+            dados = await asyncio.to_thread(_gerar_flux)
+            if dados:
+                print("Foto gerada no Cloudflare FLUX")
+        except Exception as erro:
+            print(f"Erro ao gerar foto no Cloudflare FLUX: {erro}")
+            dados = None
+    # 2º tenta o Gemini (usa a mesma chave da IA do bot, sem serviço novo).
     if GEMINI_API_KEY:
         def _gerar_gemini():
             modelos_img = ["gemini-2.5-flash-image"]  # o outro nome dava 404, não existe nessa API
