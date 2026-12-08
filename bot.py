@@ -2475,6 +2475,8 @@ TIPOS_TICKET = {
     "parceria": "🤝 Parceria",
     "suporte": "🛠️ Suporte",
     "denuncia": "🚨 Denúncia",
+    "sugestoes": "📞 Sugestões",
+    "reclamacoes": "📢 Reclamações",
     "outros": "💬 Outros",
 }
 
@@ -2693,6 +2695,46 @@ async def processar_parceria_ticket(message):
 _ultimo_ticket = {}
 
 
+def _canal_log_tickets(guild):
+    for canal in guild.text_channels:
+        nome = _normalizar_texto(canal.name)
+        if "log-ticket" in nome or "logs-ticket" in nome or nome.endswith("log tickets"):
+            return canal
+    return None
+
+
+async def _log_ticket(guild, texto, arquivo=None):
+    canal = _canal_log_tickets(guild)
+    if canal is None:
+        return
+    try:
+        if arquivo is not None:
+            await canal.send(texto, file=arquivo)
+        else:
+            await canal.send(texto)
+    except Exception as erro:
+        print(f"Erro no log de tickets: {erro}")
+
+
+async def _fechar_ticket(canal, usuario):
+    """Fecha salvando transcript no #log-tickets (estilo sistema de ticket completo)."""
+    _auditar(f"Ticket {canal.name} fechado por {usuario.display_name}")
+    try:
+        linhas = []
+        async for msg in canal.history(limit=100, oldest_first=True):
+            quando = msg.created_at.strftime("%d/%m %H:%M")
+            linhas.append(f"[{quando}] {msg.author.display_name}: {msg.content}")
+        transcript = discord.File(io.BytesIO("\n".join(linhas).encode("utf-8")), filename=f"{canal.name}.txt")
+    except Exception:
+        transcript = None
+    await _log_ticket(canal.guild, f"🔒 Ticket **{canal.name}** fechado por {usuario.mention}", transcript)
+    await asyncio.sleep(5)
+    try:
+        await canal.delete(reason=f"Ticket fechado por {usuario}")
+    except Exception:
+        pass
+
+
 async def criar_ticket(guild, membro, tipo, motivo=""):
     """Cria um canal privado de ticket para o membro."""
     motivo = (motivo or "").strip()[:300]
@@ -2717,9 +2759,12 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
         cargo_suporte = guild.get_role(cfg["cargo_suporte_id"])
         if cargo_suporte:
             overwrites[cargo_suporte] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+    numero = int(cfg.get("contador") or 0) + 1
+    cfg["contador"] = numero
+    salvar_config_ticket(cfg)
     nome_base = re.sub(r"[^a-z0-9-]", "-", membro.name.lower()).strip("-") or "player"
-    nome = f"ticket-{tipo}-{nome_base}"[:90].strip("-")
-    topico = f"Ticket de {membro.display_name} ({membro.id}) — {tipo} — {motivo[:100]} | autor_id={membro.id}"[:1024]
+    nome = f"ticket-{numero:04d}-{tipo}-{nome_base}"[:90].strip("-")
+    topico = f"Ticket #{numero} de {membro.display_name} ({membro.id}) — {tipo} — {motivo[:100]} | autor_id={membro.id} numero={numero}"[:1024]
     canal = await guild.create_text_channel(
         nome, category=categoria, overwrites=overwrites, topic=topico,
     )
@@ -2739,6 +2784,7 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
     )
     await canal.send(embed=embed, view=FecharTicketView())
     _auditar(f"Ticket {tipo} aberto por {membro.display_name} ({membro.id})")
+    await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}) aberto por {membro.mention}: {canal.mention}")
     return canal
 
 
@@ -2751,6 +2797,8 @@ async def postar_painel_ticket(guild, canal):
             "🤝 **Parceria** — quer fazer parceria com o Brasil Origins\n"
             "🛠️ **Suporte** — problema no servidor, no jogo ou no Discord\n"
             "🚨 **Denúncia** — denunciar alguém ou alguma coisa\n"
+            "📞 **Sugestões** — ideia pra melhorar o servidor\n"
+            "📢 **Reclamações** — reclamação de membro/servidor\n"
             "💬 **Outros** — qualquer outra coisa"
         ),
         color=discord.Color.blue(),
@@ -2758,9 +2806,24 @@ async def postar_painel_ticket(guild, canal):
     await canal.send(embed=embed, view=PainelTicketView())
 
 
+class TicketSelect(discord.ui.Select):
+    def __init__(self):
+        opcoes = [
+            discord.SelectOption(label=rotulo.split(" ", 1)[-1], value=tipo,
+                                 description=f"Ticket para {rotulo.split(' ', 1)[-1]}",
+                                 emoji=rotulo.split(" ")[0])
+            for tipo, rotulo in TIPOS_TICKET.items()
+        ]
+        super().__init__(placeholder="Escolha uma opção...", options=opcoes, custom_id="ticket_select")
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(MotivoTicketModal(self.values[0]))
+
+
 class PainelTicketView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
+        self.add_item(TicketSelect())
 
     @discord.ui.button(label="🤝 Parceria", style=discord.ButtonStyle.primary, custom_id="ticket_parceria")
     async def parceria(self, interaction, button):
@@ -2806,6 +2869,22 @@ class FecharTicketView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
+    @discord.ui.button(label="🙋 Assumir ticket", style=discord.ButtonStyle.primary, custom_id="ticket_assumir")
+    async def assumir(self, interaction, button):
+        cfg = config_ticket()
+        cargo_id = cfg.get("cargo_suporte_id")
+        eh_staff = interaction.user.guild_permissions.manage_guild or (
+            cargo_id and any(c.id == cargo_id for c in interaction.user.roles))
+        if not _eh_ticket_reconhecido(interaction.channel) or not eh_staff:
+            await interaction.response.send_message("Só a staff pode assumir o ticket 🙂", ephemeral=True)
+            return
+        try:
+            topico = (interaction.channel.topic or "") + f" | atendente_id={interaction.user.id}"
+            await interaction.channel.edit(topic=topico[:1024])
+        except Exception:
+            pass
+        await interaction.response.send_message(f"🙋 {interaction.user.mention} assumiu este ticket!")
+
     @discord.ui.button(label="🔒 Fechar ticket", style=discord.ButtonStyle.danger, custom_id="ticket_fechar")
     async def fechar(self, interaction, button):
         if not _eh_ticket_reconhecido(interaction.channel) or not _pode_fechar_ticket(interaction.user, interaction.channel):
@@ -2814,11 +2893,7 @@ class FecharTicketView(discord.ui.View):
             )
             return
         await interaction.response.send_message("Fechando o ticket em 5 segundos... 👋")
-        await asyncio.sleep(5)
-        try:
-            await interaction.channel.delete(reason=f"Ticket fechado por {interaction.user}")
-        except Exception:
-            pass
+        await _fechar_ticket(interaction.channel, interaction.user)
 
 
 class ConfigurarTicketView(discord.ui.View):
@@ -3865,7 +3940,7 @@ async def ticket_cmd(ctx, tipo: str = "outros", *, motivo: str = ""):
     """!ticket <tipo> [motivo] — abre um ticket."""
     tipo = tipo.strip().lower()
     if tipo not in TIPOS_TICKET:
-        await ctx.send("Tipo inválido. Usa: `!ticket parceria|suporte|denuncia|outros`")
+        await ctx.send("Tipo inválido. Usa: `!ticket parceria|suporte|denuncia|sugestoes|reclamacoes|outros`")
         return
     try:
         canal = await criar_ticket(ctx.guild, ctx.author, tipo, motivo)
@@ -3885,13 +3960,8 @@ async def fechar_cmd(ctx):
     if not _pode_fechar_ticket(ctx.author, ctx.channel):
         await ctx.send("Só quem abriu o ticket ou a staff pode fechar 🙂")
         return
-    _auditar(f"Ticket {ctx.channel.name} fechado por {ctx.author.display_name}")
     await ctx.send("Fechando o ticket em 5 segundos... 👋")
-    await asyncio.sleep(5)
-    try:
-        await ctx.channel.delete(reason=f"Ticket fechado por {ctx.author}")
-    except Exception:
-        pass
+    await _fechar_ticket(ctx.channel, ctx.author)
 
 
 @bot.command(name="topico")
