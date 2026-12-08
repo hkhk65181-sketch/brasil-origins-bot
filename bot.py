@@ -2488,6 +2488,7 @@ def config_ticket():
     cfg.setdefault("categoria", "Tickets")
     cfg.setdefault("cargo_suporte_id", None)
     cfg.setdefault("canal_painel_id", None)
+    cfg.setdefault("modo", "canal")  # canal ou topico
     return cfg
 
 
@@ -2507,6 +2508,9 @@ def eh_ticket(canal):
 
 
 def _autor_ticket_id(canal):
+    threads = config_ticket().get("threads") or {}
+    if str(getattr(canal, "id", "")) in threads:
+        return int(threads[str(canal.id)]["autor_id"])
     topico = getattr(canal, "topic", None) or ""
     achado = re.search(r"autor_id=(\d{15,20})", topico)
     if not achado:
@@ -2517,7 +2521,7 @@ def _autor_ticket_id(canal):
 def _eh_ticket_reconhecido(canal):
     return bool(
         canal is not None
-        and getattr(canal, "name", "").startswith("ticket-")
+        and (getattr(canal, "name", "").startswith("ticket-") or getattr(canal, "name", "").startswith("🎫"))
         and _autor_ticket_id(canal) is not None
     )
 
@@ -2530,10 +2534,15 @@ def _pode_fechar_ticket(usuario, canal):
 
 
 async def _checar_permissao_interacao(interaction, permissao="manage_guild"):
-    guild = interaction.guild
+    guild = interaction.guild or bot.get_guild(GUILD_OFICIAL_ID)
     usuario = interaction.user
     if guild is None or usuario is None:
         return False
+    if interaction.guild is None:
+        membro = guild.get_member(usuario.id)
+        if membro is None:
+            return False
+        usuario = membro
     if usuario.id == guild.owner_id or getattr(usuario.guild_permissions, permissao, False):
         return True
     try:
@@ -2730,7 +2739,10 @@ async def _fechar_ticket(canal, usuario):
     await _log_ticket(canal.guild, f"🔒 Ticket **{canal.name}** fechado por {usuario.mention}", transcript)
     await asyncio.sleep(5)
     try:
-        await canal.delete(reason=f"Ticket fechado por {usuario}")
+        if isinstance(canal, discord.Thread):
+            await canal.edit(archived=True, locked=True)
+        else:
+            await canal.delete(reason=f"Ticket fechado por {usuario}")
     except Exception:
         pass
 
@@ -2746,6 +2758,8 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
         raise ValueError("Calma aí, espera 30 segundos pra abrir outro ticket 🙂")
     _ultimo_ticket[membro.id] = agora_ticket
     cfg = config_ticket()
+    if cfg.get("modo") == "topico":
+        return await _criar_ticket_topico(guild, membro, tipo, motivo, cfg)
     categoria = discord.utils.get(guild.categories, name=cfg.get("categoria", "Tickets"))
     if not categoria:
         categoria = await guild.create_category(cfg.get("categoria", "Tickets"))
@@ -2786,6 +2800,47 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
     _auditar(f"Ticket {tipo} aberto por {membro.display_name} ({membro.id})")
     await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}) aberto por {membro.mention}: {canal.mention}")
     return canal
+
+
+async def _criar_ticket_topico(guild, membro, tipo, motivo, cfg):
+    """Ticket como tópico privado no canal do painel (estilo Lobão)."""
+    canal_painel = guild.get_channel(cfg.get("canal_painel_id")) if cfg.get("canal_painel_id") else None
+    if canal_painel is None:
+        for c in guild.text_channels:
+            if "atendimento" in _normalizar_texto(c.name):
+                canal_painel = c
+                break
+    if canal_painel is None:
+        raise ValueError("Configura o canal do painel de tickets no setup primeiro 🙂")
+    numero = int(cfg.get("contador") or 0) + 1
+    cfg["contador"] = numero
+    salvar_config_ticket(cfg)
+    rotulo = TIPOS_TICKET.get(tipo, tipo)
+    thread = await canal_painel.create_thread(
+        name=f"🎫-{numero:04d}-{membro.name}-ticket-{tipo}"[:100],
+        type=discord.ChannelType.private_thread, invitable=False,
+        auto_archive_duration=10080,
+    )
+    threads = cfg.get("threads") or {}
+    threads[str(thread.id)] = {"autor_id": membro.id, "numero": numero, "tipo": tipo}
+    cfg["threads"] = threads
+    salvar_config_ticket(cfg)
+    try:
+        await thread.add_user(membro)
+    except Exception:
+        pass
+    cargo = guild.get_role(cfg["cargo_suporte_id"]) if cfg.get("cargo_suporte_id") else None
+    embed = discord.Embed(
+        title=f"🎫 Ticket #{numero} — {rotulo}",
+        description=(f"Oi {membro.mention}! Conta pra gente o que você precisa 🙂\n"
+                     f"**Motivo:** {motivo or 'não informado'}\n"
+                     "Eu converso com você aqui e a staff também vê."),
+        color=discord.Color.green(),
+    )
+    await thread.send(content=(cargo.mention if cargo else None), embed=embed, view=FecharTicketView())
+    _auditar(f"Ticket tópico {tipo} aberto por {membro.display_name} ({membro.id})")
+    await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}, tópico) aberto por {membro.mention}: {thread.mention}")
+    return thread
 
 
 async def postar_painel_ticket(guild, canal):
@@ -2903,19 +2958,34 @@ class ConfigurarTicketView(discord.ui.View):
         self.add_item(ConfigurarTicketCanalSelect(guild))
         self.add_item(ConfigurarTicketCargoSelect(guild))
 
+    @discord.ui.button(label="📺 Ticket em canal", style=discord.ButtonStyle.primary)
+    async def modo_canal(self, interaction, button):
+        if not await _checar_permissao_interacao(interaction):
+            return
+        cfg = config_ticket(); cfg["modo"] = "canal"; salvar_config_ticket(cfg)
+        await interaction.response.send_message("Modo de ticket: **canal** privado ✅", ephemeral=True)
+
+    @discord.ui.button(label="🧵 Ticket em tópico", style=discord.ButtonStyle.primary)
+    async def modo_topico(self, interaction, button):
+        if not await _checar_permissao_interacao(interaction):
+            return
+        cfg = config_ticket(); cfg["modo"] = "topico"; salvar_config_ticket(cfg)
+        await interaction.response.send_message("Modo de ticket: **tópico** privado no canal do painel ✅", ephemeral=True)
+
     @discord.ui.button(label="✅ Criar painel de tickets", style=discord.ButtonStyle.success)
     async def criar_painel(self, interaction, button):
         if not await _checar_permissao_interacao(interaction):
             return
         cfg = config_ticket()
         canal_id = cfg.get("canal_painel_id")
-        canal = interaction.guild.get_channel(canal_id) if canal_id else None
+        guild = interaction.guild or bot.get_guild(GUILD_OFICIAL_ID)
+        canal = guild.get_channel(canal_id) if canal_id else None
         if not canal:
             await interaction.response.send_message(
                 "Primeiro escolhe o canal do painel na lista acima 🙂", ephemeral=True,
             )
             return
-        await postar_painel_ticket(interaction.guild, canal)
+        await postar_painel_ticket(guild, canal)
         await interaction.response.send_message(
             f"Painel de tickets criado em {canal.mention} ✅", ephemeral=True,
         )
@@ -7226,8 +7296,17 @@ async def on_message(message):
     if message.author.bot:
         return
     if message.guild is None:
-        if message.content.strip().startswith("!"):
-            await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        texto_dm = message.content.strip().lower()
+        guild_oficial = bot.get_guild(GUILD_OFICIAL_ID)
+        if texto_dm.startswith("!setup") and guild_oficial is not None and message.author.id == guild_oficial.owner_id:
+            cfg = config_ticket()
+            await message.channel.send(
+                f"🎫 Setup de tickets do BOSMP (modo atual: **{cfg.get('modo', 'canal')}**).\n"
+                "Escolhe se o ticket nasce em canal ou em tópico, ou recria o painel:",
+                view=ConfigurarTicketView(guild_oficial),
+            )
+        elif texto_dm.startswith("!"):
+            await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂 (o dono pode usar `!setup` aqui no privado)")
         return
     if message.guild.id != 1532107539280564335:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
