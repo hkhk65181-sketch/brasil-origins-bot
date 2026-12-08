@@ -568,6 +568,9 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:d[aá]|dar|adiciona)\s+(?:o\s+)?cargo\s+(.+?)\s+(?:para|pro|pra)\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    m = re.search(r"\bdeixa\s+(?:ele|ela|o\s+\S+)\s+sem\s+cargo\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": "mencao"}
     m = re.search(r"\b(?:tira|tirar|remove)\s+(?:o\s+)?cargo\s+(.+?)\s+d[eo]\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
@@ -847,7 +850,7 @@ async def _embelezar_todos_canais(guild, autor, estilo=""):
     return "\n".join(partes)
 
 
-async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
+async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, message=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
     # "refaz o nome de todos os chats pra deixar mais bonitos" — todos de uma vez.
@@ -1061,6 +1064,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             alvo_texto = str(pedido.get("membro") or "").strip()
             if _normalizar_texto(alvo_texto) in ("todos", "todo mundo", "todos os players", "todos players", "geral", "todos do server", "todos do servidor", "todo o server", "todo servidor"):
                 alvos = [m for m in guild.members if not m.bot]
+            elif message is not None and [m for m in message.mentions if not m.bot and m.id != autor.id]:
+                alvos = [m for m in message.mentions if not m.bot and m.id != autor.id]
             else:
                 alvos, nao_achei = [], []
                 for parte in re.split(r",|\be\b", alvo_texto):
@@ -7863,7 +7868,7 @@ async def on_message(message):
             return
         async with message.channel.typing():
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
-            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel)
+            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel, message)
             if feito:
                 await message.channel.send(feito)
                 return
@@ -7875,7 +7880,7 @@ async def on_message(message):
             if feito:
                 await message.channel.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
                 return
-            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel)
+            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel, message)
             if feito:
                 await message.channel.send(feito)
                 return
