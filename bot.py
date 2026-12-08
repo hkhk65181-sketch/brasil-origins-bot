@@ -978,21 +978,43 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             return f"Cargo {nome} apagado ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
             cargo = _achar_cargo(guild, nome)
-            membro = _achar_membro(guild, str(pedido.get("membro") or ""))
             if not cargo:
                 return f"Não achei o cargo {nome}."
-            if not membro:
-                return "Não achei esse membro. Marca ele com @ na mensagem."
-            if not cargo_mexivel(cargo) or not pode_agir_sobre(autor, membro):
-                return "Não posso dar/tirar esse cargo — ele é maior/igual ao seu ou ao meu, ou a pessoa tem cargo maior que o seu."
+            if not cargo_mexivel(cargo):
+                return "Não posso dar/tirar esse cargo — ele é maior/igual ao seu ou ao meu."
             perigosas = cargo.permissions.administrator or cargo.permissions.manage_guild or cargo.permissions.manage_roles or cargo.permissions.manage_channels or cargo.permissions.ban_members or cargo.permissions.kick_members
             if acao == "dar_cargo" and perigosas and autor.id != guild.owner_id and not autor.guild_permissions.administrator:
                 return "Cargo com permissão forte só o dono/Administrador pode mandar dar 🙂"
-            if acao == "dar_cargo":
-                await membro.add_roles(cargo, reason=f"Pedido por {autor}")
-                return f"Cargo {cargo.mention} dado para {membro.mention} ✅"
-            await membro.remove_roles(cargo, reason=f"Pedido por {autor}")
-            return f"Cargo {cargo.mention} tirado de {membro.mention} ✅"
+            alvo_texto = str(pedido.get("membro") or "").strip()
+            if _normalizar_texto(alvo_texto) in ("todos", "todo mundo", "todos os players", "todos players", "geral"):
+                alvos = [m for m in guild.members if not m.bot]
+            else:
+                alvos, nao_achei = [], []
+                for parte in re.split(r",|\be\b", alvo_texto):
+                    parte = parte.strip().strip("@")
+                    if not parte:
+                        continue
+                    membro = _achar_membro(guild, parte)
+                    if membro and membro not in alvos:
+                        alvos.append(membro)
+                    elif not membro:
+                        nao_achei.append(parte)
+                if not alvos:
+                    return "Não achei esse membro. Marca ele com @ na mensagem."
+            feitos = 0
+            for membro in alvos:
+                if not pode_agir_sobre(autor, membro):
+                    continue
+                try:
+                    if acao == "dar_cargo":
+                        await membro.add_roles(cargo, reason=f"Pedido por {autor}")
+                    else:
+                        await membro.remove_roles(cargo, reason=f"Pedido por {autor}")
+                    feitos += 1
+                except Exception:
+                    pass
+            verbo = "dado para" if acao == "dar_cargo" else "tirado de"
+            return f"Cargo {cargo.mention} {verbo} **{feitos}** player(s) ✅"
     except discord.Forbidden:
         return ("Não consegui fazer isso — meu cargo está abaixo do cargo/canal "
                 "que eu tentei mexer, ou falta permissão. Sobe o cargo do bot "
@@ -4975,6 +4997,46 @@ async def unmute_cmd(ctx, membro: discord.Member):
         await ctx.send(f"🔊 {membro.mention} não tá mais mutado!")
     except Exception as erro:
         await ctx.send(f"Não consegui desmutar: {erro}")
+
+
+@bot.command(name="dar_cargo")
+@commands.has_permissions(manage_roles=True)
+async def dar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[discord.Member]):
+    """!dar_cargo @cargo @player1 @player2 — dá cargo pra vários players."""
+    if not membros:
+        await ctx.send("Marca os players: `!dar_cargo @cargo @player1 @player2` ou `!dar_cargo_todos @cargo`")
+        return
+    if not _cargo_pode_ser_mexido(ctx, cargo):
+        await ctx.send("Não consigo dar esse cargo — ele precisa estar abaixo do seu cargo e do meu 🙂")
+        return
+    feitos = 0
+    for membro in membros:
+        try:
+            await membro.add_roles(cargo)
+            feitos += 1
+        except Exception:
+            pass
+    await ctx.send(f"✅ Cargo {cargo.mention} dado para **{feitos}** player(s)!")
+
+
+@bot.command(name="tirar_cargo")
+@commands.has_permissions(manage_roles=True)
+async def tirar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[discord.Member]):
+    """!tirar_cargo @cargo @player1 @player2 — tira cargo de vários players."""
+    if not membros:
+        await ctx.send("Marca os players: `!tirar_cargo @cargo @player1 @player2`")
+        return
+    if not _cargo_pode_ser_mexido(ctx, cargo):
+        await ctx.send("Não consigo tirar esse cargo — ele precisa estar abaixo do seu cargo e do meu 🙂")
+        return
+    feitos = 0
+    for membro in membros:
+        try:
+            await membro.remove_roles(cargo)
+            feitos += 1
+        except Exception:
+            pass
+    await ctx.send(f"✅ Cargo {cargo.mention} tirado de **{feitos}** player(s)!")
 
 
 @bot.command(name="dar_cargo_todos")
