@@ -7492,6 +7492,65 @@ async def _antiraid_mensagem(message):
     return True
 
 
+
+async def executar_comando_natural(message, pergunta):
+    """Entende pedido falando normal e usa o comando, sem precisar de !."""
+    texto = _normalizar_texto(pergunta)
+    mapa = [
+        (("qual o ip", "manda o ip", "ip do servidor", "como entra no servidor"), "ip"),
+        (("manda o site", "qual o site", "link do site"), "site"),
+        (("link do discord", "convite do discord"), "discord"),
+        (("quais as regras", "manda as regras"), "regras"),
+        (("me ajuda", "preciso de ajuda", "quais comandos", "lista de comandos"), "ajuda"),
+        (("resgata meu daily", "pega meu daily", "quero meu daily", "daily de hoje"), "daily"),
+        (("meu saldo", "quantas moedas eu tenho", "quantos coins"), "saldo"),
+        (("ranking de moedas", "top moedas", "quem tem mais moedas"), "ranking"),
+        (("meu rank", "meu nivel", "meu xp"), "rank"),
+        (("top xp", "ranking de xp"), "top"),
+        (("servidor ta on", "servidor esta on", "servidor ta off", "status do servidor", "server ta on"), "server"),
+        (("estatisticas dos tickets", "stats dos tickets"), "ticket_stats"),
+        (("faz backup", "backup dos chats", "backup de todos"), "backup"),
+        (("meu perfil",), "perfil"),
+        (("trabalhar", "quero trabalhar"), "trabalhar"),
+        (("minerar", "quero minerar"), "minerar"),
+    ]
+    nome = None
+    resto = ""
+    for frases, comando in mapa:
+        if any(f in texto for f in frases):
+            nome = comando
+            break
+    if nome is None:
+        # Nome do comando puro, sem ! : "daily", "saldo", "wiki ticket"...
+        partes = pergunta.strip().split(None, 1)
+        if partes and bot.get_command(partes[0].lower()) is not None:
+            nome = partes[0].lower()
+            resto = partes[1] if len(partes) > 1 else ""
+    if nome is None:
+        return False
+    comando = bot.get_command(nome)
+    if comando is None:
+        return False
+    ctx = await bot.get_context(message)
+    try:
+        if not await comando.can_run(ctx):
+            await message.channel.send("Você não tem permissão pra isso 🙂")
+            return True
+    except Exception:
+        await message.channel.send("Você não tem permissão pra isso 🙂")
+        return True
+    try:
+        if resto:
+            await ctx.invoke(comando, resto)
+        else:
+            await ctx.invoke(comando)
+    except TypeError:
+        return False
+    except Exception as erro:
+        await message.channel.send(f"Não consegui fazer isso: {erro}")
+    return True
+
+
 @bot.event
 async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
@@ -7681,6 +7740,8 @@ async def on_message(message):
         feito = await executar_config_natural(message.guild, message.author, pergunta, message.channel)
         if feito:
             await message.channel.send(feito)
+            return
+        if await executar_comando_natural(message, pergunta):
             return
         async with message.channel.typing():
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
