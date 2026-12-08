@@ -1068,8 +1068,23 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             if acao == "dar_cargo" and perigosas and autor.id != guild.owner_id and not autor.guild_permissions.administrator:
                 return "Cargo com permissão forte só o dono/Administrador pode mandar dar 🙂"
             alvo_texto = str(pedido.get("membro") or "").strip()
-            if _normalizar_texto(alvo_texto) in ("todos", "todo mundo", "todos os players", "todos players", "geral", "todos do server", "todos do servidor", "todo o server", "todo servidor"):
-                alvos = [m for m in guild.members if not m.bot]
+            alvo_norm = _normalizar_texto(alvo_texto)
+            if alvo_norm.startswith(("todos", "todo mundo", "geral")):
+                excluidos = set()
+                m_menos = re.search(r"\bmenos\s+(.+)$", alvo_texto, re.I)
+                if m_menos:
+                    for parte in re.split(r",|\be\b", m_menos.group(1)):
+                        parte = parte.strip().strip("@")
+                        if not parte:
+                            continue
+                        if _normalizar_texto(parte) in ("eu", "mim"):
+                            excluidos.add(autor.id); continue
+                        membro = guild.get_member(int(parte)) if parte.isdigit() else _achar_membro(guild, parte)
+                        if membro:
+                            excluidos.add(membro.id)
+                    if message is not None:
+                        excluidos.update(m.id for m in message.mentions if not m.bot)
+                alvos = [m for m in guild.members if not m.bot and m.id not in excluidos]
             elif message is not None and [m for m in message.mentions if not m.bot and m.id != autor.id]:
                 alvos = [m for m in message.mentions if not m.bot and m.id != autor.id]
             else:
