@@ -890,6 +890,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 "Administrador (ou Gerenciar Servidor/Canais/Cargos) pode pedir "
                 "para eu mexer em canais e cargos. Quem tem Gerenciar Canais mexe em canal; quem tem Gerenciar Cargos mexe em cargo.")
     nome = (pedido.get("nome") or "").strip()
+    if acao in ("dar_cargo", "tirar_cargo", "permissao_cargo", "modificar_cargo", "apagar_cargo"):
+        nome = re.sub(r"^(?:de|do|da)\s+", "", nome, flags=re.I)
     def canal_do_pedido():
         if nome in ("__atual__", "", "desse chat", "esse chat", "o chat", "desse canal", "esse canal"):
             return canal_atual
@@ -1079,6 +1081,15 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                             continue
                         if _normalizar_texto(parte) in ("eu", "mim"):
                             excluidos.add(autor.id); continue
+                        m_cargo = re.match(r"todos com cargo (?:de\s+)?(.+)$", parte, re.I)
+                        if m_cargo:
+                            cargo_ex = _achar_cargo(guild, m_cargo.group(1))
+                            if not cargo_ex:
+                                cand = _candidatos_cargo(guild, m_cargo.group(1))
+                                cargo_ex = cand[0] if len(cand) == 1 else None
+                            if cargo_ex:
+                                excluidos.update(m.id for m in cargo_ex.members)
+                            continue
                         membro = guild.get_member(int(parte)) if parte.isdigit() else _achar_membro(guild, parte)
                         if membro:
                             excluidos.add(membro.id)
