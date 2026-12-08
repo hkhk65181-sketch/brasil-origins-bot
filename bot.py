@@ -552,6 +552,12 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     if m:
         return {"acao": "permissao_canal", "dar": True, "permissao": "ver", "cargo": limpa(m.group(2)),
                 "nome": limpa(m.group(1)), "so_cargo": True}
+    m = re.search(r"\b(?:adiciona|adciona|d[aá]|de|dê)\s+cargo\s+(?:pro|pra|para)\s+(.+?)\s+de\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "dar_cargo", "nome": limpa(m.group(2)), "membro": limpa(m.group(1))}
+    m = re.search(r"\b(?:d[aá]|da|adiciona|adciona|coloca|bota)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     m = re.search(r"\b(?:coloca|bota)\s+(?:o\s+)?cargo\s+(.+?)\s+n[oa]\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
@@ -972,6 +978,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
         if acao == "modificar_cargo":
             cargo = _achar_cargo(guild, nome)
             if not cargo:
+                candidatos = _candidatos_cargo(guild, nome)
+                cargo = candidatos[0] if len(candidatos) == 1 else None
+            if not cargo:
                 return f"Não achei o cargo {nome}."
             if not cargo_mexivel(cargo):
                 return "Não posso mexer nesse cargo — ele é maior/igual ao seu ou ao meu, ou é cargo do sistema."
@@ -985,6 +994,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             return f"Cargo modificado: {cargo.mention} ✅"
         if acao == "apagar_cargo":
             cargo = _achar_cargo(guild, nome)
+            if not cargo:
+                candidatos = _candidatos_cargo(guild, nome)
+                cargo = candidatos[0] if len(candidatos) == 1 else None
             if not cargo:
                 return f"Não achei o cargo {nome}."
             if not cargo_mexivel(cargo):
@@ -1032,6 +1044,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
             cargo = _achar_cargo(guild, nome)
+            if not cargo:
+                candidatos = _candidatos_cargo(guild, nome)
+                cargo = candidatos[0] if len(candidatos) == 1 else None
             if not cargo:
                 return f"Não achei o cargo {nome}."
             if not cargo_mexivel(cargo):
