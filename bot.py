@@ -556,7 +556,7 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:d[aá]|da|de|dê|adiciona|adciona)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+(?:esse\s+player\s+)?(\d{15,20})$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": m.group(2)}
-    m = re.search(r"\b(?:muda|troca|coloca)\s+(?:o\s+)?nick\s+d[eo]\s+(.+?)\s+para\s+(.+)$", texto, re.I)
+    m = re.search(r"\b(?:muda|troca|coloca)\s+(?:o\s+)?nick\s+d[eo]\s+(.+?)\s+(?:para|pra)\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "mudar_nick", "membro": limpa(m.group(1)), "nome": limpa(m.group(2))}
     m = re.search(r"\b(?:adiciona|adciona|d[aá]|de|dê)\s+cargo\s+(?:pro|pra|para)\s+(.+?)\s+de\s+(.+)$", texto, re.I)
