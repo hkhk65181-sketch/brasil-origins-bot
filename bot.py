@@ -1029,6 +1029,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             dar = bool(pedido.get("dar"))
             if acao == "permissao_cargo":
                 cargo = _achar_cargo(guild, nome)
+                if not cargo:
+                    candidatos = _candidatos_cargo(guild, nome)
+                    cargo = candidatos[0] if len(candidatos) == 1 else None
                 if not cargo or not cargo_mexivel(cargo):
                     return "Não achei esse cargo ou ele é maior/igual ao seu ou ao meu."
                 if perm in ("administrator", "manage_guild", "manage_roles") and dar and autor.id != guild.owner_id:
@@ -1039,6 +1042,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} ✅"
             canal = canal_do_pedido()
             cargo = _achar_cargo(guild, str(pedido.get("cargo") or ""))
+            if not cargo:
+                candidatos = _candidatos_cargo(guild, str(pedido.get("cargo") or ""))
+                cargo = candidatos[0] if len(candidatos) == 1 else None
             if not canal:
                 return f"Não achei o chat {nome}."
             if not cargo:
@@ -1078,10 +1084,21 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     elif not membro:
                         nao_achei.append(parte)
                 if not alvos:
+                    ambiguos = []
+                    for parte in nao_achei:
+                        achados = _candidatos_membro(guild, parte)
+                        if len(achados) > 1:
+                            lista = ", ".join(f"{m.display_name} (@{m.name})" for m in achados[:5])
+                            ambiguos.append(f"'{parte}': {lista}")
+                    if ambiguos:
+                        return ("Achei mais de um player: " + "; ".join(ambiguos)
+                                + " — marca o certo com @ na mensagem que eu mexo no cargo dele ✅")
                     return "Não achei esse membro. Marca ele com @ na mensagem."
             feitos = 0
+            falhas = []
             for membro in alvos:
                 if not pode_agir_sobre(autor, membro):
+                    falhas.append(f"{membro.display_name} (cargo dele é maior/igual ao seu)")
                     continue
                 try:
                     if acao == "dar_cargo":
@@ -1089,9 +1106,18 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     else:
                         await membro.remove_roles(cargo, reason=f"Pedido por {autor}")
                     feitos += 1
-                except Exception:
-                    pass
+                except discord.Forbidden:
+                    falhas.append(f"{membro.display_name} (sem permissão/hierarquia pra mexer nele)")
+                except Exception as erro:
+                    falhas.append(f"{membro.display_name} ({erro})")
             verbo = "dado para" if acao == "dar_cargo" else "tirado de"
+            if feitos == 0:
+                detalhe = "; ".join(falhas[:5]) if falhas else "nenhum player foi alterado"
+                return (f"Não consegui {'dar' if acao == 'dar_cargo' else 'tirar'} o cargo {cargo.mention} pra ninguém: {detalhe}. "
+                        "Confere se o cargo do bot tá acima do cargo do player na lista de cargos 🙂")
+            if falhas:
+                return (f"Cargo {cargo.mention} {verbo} **{feitos}** player(s) ✅ — "
+                        f"não consegui em: {'; '.join(falhas[:5])}")
             return f"Cargo {cargo.mention} {verbo} **{feitos}** player(s) ✅"
     except discord.Forbidden:
         return ("Não consegui fazer isso — meu cargo está abaixo do cargo/canal "
@@ -7901,6 +7927,24 @@ async def on_message(message):
                 resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
         await _enviar_resposta_modo(message.channel.send, resposta)
         return
+
+    # Pedido de cargo/canal falando normal SEM marcarem o bot: só staff, e só
+    # quando o parser local reconhece o pedido com certeza ("da cargo X pro Y",
+    # "dá permissão de ... pro cargo ..."). Sem isso, a frase caía no vazio e
+    # parecia que o bot ignorou/fingiu.
+    if not message.content.startswith("!"):
+        _perms_autor = message.author.guild_permissions
+        if (message.author.id == message.guild.owner_id or _perms_autor.administrator
+                or _perms_autor.manage_roles or _perms_autor.manage_channels):
+            _pedido_local = _interpretar_pedido_admin_local(
+                message.content.strip().strip(".!?"), message.channel)
+            if _pedido_local and _pedido_local.get("acao") not in (None, "nenhuma"):
+                feito = await executar_pedido_admin(
+                    message.guild, message.author, message.content,
+                    message.channel, message)
+                if feito:
+                    await message.channel.send(feito)
+                    return
 
     # Importante: sem isso os comandos !ip, !ajuda etc. não funcionam.
     await bot.process_commands(message)
