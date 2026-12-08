@@ -404,7 +404,8 @@ PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "renomeia", "renomear", "apaga", "apagar", "exclui", "excluir",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
                   "deixa", "deixar", "tranca", "trancar", "destranca", "destrancar",
-                  "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico")
+                  "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico",
+                  " da ", " de cargo", "adciona", "permissao", "permissão", "bota")
 
 
 def pode_administrar(member, acao):
@@ -552,6 +553,9 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     if m:
         return {"acao": "permissao_canal", "dar": True, "permissao": "ver", "cargo": limpa(m.group(2)),
                 "nome": limpa(m.group(1)), "so_cargo": True}
+    m = re.search(r"\b(?:d[aá]|da|de|dê|adiciona|adciona)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+(?:esse\s+player\s+)?(\d{15,20})$", texto, re.I)
+    if m:
+        return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": m.group(2)}
     m = re.search(r"\b(?:adiciona|adciona|d[aá]|de|dê)\s+cargo\s+(?:pro|pra|para)\s+(.+?)\s+de\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(2)), "membro": limpa(m.group(1))}
@@ -1055,7 +1059,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
             if acao == "dar_cargo" and perigosas and autor.id != guild.owner_id and not autor.guild_permissions.administrator:
                 return "Cargo com permissão forte só o dono/Administrador pode mandar dar 🙂"
             alvo_texto = str(pedido.get("membro") or "").strip()
-            if _normalizar_texto(alvo_texto) in ("todos", "todo mundo", "todos os players", "todos players", "geral"):
+            if _normalizar_texto(alvo_texto) in ("todos", "todo mundo", "todos os players", "todos players", "geral", "todos do server", "todos do servidor", "todo o server", "todo servidor"):
                 alvos = [m for m in guild.members if not m.bot]
             else:
                 alvos, nao_achei = [], []
@@ -1063,7 +1067,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None):
                     parte = parte.strip().strip("@")
                     if not parte:
                         continue
-                    membro = _achar_membro(guild, parte)
+                    membro = guild.get_member(int(parte)) if parte.isdigit() else _achar_membro(guild, parte)
                     if membro and membro not in alvos:
                         alvos.append(membro)
                     elif not membro:
