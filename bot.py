@@ -7538,6 +7538,27 @@ async def executar_comando_natural(message, pergunta):
         (("trabalhar", "quero trabalhar"), "trabalhar"),
         (("minerar", "quero minerar"), "minerar"),
     ]
+    # Setup falando normal: abre o painel neste canal.
+    if "setup" in texto and any(v in texto for v in ("abre", "abrir", "manda", "mostra")):
+        comando = bot.get_command("setup")
+        ctx = await bot.get_context(message)
+        try:
+            if not await comando.can_run(ctx):
+                await message.channel.send("Você não tem permissão pra isso 🙂")
+                return True
+        except Exception:
+            await message.channel.send("Você não tem permissão pra isso 🙂")
+            return True
+        await ctx.invoke(comando, message.channel)
+        return True
+    # Criar imagem falando normal.
+    m_img = re.search(r"\b(?:cria|criar|gera|gerar|faz|fazer|desenha)\b.*\b(?:imagem|foto|arte)\b\s*(?:de|do|da|pra|para)?\s*(.*)$", pergunta, re.I)
+    if m_img:
+        descricao = (m_img.group(1) or "").strip(" .!?") or "arte dahora pro servidor Brasil Origins Minecraft"
+        comando = bot.get_command("foto")
+        ctx = await bot.get_context(message)
+        await ctx.invoke(comando, descricao=descricao)
+        return True
     nome = None
     resto = ""
     for frases, comando in mapa:
