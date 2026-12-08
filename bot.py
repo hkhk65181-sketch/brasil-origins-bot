@@ -3307,6 +3307,9 @@ async def on_ready():
     if not getattr(bot, "_loop_vigia_iniciado", False):
         bot._loop_vigia_iniciado = True
         asyncio.create_task(_loop_vigia())
+    if not getattr(bot, "_loop_status_server_iniciado", False):
+        bot._loop_status_server_iniciado = True
+        asyncio.create_task(_loop_status_server())
     if not getattr(bot, "_loop_terror_iniciado", False):
         bot._loop_terror_iniciado = True
         asyncio.create_task(_loop_terror())
@@ -3648,6 +3651,7 @@ WIKI_CATEGORIAS = [
         {"nome": "backups", "uso": "!backups", "desc": "Lista os backups salvos do primeiro pro último; volta com !restaurar_backup primeiro confirmar ou falando volta pro primeiro backup", "quem": "Staff", "slash": False},
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "O bot entra na sua call e fala o texto com a voz configurada (ou pede falando: entra na call e fala oi)", "quem": "Todos", "slash": False},
+        {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
@@ -6524,6 +6528,80 @@ async def limpar_duplicados_cmd(ctx, confirmar: str = ""):
         texto += "\nMantidos: " + ", ".join(mantidos[:15])
     await ctx.send(texto)
 
+
+
+
+# --- Status do servidor Minecraft pelo site ------------------------------
+SITE_STATUS_URL = "https://brasilorigins.pages.dev/api/minecraft-status"
+
+
+def _buscar_status_site():
+    import urllib.request
+    req = urllib.request.Request(SITE_STATUS_URL, headers={"User-Agent": "BrasilOriginsBot/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        dados = json.loads(resp.read().decode("utf-8", "ignore"))
+    if not isinstance(dados, dict) or not isinstance(dados.get("online"), bool):
+        raise ValueError("resposta do site sem status")
+    return dados
+
+
+async def _status_site():
+    return await asyncio.to_thread(_buscar_status_site)
+
+
+def _texto_status_server(dados):
+    players = dados.get("players") if isinstance(dados.get("players"), dict) else {}
+    qtd = players.get("online") if isinstance(players.get("online"), int) else 0
+    nomes = [str(n) for n in (players.get("names") or []) if str(n).strip()]
+    if dados.get("online"):
+        texto = f"🟢 **Servidor ON** — Brasil Origins online! Jogadores: **{qtd}**"
+        if nomes:
+            texto += " (" + ", ".join(nomes[:20]) + ")"
+        return texto + "\nIP: `bosmp.bedrock.net.br` Porta: `20273`"
+    return "🔴 **Servidor OFF** — o Brasil Origins está desligado agora."
+
+
+def _canal_portaria(guild):
+    for canal in guild.text_channels:
+        if "portaria" in _normalizar_texto(canal.name):
+            return canal
+    return None
+
+
+async def _loop_status_server():
+    await asyncio.sleep(5)
+    while True:
+        try:
+            dados = await _status_site()
+            online = bool(dados["online"])
+            anterior = config.get("server_online")
+            if anterior is not online:
+                config["server_online"] = online
+                salvar_json(ARQUIVO_CONFIG, config)
+                print(f"Status do servidor pelo site: {'ON' if online else 'OFF'}")
+                for guild in bot.guilds:
+                    canal = _canal_portaria(guild)
+                    if canal is not None:
+                        try:
+                            await canal.send(_texto_status_server(dados))
+                        except Exception as erro:
+                            print(f"Não consegui avisar status na portaria: {erro}")
+                    else:
+                        print(f"Chat portaria não encontrado em {guild.name}")
+        except Exception as erro:
+            print(f"Erro ao buscar status do servidor no site: {erro}")
+        await asyncio.sleep(60)
+
+
+@bot.command(name="server")
+async def server_cmd(ctx):
+    """!server — mostra se o servidor Minecraft está on ou off (pelo site)."""
+    try:
+        dados = await _status_site()
+    except Exception:
+        await ctx.send("Não consegui consultar o status no site agora 😅")
+        return
+    await ctx.send(_texto_status_server(dados))
 
 
 # --- Falar em call (canal de voz) ----------------------------------------
