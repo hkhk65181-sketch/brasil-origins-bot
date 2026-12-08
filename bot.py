@@ -2704,6 +2704,35 @@ async def processar_parceria_ticket(message):
 _ultimo_ticket = {}
 
 
+def _registrar_ticket(numero, tipo, autor_id):
+    cfg = config_ticket()
+    stats = cfg.get("stats") or []
+    stats.append({"numero": numero, "tipo": tipo, "autor_id": autor_id,
+                  "aberto": time.time(), "fechado": None, "atendente_id": None, "avaliacao": None})
+    cfg["stats"] = stats[-500:]
+    salvar_config_ticket(cfg)
+
+
+def _texto_stats_ticket():
+    stats = config_ticket().get("stats") or []
+    if not stats:
+        return "📊 Ainda não tem ticket registrado."
+    fechados = [t for t in stats if t.get("fechado")]
+    tempos = [(t["fechado"] - t["aberto"]) / 3600 for t in fechados if t.get("aberto")]
+    por_tipo = {}
+    for t in stats:
+        por_tipo[t.get("tipo", "?")] = por_tipo.get(t.get("tipo", "?"), 0) + 1
+    notas = [t["avaliacao"] for t in stats if t.get("avaliacao")]
+    linhas = [f"📊 **Estatísticas dos tickets**",
+              f"Total: **{len(stats)}** · Abertos: **{len(stats) - len(fechados)}** · Fechados: **{len(fechados)}**",
+              "Por categoria: " + ", ".join(f"{k} {v}" for k, v in sorted(por_tipo.items(), key=lambda x: -x[1]))]
+    if tempos:
+        linhas.append(f"Tempo médio de resolução: **{sum(tempos) / len(tempos):.1f}h**")
+    if notas:
+        linhas.append(f"Avaliação média: **{sum(notas) / len(notas):.1f}/5** ({len(notas)} avaliações)")
+    return "\n".join(linhas)
+
+
 def _canal_log_tickets(guild):
     for canal in guild.text_channels:
         nome = _normalizar_texto(canal.name)
@@ -2737,6 +2766,28 @@ async def _fechar_ticket(canal, usuario):
     except Exception:
         transcript = None
     await _log_ticket(canal.guild, f"🔒 Ticket **{canal.name}** fechado por {usuario.mention}", transcript)
+    autor_id = _autor_ticket_id(canal)
+    cfg = config_ticket()
+    for registro in reversed(cfg.get("stats") or []):
+        if registro.get("autor_id") == autor_id and not registro.get("fechado"):
+            registro["fechado"] = time.time()
+            registro["atendente_id"] = usuario.id
+            pendentes = cfg.get("avaliacao_pendente") or {}
+            pendentes[str(autor_id)] = registro.get("numero")
+            cfg["avaliacao_pendente"] = pendentes
+            break
+    salvar_config_ticket(cfg)
+    if autor_id:
+        autor = canal.guild.get_member(autor_id)
+        if autor is not None:
+            try:
+                linhas_dm = []
+                async for msg in canal.history(limit=100, oldest_first=True):
+                    linhas_dm.append(f"[{msg.created_at.strftime('%d/%m %H:%M')}] {msg.author.display_name}: {msg.content}")
+                arquivo_dm = discord.File(io.BytesIO("\n".join(linhas_dm).encode("utf-8")), filename=f"{canal.name}.txt")
+                await autor.send("Seu ticket foi fechado 👋 Segue o transcript. Como foi o atendimento?", file=arquivo_dm, view=AvaliacaoView())
+            except Exception:
+                pass
     await asyncio.sleep(5)
     try:
         if isinstance(canal, discord.Thread):
@@ -2798,6 +2849,7 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
     )
     await canal.send(embed=embed, view=FecharTicketView())
     _auditar(f"Ticket {tipo} aberto por {membro.display_name} ({membro.id})")
+    _registrar_ticket(numero, tipo, membro.id)
     await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}) aberto por {membro.mention}: {canal.mention}")
     return canal
 
@@ -2812,6 +2864,14 @@ async def _criar_ticket_topico(guild, membro, tipo, motivo, cfg):
                 break
     if canal_painel is None:
         raise ValueError("Configura o canal do painel de tickets no setup primeiro 🙂")
+    if cfg.get("continuidade"):
+        for tid, info in (cfg.get("threads") or {}).items():
+            if info.get("autor_id") == membro.id and info.get("tipo") == tipo:
+                antiga = guild.get_channel(int(tid))
+                if isinstance(antiga, discord.Thread) and antiga.archived:
+                    await antiga.edit(archived=False, locked=False)
+                    await antiga.send(f"♻️ Ticket reaberto, {membro.mention}! Motivo: {motivo or 'não informado'}")
+                    return antiga
     numero = int(cfg.get("contador") or 0) + 1
     cfg["contador"] = numero
     salvar_config_ticket(cfg)
@@ -2839,14 +2899,16 @@ async def _criar_ticket_topico(guild, membro, tipo, motivo, cfg):
     )
     await thread.send(content=(cargo.mention if cargo else None), embed=embed, view=FecharTicketView())
     _auditar(f"Ticket tópico {tipo} aberto por {membro.display_name} ({membro.id})")
+    _registrar_ticket(numero, tipo, membro.id)
     await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}, tópico) aberto por {membro.mention}: {thread.mention}")
     return thread
 
 
 async def postar_painel_ticket(guild, canal):
+    cfg_painel = config_ticket()
     embed = discord.Embed(
-        title="🎫 Abrir um ticket — Brasil Origins",
-        description=(
+        title=cfg_painel.get("painel_titulo") or "🎫 Abrir um ticket — Brasil Origins",
+        description=cfg_painel.get("painel_descricao") or (
             "Precisa de ajuda? Clica no botão do que você precisa e eu "
             "abro um canal só pra você com a staff 🙂\n\n"
             "🤝 **Parceria** — quer fazer parceria com o Brasil Origins\n"
@@ -2903,10 +2965,21 @@ class MotivoTicketModal(discord.ui.Modal, title="Abrir ticket"):
     def __init__(self, tipo):
         super().__init__()
         self.tipo = tipo
+        self.campos = []
+        cfg = config_ticket()
+        if cfg.get("formulario"):
+            for pergunta in (cfg.get("perguntas") or ["Qual seu nick no Minecraft?"])[:4]:
+                campo = discord.ui.TextInput(label=str(pergunta)[:45], max_length=200, required=False)
+                self.campos.append((str(pergunta), campo))
+                self.add_item(campo)
 
     async def on_submit(self, interaction):
         try:
-            canal = await criar_ticket(interaction.guild, interaction.user, self.tipo, str(self.motivo))
+            motivo = str(self.motivo)
+            respostas = [f"{pergunta} {campo.value}" for pergunta, campo in self.campos if str(campo.value).strip()]
+            if respostas:
+                motivo += " | " + " | ".join(respostas)
+            canal = await criar_ticket(interaction.guild, interaction.user, self.tipo, motivo[:300])
             await interaction.response.send_message(
                 f"Ticket aberto: {canal.mention} ✅ Vai lá que eu já tô te esperando!",
                 ephemeral=True,
@@ -2918,6 +2991,28 @@ class MotivoTicketModal(discord.ui.Modal, title="Abrir ticket"):
             )
         except Exception as erro:
             await interaction.response.send_message(f"Não consegui abrir o ticket: {erro}", ephemeral=True)
+
+
+class AvaliacaoView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        for nota in range(1, 6):
+            botao = discord.ui.Button(label=f"{nota}⭐", custom_id=f"avaliacao_{nota}")
+            botao.callback = self._avaliar(nota)
+            self.add_item(botao)
+
+    def _avaliar(self, nota):
+        async def callback(interaction):
+            cfg = config_ticket()
+            pendentes = cfg.get("avaliacao_pendente") or {}
+            numero = pendentes.pop(str(interaction.user.id), None)
+            for registro in cfg.get("stats") or []:
+                if registro.get("numero") == numero:
+                    registro["avaliacao"] = nota
+            cfg["avaliacao_pendente"] = pendentes
+            salvar_config_ticket(cfg)
+            await interaction.response.send_message(f"Obrigado pela avaliação {nota}⭐!", ephemeral=True)
+        return callback
 
 
 class FecharTicketView(discord.ui.View):
@@ -2972,6 +3067,30 @@ class ConfigurarTicketView(discord.ui.View):
         cfg = config_ticket(); cfg["modo"] = "topico"; salvar_config_ticket(cfg)
         await interaction.response.send_message("Modo de ticket: **tópico** privado no canal do painel ✅", ephemeral=True)
 
+    @discord.ui.button(label="📊 Estatísticas", style=discord.ButtonStyle.secondary)
+    async def estatisticas(self, interaction, button):
+        await interaction.response.send_message(_texto_stats_ticket(), ephemeral=True)
+
+    @discord.ui.button(label="♻️ Continuidade on/off", style=discord.ButtonStyle.secondary)
+    async def continuidade(self, interaction, button):
+        if not await _checar_permissao_interacao(interaction):
+            return
+        cfg = config_ticket(); cfg["continuidade"] = not cfg.get("continuidade"); salvar_config_ticket(cfg)
+        await interaction.response.send_message(f"Continuidade: **{'ligada' if cfg['continuidade'] else 'desligada'}**", ephemeral=True)
+
+    @discord.ui.button(label="📝 Formulário on/off", style=discord.ButtonStyle.secondary)
+    async def formulario(self, interaction, button):
+        if not await _checar_permissao_interacao(interaction):
+            return
+        cfg = config_ticket(); cfg["formulario"] = not cfg.get("formulario"); salvar_config_ticket(cfg)
+        await interaction.response.send_message(f"Formulário de perguntas: **{'ligado' if cfg['formulario'] else 'desligado'}**", ephemeral=True)
+
+    @discord.ui.button(label="✏️ Editar painel", style=discord.ButtonStyle.secondary)
+    async def editar_painel(self, interaction, button):
+        if not await _checar_permissao_interacao(interaction):
+            return
+        await interaction.response.send_modal(EditarPainelModal())
+
     @discord.ui.button(label="✅ Criar painel de tickets", style=discord.ButtonStyle.success)
     async def criar_painel(self, interaction, button):
         if not await _checar_permissao_interacao(interaction):
@@ -2989,6 +3108,20 @@ class ConfigurarTicketView(discord.ui.View):
         await interaction.response.send_message(
             f"Painel de tickets criado em {canal.mention} ✅", ephemeral=True,
         )
+
+
+class EditarPainelModal(discord.ui.Modal, title="Editar painel de tickets"):
+    titulo = discord.ui.TextInput(label="Título do painel", max_length=256, required=False)
+    descricao = discord.ui.TextInput(label="Descrição do painel", max_length=1000, required=False, style=discord.TextStyle.paragraph)
+
+    async def on_submit(self, interaction):
+        cfg = config_ticket()
+        if str(self.titulo).strip():
+            cfg["painel_titulo"] = str(self.titulo).strip()
+        if str(self.descricao).strip():
+            cfg["painel_descricao"] = str(self.descricao).strip()
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message("Painel atualizado ✅ Recria o painel pra ver.", ephemeral=True)
 
 
 class ConfigurarTicketCanalSelect(discord.ui.ChannelSelect):
@@ -3463,6 +3596,7 @@ async def on_ready():
         bot._views_persistentes_registradas = True
         bot.add_view(PainelTicketView())
         bot.add_view(FecharTicketView())
+        bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
     try:
         await bot.change_presence(activity=discord.Game(name="Brasil Origins | !ajuda"))
@@ -4019,6 +4153,12 @@ async def ticket_cmd(ctx, tipo: str = "outros", *, motivo: str = ""):
         await ctx.send("Não tenho permissão de criar canais.")
     except Exception as erro:
         await ctx.send(f"Não consegui abrir o ticket: {erro}")
+
+
+@bot.command(name="ticket_stats")
+async def ticket_stats_cmd(ctx):
+    """!ticket_stats — estatísticas dos tickets."""
+    await ctx.send(_texto_stats_ticket())
 
 
 @bot.command(name="fechar")
