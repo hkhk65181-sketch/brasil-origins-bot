@@ -405,7 +405,7 @@ PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
                   "deixa", "deixar", "tranca", "trancar", "destranca", "destrancar",
                   "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico",
-                  " da ", " de cargo", "adciona", "permissao", "permissão", "bota")
+                  "da cargo", "de cargo", " da ", " de ", "adciona", "permissao", "permissão", "bota")
 
 
 def pode_administrar(member, acao):
@@ -7863,6 +7863,10 @@ async def on_message(message):
             return
         async with message.channel.typing():
             # Pedido de canal/cargo? Tenta executar antes de responder com a IA.
+            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel)
+            if feito:
+                await message.channel.send(feito)
+                return
             feito = await executar_agendamento_natural(message.guild, message.author, pergunta, message.channel)
             if feito:
                 await message.channel.send(feito)
