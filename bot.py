@@ -423,7 +423,7 @@ def pode_administrar(member, acao):
                 "criar_categoria", "mover_canal", "topico_canal", "slowmode_canal",
                 "trancar_canal", "destrancar_canal"):
         return perms.manage_channels
-    if acao in ("criar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo", "permissao_cargo", "permissao_canal"):
+    if acao in ("criar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo", "permissao_cargo", "permissao_canal", "mudar_nick"):
         return perms.manage_roles
     return perms.manage_guild
 
@@ -556,6 +556,9 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:d[aá]|da|de|dê|adiciona|adciona)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+(?:esse\s+player\s+)?(\d{15,20})$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": m.group(2)}
+    m = re.search(r"\b(?:muda|troca|coloca)\s+(?:o\s+)?nick\s+d[eo]\s+(.+?)\s+para\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "mudar_nick", "membro": limpa(m.group(1)), "nome": limpa(m.group(2))}
     m = re.search(r"\b(?:adiciona|adciona|d[aá]|de|dê)\s+cargo\s+(?:pro|pra|para)\s+(.+?)\s+de\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(2)), "membro": limpa(m.group(1))}
@@ -877,7 +880,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         return await _embelezar_todos_canais(guild, autor, estilo)
     if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
         return None
-    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento")):
+    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick")):
         return None
     pedido = _interpretar_pedido_admin_local(pergunta, canal_atual)
     if pedido is None:
@@ -1057,6 +1060,19 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             setattr(overwrite, perm, dar)
             await canal.set_permissions(cargo, overwrite=overwrite)
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
+        if acao == "mudar_nick":
+            alvo = None
+            if message is not None:
+                mencoes = [m for m in message.mentions if not m.bot and m.id != autor.id]
+                alvo = mencoes[0] if mencoes else None
+            if not alvo:
+                alvo = _achar_membro(guild, str(pedido.get("membro") or ""))
+            if not alvo:
+                return "Não achei esse player. Marca ele com @."
+            if not pode_agir_sobre(autor, alvo):
+                return "Não posso mudar o nick dele — cargo igual/maior que o seu ou dono."
+            await alvo.edit(nick=(nome[:32] or None), reason=f"Pedido por {autor}")
+            return f"Nick de {alvo.mention} mudado pra **{nome[:32]}** ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
             cargo = _achar_cargo(guild, nome)
             if not cargo:
