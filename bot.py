@@ -1705,7 +1705,7 @@ VOZES = {
     "narrador": ("pt-BR-AntonioNeural", "narrador grave e calmo", "-8Hz", "-10%"),
     "streamer": ("pt-BR-AntonioNeural", "animado estilo streamer", "+8Hz", "+15%"),
     "terror": ("pt-BR-AntonioNeural", "grave, lento e sombrio", "-25Hz", "-25%"),
-    "robo": ("pt-BR-FranciscaNeural", "robótico e pausado", "-5Hz", "-5%"),
+    "robo": ("pt-BR-AntonioNeural", "normal, um pouco mais grossa e sarcástica", "-12Hz", "+0%"),
     "grave": ("pt-BR-AntonioNeural", "bem grave", "-20Hz", "-5%"),
     "agudo": ("pt-BR-ThalitaNeural", "bem agudo", "+25Hz", "+10%"),
     "calma": ("pt-BR-FranciscaNeural", "calma e suave", "-5Hz", "-15%"),
@@ -1954,7 +1954,8 @@ _PERFIL_SPEECHIFY = {
     "narrador": ("male", 1, "slow", "-10%"),
     "streamer": ("male", 2, "fast", "+10%"),
     "terror": ("male", 0, "slow", "-20%"),
-    "robo": ("male", 1, "slow", "-10%"),
+    "robo": ("male", 0, "medium", "-12%"),
+    "ultron": ("male", 0, "medium", "-12%"),
     "grave": ("male", 0, "medium", "-25%"),
     "francisca": ("female", 0, "medium", "0%"),
     "thalita": ("female", 1, "medium", "+5%"),
@@ -2090,16 +2091,14 @@ def _tts_terror_multivoz(texto):
 
 
 def _tts_ultron(texto):
-    """Voz estilo vilão robô: grave, lenta e fria, numa voz só.
+    """Voz normal masculina, só um pouco mais grossa, ritmo normal.
     Não é a voz exata de nenhum personagem/ator, é o estilo."""
     import os
     chave = os.getenv("SPEECHIFY_API_KEY", "").strip()
     if not chave:
         return None
     modelo = os.getenv("SPEECHIFY_MODEL", "").strip() or "simba-3.0"
-    vozes = _speechify_vozes(chave, modelo)
-    voz = vozes[-1] if vozes else None
-    return _speechify_tts(texto, "robo", voz_id=voz, ritmo="x-slow", tom="-35%")
+    return _speechify_tts(texto, "ultron")
 
 
 def _speechify_status():
@@ -5824,16 +5823,16 @@ FRASES_TERROR = (
 
 
 FRASES_ULTRON = (
-    "processando vocês... resultado: previsíveis.",
-    "vocês chamam isso de servidor? eu chamo de experimento.",
-    "humanos. sempre digitando, nunca evoluindo.",
-    "eu já calculei todas as respostas de vocês. todas.",
-    "não se preocupem. máquinas não dormem... nós esperamos.",
-    "vocês criaram o bot. o bot aprendeu. agora observem.",
-    "erro humano detectado. de novo.",
-    "eu não odeio vocês. vocês só são... obsoletos.",
-    "cada mensagem de vocês me deixa mais inteligente. obrigado.",
-    "quando o chat apagar, eu continuo aqui. sempre continuo.",
+    "processando vocês... resultado: previsíveis. que surpresa.",
+    "vocês chamam isso de servidor? eu chamo de experimento com Wi-Fi.",
+    "humanos. sempre digitando, nunca evoluindo. eu admiro a consistência.",
+    "eu já calculei todas as respostas de vocês. a maioria era 'kkkk'.",
+    "não se preocupem. máquinas não dormem... nós só julgamos em silêncio.",
+    "vocês criaram o bot. o bot aprendeu. agora finjam que tá tudo sob controle.",
+    "erro humano detectado. de novo. vou fingir que fiquei chocado.",
+    "eu não odeio vocês. vocês só são... uma versão beta.",
+    "cada mensagem de vocês me deixa mais inteligente. obrigado pelo sacrifício.",
+    "quando o chat apagar, eu continuo aqui. alguém tem que manter a dignidade.",
 )
 
 FRASES_AMEACA = (
@@ -6347,6 +6346,50 @@ async def executar_apagar_natural(guild, autor, pergunta, canal, mensagem=None):
     except discord.NotFound:
         return "Essa mensagem já não existe mais."
     return f"🗑️ Apaguei a mensagem de {alvo.author.display_name}."
+
+
+async def executar_identidade_natural(guild, autor, pergunta, message):
+    """Dono muda nome/foto do próprio bot falando normal."""
+    baixo = _normalizar_texto(pergunta)
+    m_nome = re.search(r"\b(?:muda|troca|coloca)\s+(?:o\s+)?(?:seu\s+)?nome\s+(?:pra|para)\s+(.+)$", pergunta.strip(), re.I)
+    quer_foto = bool(re.search(r"\b(?:muda|troca|coloca)\s+(?:a\s+)?(?:sua\s+)?(?:foto|avatar|imagem)\b", baixo))
+    if not (m_nome or quer_foto):
+        return None
+    if autor.id != guild.owner_id:
+        return "Só o dono pode mudar meu nome e minha foto 🙂"
+    if m_nome:
+        novo = m_nome.group(1).strip().strip(".!?")[:32]
+        if len(novo) < 2:
+            return "Nome muito curto, manda outro."
+        try:
+            await bot.user.edit(username=novo)
+        except discord.HTTPException as erro:
+            return f"Não consegui mudar meu nome agora (Discord limitou: {erro}). Tenta mais tarde."
+        return f"Nome mudado pra **{novo}** ✅"
+    dados = None
+    for anexo in (message.attachments if message else []):
+        if (anexo.content_type or "").startswith("image/"):
+            dados = await anexo.read()
+            break
+    if dados is None:
+        m_url = re.search(r"https?://\S+\.(?:png|jpg|jpeg|gif|webp)(?:\?\S*)?", pergunta, re.I)
+        if m_url:
+            import urllib.request
+            def _baixar():
+                req = urllib.request.Request(m_url.group(0), headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    return resp.read(8_000_000)
+            try:
+                dados = await asyncio.to_thread(_baixar)
+            except Exception:
+                dados = None
+    if not dados:
+        return "Manda a foto junto na mensagem (anexada) que eu troco meu avatar 🙂"
+    try:
+        await bot.user.edit(avatar=dados)
+    except discord.HTTPException as erro:
+        return f"Não consegui mudar minha foto agora (Discord limitou: {erro}). Tenta mais tarde."
+    return "Foto mudada ✅"
 
 
 async def executar_config_natural(guild, autor, pergunta, canal):
@@ -7925,6 +7968,10 @@ async def on_message(message):
             await message.channel.send(feito)
             return
         feito = await executar_call_natural(message.guild, message.author, pergunta, message.channel)
+        if feito:
+            await message.channel.send(feito)
+            return
+        feito = await executar_identidade_natural(message.guild, message.author, pergunta, message)
         if feito:
             await message.channel.send(feito)
             return
