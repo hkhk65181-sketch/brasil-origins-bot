@@ -6353,14 +6353,36 @@ async def executar_identidade_natural(guild, autor, pergunta, message):
     baixo = _normalizar_texto(pergunta)
     m_nome = re.search(r"\b(?:muda|troca|coloca)\s+(?:o\s+)?(?:seu\s+)?nome\s+(?:pra|para)\s+(.+)$", pergunta.strip(), re.I)
     quer_foto = bool(re.search(r"\b(?:muda|troca|coloca)\s+(?:a\s+)?(?:sua\s+)?(?:foto|avatar|imagem)\b", baixo))
-    if not (m_nome or quer_foto):
+    quer_volta = bool(re.search(r"\bvolta(?:r)?\s+(?:como\s+era\s+antes|seu\s+nome)\b", baixo))
+    if not (m_nome or quer_foto or quer_volta):
         return None
     if autor.id != guild.owner_id:
         return "Só o dono pode mudar meu nome e minha foto 🙂"
+    if quer_volta:
+        nome_ant = str(config.get("bot_nome_anterior") or "Brasil Origins")
+        foto_ant = str(config.get("bot_foto_anterior") or "")
+        try:
+            if foto_ant:
+                import urllib.request
+                def _baixar_ant():
+                    req = urllib.request.Request(foto_ant, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        return resp.read(8_000_000)
+                dados_ant = await asyncio.to_thread(_baixar_ant)
+                await bot.user.edit(username=nome_ant[:32], avatar=dados_ant)
+            else:
+                await bot.user.edit(username=nome_ant[:32])
+        except Exception as erro:
+            return f"Não consegui voltar agora (Discord limitou: {erro}). Tenta mais tarde."
+        return f"Voltei como era antes: **{nome_ant}** ✅"
     if m_nome:
         novo = m_nome.group(1).strip().strip(".!?")[:32]
         if len(novo) < 2:
             return "Nome muito curto, manda outro."
+        config["bot_nome_anterior"] = bot.user.name
+        if bot.user.avatar:
+            config["bot_foto_anterior"] = str(bot.user.avatar.url)
+        salvar_json(ARQUIVO_CONFIG, config)
         try:
             await bot.user.edit(username=novo)
         except discord.HTTPException as erro:
@@ -6385,6 +6407,10 @@ async def executar_identidade_natural(guild, autor, pergunta, message):
                 dados = None
     if not dados:
         return "Manda a foto junto na mensagem (anexada) que eu troco meu avatar 🙂"
+    config["bot_nome_anterior"] = bot.user.name
+    if bot.user.avatar:
+        config["bot_foto_anterior"] = str(bot.user.avatar.url)
+    salvar_json(ARQUIVO_CONFIG, config)
     try:
         await bot.user.edit(avatar=dados)
     except discord.HTTPException as erro:
