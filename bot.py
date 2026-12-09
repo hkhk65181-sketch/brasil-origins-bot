@@ -1138,20 +1138,35 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     return "Não achei esse membro. Marca ele com @ na mensagem."
             feitos = 0
             falhas = []
+            # Pula quem já tá no estado certo e faz em paralelo (8 por vez):
+            # dar cargo pra todos um por um demorava demais.
+            pendentes = []
             for membro in alvos:
-                if not pode_agir_sobre(autor, membro):
-                    falhas.append(f"{membro.display_name} (cargo dele é maior/igual ao seu)")
-                    continue
-                try:
-                    if acao == "dar_cargo":
-                        await membro.add_roles(cargo, reason=f"Pedido por {autor}")
-                    else:
-                        await membro.remove_roles(cargo, reason=f"Pedido por {autor}")
+                tem = cargo in membro.roles
+                if (acao == "dar_cargo" and tem) or (acao == "tirar_cargo" and not tem):
                     feitos += 1
-                except discord.Forbidden:
-                    falhas.append(f"{membro.display_name} (sem permissão/hierarquia pra mexer nele)")
-                except Exception as erro:
-                    falhas.append(f"{membro.display_name} ({erro})")
+                elif not pode_agir_sobre(autor, membro):
+                    falhas.append(f"{membro.display_name} (cargo dele é maior/igual ao seu)")
+                else:
+                    pendentes.append(membro)
+            semaforo = asyncio.Semaphore(8)
+            async def _mexer_cargo(membro):
+                async with semaforo:
+                    try:
+                        if acao == "dar_cargo":
+                            await membro.add_roles(cargo, reason=f"Pedido por {autor}")
+                        else:
+                            await membro.remove_roles(cargo, reason=f"Pedido por {autor}")
+                        return None
+                    except discord.Forbidden:
+                        return f"{membro.display_name} (sem permissão/hierarquia pra mexer nele)"
+                    except Exception as erro:
+                        return f"{membro.display_name} ({erro})"
+            for resultado in await asyncio.gather(*[_mexer_cargo(m) for m in pendentes]):
+                if resultado:
+                    falhas.append(resultado)
+                else:
+                    feitos += 1
             verbo = "dado para" if acao == "dar_cargo" else "tirado de"
             if feitos == 0:
                 detalhe = "; ".join(falhas[:5]) if falhas else "nenhum player foi alterado"
