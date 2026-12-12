@@ -5666,19 +5666,59 @@ async def ban_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
     await ctx.send(f"🔨 {membro.display_name} foi banido: {motivo}")
 
 
+_ultimo_sorteio = {}
+
+
 @bot.command(name="sorteio")
 @commands.has_permissions(manage_guild=True)
 async def sorteio_cmd(ctx, minutos: int = 10, *, premio: str = "prêmio"):
-    """!sorteio <minutos> <prêmio> — sorteio com reação 🎉 (só staff)."""
+    """!sorteio <minutos> <prêmio> — igual Loritta: cargo, coins ou item do jogo.
+    Ex: !sorteio 10 cargo @VIP | !sorteio 30 1000 coins | !sorteio 60 3 ganhadores espada de netherite"""
+    texto = (premio or "prêmio").strip()
+    # duração no texto: 30m, 2h, 1d
+    m_dur = re.search(r"\b(\d+)\s*(m|min|h|hora|horas|d|dia|dias)\b", texto, re.I)
+    if m_dur:
+        n = int(m_dur.group(1)); unidade = m_dur.group(2).lower()
+        minutos = n if unidade.startswith("m") else n * 60 if unidade.startswith("h") else n * 1440
+        texto = (texto[:m_dur.start()] + texto[m_dur.end():]).strip()
     if minutos < 1 or minutos > 10080:
-        await ctx.send("O sorteio tem que durar de 1 minuto até 7 dias (10080 minutos) 🙂")
+        await ctx.send("O sorteio tem que durar de 1 minuto até 7 dias 🙂")
         return
-    premio = (premio or "prêmio")[:300]
+    ganhadores_qtd = 1
+    m_g = re.search(r"\b(\d+)\s+ganhadores?\b", texto, re.I)
+    if m_g:
+        ganhadores_qtd = max(1, min(20, int(m_g.group(1))))
+        texto = (texto[:m_g.start()] + texto[m_g.end():]).strip()
+    cargo = None
+    if ctx.message.role_mentions:
+        cargo = ctx.message.role_mentions[0]
+    m_cargo = re.match(r"cargo\s+(?:de\s+)?(.+)$", texto, re.I)
+    if m_cargo:
+        nome_cargo = re.sub(r"<@&\d+>", "", m_cargo.group(1)).strip()
+        if cargo is None and nome_cargo:
+            cargo = _achar_cargo(ctx.guild, nome_cargo)
+            if cargo is None:
+                cand = _candidatos_cargo(ctx.guild, nome_cargo)
+                cargo = cand[0] if len(cand) == 1 else None
+        if cargo is None:
+            await ctx.send("Não achei esse cargo. Marca ele: `!sorteio 10 cargo @VIP`")
+            return
+        texto = f"cargo {cargo.name}"
+    coins = 0
+    m_coins = re.search(r"\b(\d[\d.]*)\s*(?:coins?|origins coins|oc)\b", texto, re.I)
+    if m_coins:
+        coins = int(m_coins.group(1).replace(".", ""))
+    premio_final = texto[:300] or "prêmio"
+    termina = int(time.time()) + minutos * 60
     embed = discord.Embed(
         title="🎉 Sorteio — Brasil Origins",
-        description=f"**Prêmio:** {premio}\nReage com 🎉 para participar!\nTermina em {minutos} minutos. (Se o bot reiniciar, o sorteio cancela.)",
+        description=(f"**Prêmio:** {premio_final}\n"
+                     f"**Ganhadores:** {ganhadores_qtd}\n"
+                     f"Reage com 🎉 para participar!\n"
+                     f"Termina <t:{termina}:R> (<t:{termina}:f>)"),
         color=discord.Color.gold(),
     )
+    embed.set_footer(text=f"Sorteio de {ctx.author.display_name}")
     mensagem = await ctx.send(embed=embed)
     await mensagem.add_reaction("🎉")
 
@@ -5689,17 +5729,60 @@ async def sorteio_cmd(ctx, minutos: int = 10, *, premio: str = "prêmio"):
         except Exception:
             return
         reacao = discord.utils.get(mensagem2.reactions, emoji="🎉")
-        if not reacao:
-            await ctx.send("Sorteio cancelado, ninguém participou.")
-            return
-        participantes = [u async for u in reacao.users() if not u.bot]
+        participantes = [u async for u in reacao.users() if not u.bot] if reacao else []
+        # só membros do servidor
+        participantes = [ctx.guild.get_member(u.id) for u in participantes]
+        participantes = [m for m in participantes if m]
         if not participantes:
-            await ctx.send("Sorteio cancelado, ninguém participou.")
+            await ctx.send(f"Sorteio **{premio_final}** cancelado, ninguém participou 😢")
             return
-        ganhador = _random.choice(participantes)
-        await ctx.send(f"🎉 O ganhador do sorteio **{premio}** é {ganhador.mention}! Parabéns!")
+        _ultimo_sorteio[ctx.channel.id] = {"premio": premio_final, "participantes": [m.id for m in participantes],
+                                           "cargo_id": cargo.id if cargo else None, "coins": coins}
+        ganhadores = _random.sample(participantes, min(ganhadores_qtd, len(participantes)))
+        extras = []
+        for ganhador in ganhadores:
+            if cargo:
+                try:
+                    await ganhador.add_roles(cargo, reason="Ganhou sorteio")
+                    extras.append(f"{ganhador.mention} ganhou o cargo {cargo.mention} ✅")
+                except Exception:
+                    extras.append(f"Não consegui dar o cargo pra {ganhador.mention} (hierarquia) — staff entrega manual.")
+            if coins:
+                _dar_moedas(ganhador.id, coins, "sorteio")
+                extras.append(f"{ganhador.mention} ganhou **{coins} Origins Coins** ✅")
+        mencoes = ", ".join(g.mention for g in ganhadores)
+        await ctx.send(f"🎉 Ganhador(es) do sorteio **{premio_final}**: {mencoes}! Parabéns!\n" + "\n".join(extras))
 
     asyncio.create_task(_sortear())
+
+
+@bot.command(name="resortear")
+@commands.has_permissions(manage_guild=True)
+async def resortear_cmd(ctx):
+    """!resortear — sorteia outro ganhador do último sorteio do canal (só staff)."""
+    dados = _ultimo_sorteio.get(ctx.channel.id)
+    if not dados:
+        await ctx.send("Nenhum sorteio terminado neste canal ainda 🙂")
+        return
+    participantes = [ctx.guild.get_member(i) for i in dados["participantes"]]
+    participantes = [m for m in participantes if m]
+    if not participantes:
+        await ctx.send("Participantes do último sorteio não estão mais no servidor.")
+        return
+    ganhador = _random.choice(participantes)
+    extra = ""
+    if dados.get("cargo_id"):
+        cargo = ctx.guild.get_role(dados["cargo_id"])
+        if cargo:
+            try:
+                await ganhador.add_roles(cargo, reason="Resorteio")
+                extra = f" Cargo {cargo.mention} entregue ✅"
+            except Exception:
+                extra = " Não consegui dar o cargo (hierarquia)."
+    if dados.get("coins"):
+        _dar_moedas(ganhador.id, dados["coins"], "resorteio")
+        extra += f" +{dados['coins']} Origins Coins ✅"
+    await ctx.send(f"🔁 Resorteio **{dados['premio']}**: novo ganhador {ganhador.mention}!{extra}")
 
 
 # --- Mensagens agendadas -------------------------------------------------
@@ -7780,6 +7863,25 @@ async def executar_comando_natural(message, pergunta):
             await message.channel.send("Você não tem permissão pra isso 🙂")
             return True
         await ctx.invoke(comando, message.channel)
+        return True
+    # Sorteio falando normal: "faz sorteio de cargo VIP por 10 minutos"
+    m_sort = re.search(r"\b(?:faz|cria|abre|inicia)\s+(?:um\s+)?sorteio\s+(?:de\s+)?(.+)$", pergunta, re.I)
+    if m_sort:
+        resto = m_sort.group(1).strip()
+        minutos = 10
+        m_min = re.search(r"\b(\d+)\s*(?:minutos?|min|m)\b", resto, re.I)
+        if m_min:
+            minutos = int(m_min.group(1))
+        comando = bot.get_command("sorteio")
+        ctx = await bot.get_context(message)
+        try:
+            if not await comando.can_run(ctx):
+                await message.channel.send("Só staff pode fazer sorteio 🙂")
+                return True
+        except Exception:
+            await message.channel.send("Só staff pode fazer sorteio 🙂")
+            return True
+        await ctx.invoke(comando, minutos=minutos, premio=resto)
         return True
     # Criar imagem falando normal.
     m_img = re.search(r"\b(?:cria|criar|gera|gerar|faz|fazer|desenha)\b.*\b(?:imagem|foto|arte)\b\s*(?:de|do|da|pra|para)?\s*(.*)$", pergunta, re.I)
