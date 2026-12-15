@@ -405,7 +405,7 @@ PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
                   "deixa", "deixar", "tranca", "trancar", "destranca", "destrancar",
                   "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico",
-                  "da cargo", "de cargo", "retire", "retira", "remove", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
+                  "da cargo", "de cargo", "retire", "retira", "retirar", "remove", "remover", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
 
 
 def pode_administrar(member, acao):
@@ -562,7 +562,7 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:adiciona|adciona|d[aá]|de|dê)\s+cargo\s+(?:pro|pra|para)\s+(.+?)\s+de\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(2)), "membro": limpa(m.group(1))}
-    m = re.search(r"\b(?:d[aá]|da|adiciona|adciona|coloca|bota)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+(.+)$", texto, re.I)
+    m = re.search(r"\b(?:d[aá]|da|de|dê|dar|adiciona|adciona|coloca|bota)\s+(?:o\s+)?cargo\s+(.+?)\s+(?:pro|pra|para)\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     m = re.search(r"\b(?:coloca|bota)\s+(?:o\s+)?cargo\s+(.+?)\s+n[oa]\s+(.+)$", texto, re.I)
@@ -574,8 +574,16 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\bdeixa\s+(?:ele|ela|o\s+\S+)\s+sem\s+cargo\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": "mencao"}
-    m = re.search(r"\b(?:tira|tirar|remove)\s+(?:o\s+)?cargo\s+(.+?)\s+d[eo]\s+(.+)$", texto, re.I)
-    if m:
+    # "retire cargo do Zazacke é do wod e depois dos bots / Id do cargo X":
+    # o cargo vem pelo ID (ou é o último mexido) e quem segue "cargo do/da"
+    # é a LISTA DE MEMBROS. Sem isto, o padrão genérico abaixo capturava
+    # nome="do Zazacke é" e membro="wod..." — o Zazacke ficava de fora.
+    m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo(?:\s+a[ií])?\s+d[eo]s?\s+(.+)$", texto, re.I)
+    if m and ("id do cargo" in baixo or re.search(r"\s(?:e|é)\s", m.group(1), re.I)
+              or "bots" in m.group(1).lower()):
+        return {"acao": "tirar_cargo", "nome": "__ultimo_cargo__", "membro": limpa(m.group(1))}
+    m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
+    if m and "id do cargo" not in m.group(1).lower():
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     # Frases reais do chat-br 2026-12-15
     m = re.search(r"\bgive\s+cargo\s+all\s+(.+)$", texto, re.I)
@@ -584,10 +592,8 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:d[aá]|da|de|dê)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+quem\s+n[aã]o\s+tem$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": "todos"}
-    m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|tira|remove)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
-    if m and "id do cargo" not in m.group(1).lower():
-        return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
-    m = re.search(r"\b(?:retire|retira|tira|remove)\s+(?:esse\s+)?cargo(?:\s+a[ií])?\s+d[eo]s?\s+(.+)$", texto, re.I)
+    # "retire cargo do wod" (cargo sem nome: vale o ID/último cargo mexido)
+    m = re.search(r"\b(?:retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo(?:\s+a[ií])?\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "tirar_cargo", "nome": "__ultimo_cargo__", "membro": limpa(m.group(1))}
     return None
