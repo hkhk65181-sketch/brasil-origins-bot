@@ -577,6 +577,16 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:tira|tirar|remove)\s+(?:o\s+)?cargo\s+(.+?)\s+d[eo]\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    # Frases reais do chat-br 2026-12-15
+    m = re.search(r"\bgive\s+cargo\s+all\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": "todos"}
+    m = re.search(r"\b(?:d[aá]|da|de|dê)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+quem\s+n[aã]o\s+tem$", texto, re.I)
+    if m:
+        return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": "todos"}
+    m = re.search(r"\b(?:retire|retira|tira|remove)\s+(?:esse\s+)?cargo(?:\s+a[ií])?\s+d[eo]s?\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "tirar_cargo", "nome": "__ultimo_cargo__", "membro": limpa(m.group(1))}
     return None
 
 
@@ -1074,7 +1084,14 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             await alvo.edit(nick=(nome[:32] or None), reason=f"Pedido por {autor}")
             return f"Nick de {alvo.mention} mudado pra **{nome[:32]}** ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
-            cargo = _achar_cargo(guild, nome)
+            cargo = None
+            m_id_cargo = re.search(r"id do cargo\s+(\d{15,20})", pergunta, re.I)
+            if m_id_cargo:
+                cargo = guild.get_role(int(m_id_cargo.group(1)))
+            if cargo is None and nome == "__ultimo_cargo__":
+                cargo = guild.get_role(int(config.get("ultimo_cargo_id") or 0))
+            if cargo is None:
+                cargo = _achar_cargo(guild, nome)
             if not cargo:
                 candidatos = _candidatos_cargo(guild, nome)
                 cargo = candidatos[0] if len(candidatos) == 1 else None
@@ -1087,7 +1104,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 return "Cargo com permissão forte só o dono/Administrador pode mandar dar 🙂"
             alvo_texto = str(pedido.get("membro") or "").strip()
             alvo_norm = _normalizar_texto(alvo_texto)
-            if alvo_norm.startswith(("todos", "todo mundo", "geral")):
+            if alvo_norm.startswith(("todos", "todo mundo", "geral", "quem nao tem")):
                 excluidos = set()
                 m_menos = re.search(r"\bmenos\s+(.+)$", alvo_texto, re.I)
                 if m_menos:
@@ -1112,6 +1129,15 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     if message is not None:
                         excluidos.update(m.id for m in message.mentions if not m.bot)
                 alvos = [m for m in guild.members if not m.bot and m.id not in excluidos]
+            elif "bots" in alvo_norm and len(alvo_norm.split()) <= 8:
+                nomes_alvo = re.sub(r"\b(dps|depois|bots?|tambem|também)\b", "", alvo_texto, flags=re.I)
+                alvos = [m for m in guild.members if m.bot]
+                for parte in re.split(r",|\be\b|\bé\b", nomes_alvo):
+                    parte = parte.strip().strip("@")
+                    if parte:
+                        membro = _achar_membro(guild, parte)
+                        if membro and membro not in alvos:
+                            alvos.append(membro)
             elif message is not None and [m for m in message.mentions if not m.bot and m.id != autor.id]:
                 alvos = [m for m in message.mentions if not m.bot and m.id != autor.id]
             else:
@@ -1167,6 +1193,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     falhas.append(resultado)
                 else:
                     feitos += 1
+            config["ultimo_cargo_id"] = cargo.id
+            salvar_json(ARQUIVO_CONFIG, config)
             verbo = "dado para" if acao == "dar_cargo" else "tirado de"
             if feitos == 0:
                 detalhe = "; ".join(falhas[:5]) if falhas else "nenhum player foi alterado"
@@ -8106,6 +8134,11 @@ async def on_message(message):
         if feito:
             await message.channel.send(feito)
             return
+        if "cargo" in pergunta.lower():
+            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel, message)
+            if feito:
+                await message.channel.send(feito)
+                return
         feito = await executar_aprendizado_natural(message.guild, message.author, pergunta, message.channel)
         if feito:
             await message.channel.send(feito)
