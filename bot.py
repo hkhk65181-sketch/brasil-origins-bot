@@ -584,6 +584,9 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:d[aá]|da|de|dê)\s+cargo\s+(.+?)\s+(?:pro|pra|para)\s+quem\s+n[aã]o\s+tem$", texto, re.I)
     if m:
         return {"acao": "dar_cargo", "nome": limpa(m.group(1)), "membro": "todos"}
+    m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|tira|remove)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
+    if m and "id do cargo" not in m.group(1).lower():
+        return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     m = re.search(r"\b(?:retire|retira|tira|remove)\s+(?:esse\s+)?cargo(?:\s+a[ií])?\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "tirar_cargo", "nome": "__ultimo_cargo__", "membro": limpa(m.group(1))}
@@ -1129,8 +1132,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     if message is not None:
                         excluidos.update(m.id for m in message.mentions if not m.bot)
                 alvos = [m for m in guild.members if not m.bot and m.id not in excluidos]
-            elif "bots" in alvo_norm and len(alvo_norm.split()) <= 8:
-                nomes_alvo = re.sub(r"\b(dps|depois|bots?|tambem|também)\b", "", alvo_texto, flags=re.I)
+            elif "bots" in alvo_norm:
+                nomes_alvo = re.sub(r"id do cargo\s+\d+", "", alvo_texto, flags=re.I)
+                nomes_alvo = re.sub(r"\b(dps|depois|bots?|tambem|também|do|da)\b", "", nomes_alvo, flags=re.I)
                 alvos = [m for m in guild.members if m.bot]
                 for parte in re.split(r",|\be\b|\bé\b", nomes_alvo):
                     parte = parte.strip().strip("@")
