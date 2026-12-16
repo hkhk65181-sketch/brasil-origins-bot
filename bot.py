@@ -405,7 +405,7 @@ PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
                   "deixa", "deixar", "tranca", "trancar", "destranca", "destrancar",
                   "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico",
-                  "da cargo", "de cargo", "retire", "retira", "retirar", "remove", "remover", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
+                  "da cargo", "de cargo", "acesso", "retire", "retira", "retirar", "remove", "remover", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
 
 
 def pode_administrar(member, acao):
@@ -585,6 +585,9 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m and "id do cargo" not in m.group(1).lower():
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    m = re.search(r"\b(?:d[aá]|da|de|dê)\s+acesso\s+(?:ao|do|a)\s+(?:chat|canal)\s+(.+?)\s+(?:para|pro|pra)\s+(?:o\s+)?(.+)$", texto, re.I)
+    if m:
+        return {"acao": "acesso_canal", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     # Frases reais do chat-br 2026-12-15
     m = re.search(r"\bgive\s+cargo\s+all\s+(.+)$", texto, re.I)
     if m:
@@ -1079,6 +1082,28 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             setattr(overwrite, perm, dar)
             await canal.set_permissions(cargo, overwrite=overwrite)
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
+        if acao == "acesso_canal":
+            canal = canal_do_pedido()
+            if canal is None:
+                chave = _chave_nome_discord(nome.rstrip("s"))
+                cands = [c for c in guild.text_channels if chave and chave in _chave_nome_discord(c.name)]
+                canal = cands[0] if len(cands) == 1 else None
+            if not canal:
+                return f"Não achei o chat {nome}."
+            alvo = None
+            if message is not None:
+                mencoes = [m for m in message.mentions if not m.bot and m.id != autor.id]
+                alvo = mencoes[0] if mencoes else None
+            if not alvo:
+                alvo = _achar_membro(guild, str(pedido.get("membro") or ""))
+            if not alvo:
+                return "Não achei esse player. Marca ele com @."
+            overwrite = canal.overwrites_for(alvo)
+            overwrite.view_channel = True
+            overwrite.send_messages = True
+            overwrite.read_message_history = True
+            await canal.set_permissions(alvo, overwrite=overwrite, reason=f"Acesso pedido por {autor}")
+            return f"Acesso ao chat {canal.mention} dado pra {alvo.mention} ✅"
         if acao == "mudar_nick":
             alvo = None
             if message is not None:
