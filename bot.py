@@ -361,6 +361,91 @@ def _palavra_proibida(texto):
     return None
 
 
+# --- Saída sem palavrão quando o modo xingar está DESLIGADO ---------------
+# O filtro acima apaga mensagem dos players; este aqui limpa o que o
+# PRÓPRIO bot fala (resposta da IA, áudio, call ao vivo, !say). Com o
+# xingar desligado, nenhuma fala do bot pode ter palavrão — mesmo se a IA
+# gerar, se o histórico/memória tiver, ou se pedirem pra ele repetir.
+# Com xingar moderado/livre, o texto passa intacto (comportamento antigo).
+_SUBSTITUICOES_PALAVRAO = {
+    "porra": "caramba", "caralho": "caramba", "carai": "caramba",
+    "krl": "caramba", "cacete": "caramba", "merda": "droga",
+    "bosta": "droga", "foda": "complicado", "foder": "complicar",
+    "fodase": "deixa pra lá", "fodasse": "deixa pra lá",
+    "vsf": "sai fora", "vtnc": "sai fora", "tnc": "sai fora",
+    "pqp": "caramba", "fdp": "seu bobo", "filho da puta": "seu bobo",
+    "vai se foder": "sai fora", "puta": "***", "putaria": "***",
+    "buceta": "***", "cu": "***", "cuzao": "***", "arrombado": "bobo",
+    "vagabunda": "***", "vagabundo": "***", "otario": "bobo",
+    "desgraca": "droga", "inferno": "droga", "corno": "***",
+    "viado": "***", "bicha": "***", "piranha": "***", "cadela": "***",
+    "palavrao": "***", "fode": "complica", "fodendo": "complicando",
+    "fudido": "complicado", "fudida": "complicada", "puto": "***",
+}
+_PALAVROES_SAIDA = sorted(
+    set(_SUBSTITUICOES_PALAVRAO) | {w.lower() for w in PALAVRAS_PADRAO},
+    key=len, reverse=True,
+)
+
+
+def _xingar_ativo():
+    nivel = config.get("xingar", False)
+    return nivel is True or nivel in ("moderado", "livre")
+
+
+def _forma_comparavel(token):
+    """Forma pra comparar: sem acento, leetspeak desfeito e letra repetida
+    colapsada ('p0rrra' e 'porra' viram a mesma forma)."""
+    texto = _normalizar_texto(token)
+    texto = texto.translate(str.maketrans(
+        {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+         "@": "a", "$": "s", "!": "i"}))
+    texto = re.sub(r"[^a-z0-9]", "", texto)
+    return re.sub(r"(.)\1+", r"\1", texto)
+
+
+_FORMAS_PALAVRAO = {_forma_comparavel(w): _normalizar_texto(w)
+                    for w in _PALAVROES_SAIDA if " " not in w}
+_FRASES_PALAVRAO = [w for w in _PALAVROES_SAIDA if " " in w]
+
+
+def _filtrar_palavroes(texto):
+    """Tira palavrão de um texto que o bot vai falar, se o xingar estiver
+    desligado. Ligado (moderado/livre), devolve o texto intacto."""
+    if not texto or _xingar_ativo():
+        return texto
+    # Marcador de GIF com palavrão sai inteiro (senão vira [GIF: ***]).
+    texto = re.sub(r"\[GIF:[^\]]*\]",
+                   lambda m: m.group(0) if not any(
+                       _forma_comparavel(t) in _FORMAS_PALAVRAO
+                       for t in re.split(r"[^A-Za-zÀ-ÿ0-9@$]+", m.group(0)))
+                   else "", texto, flags=re.IGNORECASE)
+    # Frases primeiro ("filho da puta", "vai se foder"), com separadores
+    # flexíveis e letras repetidas.
+    for frase in _FRASES_PALAVRAO:
+        padrao = r"\b" + r"[^A-Za-zÀ-ÿ0-9]+".join(
+            "".join(re.escape(c) + "+" for c in palavra)
+            for palavra in frase.split()) + r"\b"
+        texto = re.sub(padrao, _SUBSTITUICOES_PALAVRAO.get(frase, "***"),
+                       texto, flags=re.IGNORECASE)
+    # Palavras proibidas que a staff adicionou também valem pra saída.
+    extras = {_forma_comparavel(w) for w in filtro_dados.get("palavras", [])
+              if isinstance(w, str) and " " not in w.strip()}
+
+    def _trocar(m):
+        token = m.group(0)
+        forma = _forma_comparavel(token)
+        if forma in _FORMAS_PALAVRAO:
+            troca = _SUBSTITUICOES_PALAVRAO.get(_FORMAS_PALAVRAO[forma], "***")
+        elif forma in extras:
+            troca = "***"
+        else:
+            return token
+        return troca.capitalize() if token[:1].isupper() else troca
+
+    return re.sub(r"[A-Za-zÀ-ÿ0-9@$]+(?:-[A-Za-zÀ-ÿ0-9@$]+)?", _trocar, texto)
+
+
 GATILHOS_PROIBICAO = (
     "não faça", "nao faça", "nunca faça", "nunca mais faça", "nunca mais faz",
     "não faz", "nao faz", "não fale", "nao fale", "não fala", "nao fala",
@@ -2454,7 +2539,7 @@ async def _mandar_efeito(enviar, termo, so_youtube=False):
 async def _enviar_audio(enviar, texto, avisar=True, efeito=None):
     """Gera o áudio do texto e manda como arquivo .mp3 (mensagem de áudio).
     Se passar um efeito, manda o efeito sonoro logo depois."""
-    texto = (texto or "").strip()
+    texto = _filtrar_palavroes((texto or "").strip())
     if not texto:
         return False
     if config.get("terror"):
@@ -2567,6 +2652,16 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
                       "Você também pode mandar figurinha/GIF com palavrão quando combinar "
                       "(termina a resposta com [GIF: palavrão]), mas nunca conteúdo +18."],
         })
+    else:
+        contexto.append({
+            "role": "user",
+            "parts": ["MODO XINGAR DESLIGADO: você NUNCA fala palavrão, em "
+                      "nenhuma situação — mesmo se pedirem, mesmo se a pessoa "
+                      "xingar você, mesmo se o histórico da conversa ou as "
+                      "memórias tiverem palavrão. Não repete palavrão que "
+                      "alguém falou. No lugar, usa 'caramba', 'droga', "
+                      "'que saco' ou 'oxi'. GIF com palavrão também não."],
+        })
     if config.get("terror"):
         _tm = _terror_modo()
         if _tm == "ultron":
@@ -2661,6 +2756,7 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     resposta = (resposta or "").strip()
     if not resposta:
         return "Não consegui pensar numa resposta agora, tenta de novo 🙂"
+    resposta = _filtrar_palavroes(resposta)
     historico[canal_id].append(turno_usuario)
     historico[canal_id].append({"role": "model", "parts": [resposta]})
     return resposta[:1900]
@@ -5335,7 +5431,7 @@ async def say_cmd(ctx, *, texto: str = ""):
         await ctx.message.delete()
     except Exception:
         pass
-    await ctx.send(texto)
+    await ctx.send(_filtrar_palavroes(texto))
 
 
 @bot.command(name="limpar")
@@ -7390,7 +7486,7 @@ async def _entrar_call(autor):
 
 
 async def _falar_na_call(autor, texto):
-    texto = (texto or "").strip()[:500]
+    texto = _filtrar_palavroes((texto or "").strip())[:500]
     if not texto:
         return "Falar o quê? Ex: `!call falar oi pessoal`"
     vc, erro = await _entrar_call(autor)
@@ -7454,8 +7550,11 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
     if pico < 350:
         return
     wav = _wav_de_pcm(pcm)
+    regra_linguagem = ("" if _xingar_ativo() else
+                       "NUNCA fala palavrão, mesmo se a pessoa xingar ou pedir. ")
     prompt = ("Você é o bot Brasil Origins numa call de voz do Discord. "
-              "Transcreva o áudio em português e responda em no máximo 12 palavras, natural. "
+              + regra_linguagem
+              + "Transcreva o áudio em português e responda em no máximo 12 palavras, natural. "
               "Se for só ruído ou silêncio, responda exatamente: NADA\n"
               "Formato:\nTRANSCRIÇÃO: <o que a pessoa falou>\nRESPOSTA: <sua resposta curta>")
     def _chamar(modelo):
@@ -7475,6 +7574,8 @@ async def _processar_fala_call(guild, membro, pcm, canal_texto):
             transcricao = linha.split(":", 1)[-1].strip()
         elif linha.upper().startswith("RESPOSTA"):
             resposta = linha.split(":", 1)[-1].strip()
+    transcricao = _filtrar_palavroes(transcricao)
+    resposta = _filtrar_palavroes(resposta)
     if _normalizar_texto(transcricao) in ("", "silencio", "nada", "ruido"):
         return
     print(f"Call ouviu {membro.display_name}: {transcricao[:120]} -> {resposta[:120]}")
