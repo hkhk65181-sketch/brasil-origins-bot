@@ -2751,6 +2751,74 @@ def _buscar_efeitos_youtube(termo, limite=3):
         return []
 
 
+
+# ---- Efeito pelo celular (v2): link bloqueado -> codigo -> app baixa ----
+EFEITO_BACKEND = "https://brasil-origins-voice.hkeditordevideo.workers.dev"
+_efeito_codigos = {}  # codigo -> {canal_id, autor_id, link, expira}
+
+def _efeito_http(metodo, caminho, dados=None):
+    import json, urllib.request
+    req = urllib.request.Request(
+        EFEITO_BACKEND + caminho,
+        data=json.dumps(dados).encode() if dados is not None else None,
+        headers={"Content-Type": "application/json", "User-Agent": "BrasilOriginsBot"},
+        method=metodo,
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+async def _efeito_gerar_codigo(canal, autor, link):
+    """Registra codigo de 6 chars (5 min) ligado ao canal/player."""
+    import random, string
+    alfabeto = "".join(c for c in string.ascii_uppercase + string.digits if c not in "0O1I")
+    for _ in range(10):
+        codigo = "".join(random.choice(alfabeto) for _ in range(6))
+        if codigo not in _efeito_codigos:
+            break
+    try:
+        await asyncio.to_thread(_efeito_http, "POST", "/api/efeito/registrar", {"code": codigo, "link": link})
+    except Exception as erro:
+        print(f"Erro registrar efeito celular: {erro}")
+        return None
+    _efeito_codigos[codigo] = {"canal_id": canal.id, "autor_id": autor.id, "link": link, "expira": time.time() + 300}
+    return codigo
+
+async def _loop_efeito_celular():
+    """Vigia audios que o app subiu e posta no canal do comando."""
+    import io, json
+    while True:
+        try:
+            await asyncio.sleep(10)
+            agora = time.time()
+            for cod in [c for c, i in _efeito_codigos.items() if i["expira"] < agora]:
+                _efeito_codigos.pop(cod, None)
+            if not _efeito_codigos:
+                continue
+            dados = json.loads(await asyncio.to_thread(_efeito_http, "GET", "/api/efeito/pendentes"))
+            for pronto in dados.get("prontos") or []:
+                codigo = pronto.get("code")
+                item = _efeito_codigos.get(codigo)
+                if not item:
+                    continue  # codigo que nao foi este bot que gerou: ignora
+                titulo = str(pronto.get("titulo") or "Áudio")[:150]
+                if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
+                    _efeito_codigos.pop(codigo, None)
+                    await asyncio.to_thread(_efeito_http, "POST", "/api/efeito/apagar", {"code": codigo})
+                    continue
+                conteudo = await asyncio.to_thread(_efeito_http, "GET", f"/api/efeito/audio?code={codigo}")
+                canal = bot.get_channel(item["canal_id"])
+                _efeito_codigos.pop(codigo, None)
+                await asyncio.to_thread(_efeito_http, "POST", "/api/efeito/apagar", {"code": codigo})
+                if canal and 0 < len(conteudo) <= 8 * 1024 * 1024:
+                    await canal.send(
+                        f"🔊 {titulo} (baixado pelo celular de <@{item['autor_id']}>)",
+                        file=discord.File(io.BytesIO(conteudo), filename="efeito-celular.m4a"),
+                        allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=item["autor_id"])]),
+                    )
+        except Exception as erro:
+            print(f"Erro loop efeito celular: {erro}")
+
+
 def _baixar_youtube_link(url):
     """Link do YouTube mandado pelo player: confere titulo/duracao ANTES de
     baixar. Devolve (BytesIO, nome_arquivo, None) ou (None, None, motivo).
@@ -4363,6 +4431,9 @@ async def on_ready():
     if not getattr(bot, "_loop_terror_iniciado", False):
         bot._loop_terror_iniciado = True
         asyncio.create_task(_loop_terror())
+    if not getattr(bot, "_loop_efeito_celular_iniciado", False):
+        bot._loop_efeito_celular_iniciado = True
+        asyncio.create_task(_loop_efeito_celular())
     asyncio.create_task(_auto_ouvir_dono())
     if not getattr(bot, "_views_persistentes_registradas", False):
         bot._views_persistentes_registradas = True
@@ -9356,8 +9427,16 @@ async def efeito_cmd(ctx, *, nome: str = ""):
             buf, nome_arq, motivo = await asyncio.to_thread(_baixar_spotify_link if "spotify.com" in nome else _baixar_youtube_link, nome.strip())
         if buf:
             await ctx.send("🔊 Áudio do YouTube", file=discord.File(buf, filename=nome_arq))
-        else:
+        elif "desse tipo" in (motivo or "") or "limite" in (motivo or ""):
             await ctx.send(motivo)
+        else:
+            codigo = await _efeito_gerar_codigo(ctx.channel, ctx.author, nome.strip())
+            if codigo:
+                await ctx.send(
+                    f"{motivo}\n📱 Baixa pelo celular: abre o app Brasil Origins, aba **Efeito**, cola o link e o código **`{codigo}`** (vale 5 min). Eu posto aqui quando chegar."
+                )
+            else:
+                await ctx.send(motivo)
         return
     if not so_youtube and nome.lower() not in EFEITOS:
         async with ctx.typing():
@@ -10046,8 +10125,17 @@ async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
         buf, nome_arq, motivo = await asyncio.to_thread(_baixar_spotify_link if "spotify.com" in nome else _baixar_youtube_link, nome)
         if buf:
             await interaction.followup.send("🔊 Áudio do YouTube", file=discord.File(buf, filename=nome_arq))
-        else:
+        elif "desse tipo" in (motivo or "") or "limite" in (motivo or ""):
             await interaction.followup.send(motivo, ephemeral=True)
+        else:
+            codigo = await _efeito_gerar_codigo(interaction.channel, interaction.user, nome)
+            if codigo:
+                await interaction.followup.send(
+                    f"{motivo}\n📱 Baixa pelo celular: abre o app Brasil Origins, aba **Efeito**, cola o link e o código **`{codigo}`** (vale 5 min). Eu posto aqui quando chegar.",
+                    ephemeral=True,
+                )
+            else:
+                await interaction.followup.send(motivo, ephemeral=True)
         return
     if nome and not nome.lower().startswith("yt ") and nome.lower() not in EFEITOS and not _termo_adulto(nome):
         await interaction.response.defer(ephemeral=True, thinking=True)
