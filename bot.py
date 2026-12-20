@@ -8533,6 +8533,23 @@ async def on_message(message):
             except Exception: pass
         await message.channel.send(f"✅ Criei {feitos_bonito} chat(s) bonitos nas categorias + voz pública. Bots de fora eu não consigo adicionar/configurar, isso é pelo link do bot 🙂")
         return
+    if re.search(r"\bhyper\b", _normalizar_texto(message.content)) and (bot.user in message.mentions or "ultron" in _normalizar_texto(message.content) or "brasil origins" in _normalizar_texto(message.content)):
+        cargo_hyper = _achar_cargo(message.guild, "furry hyper")
+        if cargo_hyper is None:
+            try: cargo_hyper = await message.guild.create_role(name="furry hyper", colour=discord.Colour.purple(), reason="Interação hyper")
+            except Exception: cargo_hyper = None
+        if cargo_hyper is not None and cargo_hyper not in message.author.roles:
+            try:
+                await message.author.add_roles(cargo_hyper, reason="Falou hyper pro bot")
+                import os as _os
+                _foto = _os.path.join(_os.path.dirname(__file__), "furry-hyper.jpg")
+                if _os.path.exists(_foto):
+                    await message.channel.send(f"🐾 {message.author.mention} virou **furry hyper**!", file=discord.File(_foto, filename="furry-hyper.jpg"))
+                else:
+                    await message.channel.send(f"🐾 {message.author.mention} virou **furry hyper**!")
+            except Exception:
+                await message.channel.send("Não consegui te dar o cargo furry hyper 🙂")
+        return
     _texto_parar = _normalizar_texto(message.content)
     if re.search(r"\b(para|parar|cancela|cancelar|stop)\b", _texto_parar) and any(p in _texto_parar for p in ("acao", "isso", "criar", "apagar", "organizar")) or _texto_parar.strip("!. ") in ("para", "parar", "cancela", "stop"):
         if message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels:
