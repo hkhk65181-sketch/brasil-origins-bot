@@ -8480,8 +8480,6 @@ async def on_message(message):
         return
 
     if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto)|servidor\s+da\s+foto", _normalizar_texto(message.content)) and message.attachments:
-        await message.channel.send("Sistema de copiar servidor por foto tá bloqueado 🔒")
-        return
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
             return
