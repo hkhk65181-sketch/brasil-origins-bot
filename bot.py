@@ -8409,6 +8409,7 @@ async def on_message(message):
                     await message.guild.create_role(name=str(nome_cargo)[:100], reason=f"Estilo de foto pedido por {message.author}")
                     feitos["cargos"] += 1
                 except Exception: pass
+        posicao_foto = 0
         for cat_item in estrutura.get("categorias", [])[:50]:
             nome_cat = str(cat_item.get("nome") or "").strip()
             if not nome_cat:
@@ -8419,12 +8420,23 @@ async def on_message(message):
                     cat = await message.guild.create_category(nome_cat[:100], reason=f"Estilo de foto pedido por {message.author}")
                     feitos["categorias"] += 1
                 except Exception: cat = None
+            if cat is not None:
+                try: await cat.edit(position=posicao_foto)
+                except Exception: pass
+            posicao_foto += 1
             for nome_canal in cat_item.get("canais", [])[:50]:
-                if nome_canal and not _achar_canal(message.guild, str(nome_canal)) and len(message.guild.channels) < 500:
-                    try:
-                        await message.guild.create_text_channel(str(nome_canal)[:100], category=cat, reason=f"Estilo de foto pedido por {message.author}")
-                        feitos["canais"] += 1
+                existente = _achar_canal(message.guild, str(nome_canal)) if nome_canal else None
+                if existente is not None:
+                    try: await existente.edit(category=cat, position=posicao_foto)
                     except Exception: pass
+                elif nome_canal and len(message.guild.channels) < 500:
+                    try:
+                        novo = await message.guild.create_text_channel(str(nome_canal)[:100], category=cat, reason=f"Estilo de foto pedido por {message.author}")
+                        feitos["canais"] += 1
+                        try: await novo.edit(position=posicao_foto)
+                        except Exception: pass
+                    except Exception: pass
+                posicao_foto += 1
         for nome_canal in estrutura.get("canais_sem_categoria", [])[:50]:
             if nome_canal and not _achar_canal(message.guild, str(nome_canal)) and len(message.guild.channels) < 500:
                 try:
