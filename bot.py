@@ -670,6 +670,8 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m and "id do cargo" not in m.group(1).lower():
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    if re.search(r"(customiza|organiza).*(chat|canal)|categoria pra cada", texto, re.I):
+        return {"acao": "organizar_chats", "nome": ""}
     m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+))?$", texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": int(m.group(1) or 0), "nome": limpa(m.group(2) or "")}
@@ -1176,6 +1178,38 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             setattr(overwrite, perm, dar)
             await canal.set_permissions(cargo, overwrite=overwrite)
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
+        if acao == "organizar_chats":
+            secoes = [("📢┃ANÚNCIOS", ["📢┃anúncios","📰┃novidades","📌┃avisos","🎉┃eventos","🔔┃atualizações"]),
+                      ("💬┃COMUNIDADE", ["💬┃geral","🗣️┃conversa","👋┃boas-vindas","🤝┃parcerias","💡┃sugestões"]),
+                      ("🎮┃JOGOS", ["🎮┃minecraft","⛏️┃mineração","🏰┃construções","⚔️┃pvp","🐉┃raids"]),
+                      ("📷┃MÍDIA", ["📷┃mídia","🎨┃artes","🎥┃vídeos","😂┃memes","🎵┃música"]),
+                      ("☎️┃SUPORTE", ["☎️┃atendimento","🎫┃tickets","❓┃dúvidas","📋┃regras","🛡️┃staff"])]
+            async def _organizar():
+                feitos = 0
+                canais = [c for c in guild.text_channels if c.name not in {CANAL_MEMORIA_NOME,"backup-do-bot"}]
+                idx = 0
+                for nome_cat, nomes in secoes:
+                    cat = _achar_categoria(guild, nome_cat)
+                    if cat is None:
+                        try: cat = await guild.create_category(nome_cat, reason=f"Organizar pedido por {autor}")
+                        except Exception: cat = None
+                    for base_nome in nomes:
+                        for num in range(1, 21):
+                            if idx >= len(canais): break
+                            canal = canais[idx]; idx += 1
+                            novo = base_nome if num == 1 else f"{base_nome}-{num}"
+                            try:
+                                await canal.edit(name=novo[:100], category=cat, reason=f"Organizar pedido por {autor}")
+                                feitos += 1
+                            except Exception: pass
+                            if feitos and feitos % 25 == 0 and canal_atual is not None:
+                                try: await canal_atual.send(f"Organizando chats... {feitos}/{len(canais)} ⏳")
+                                except Exception: pass
+                if canal_atual is not None:
+                    try: await canal_atual.send(f"✅ Organizei {feitos} chat(s) em categorias: anúncios, comunidade, jogos, mídia e suporte.")
+                    except Exception: pass
+            asyncio.create_task(_organizar())
+            return "Organizando todos os chats em categorias (anúncios, comunidade, jogos, mídia, suporte)... pode demorar ⏳"
         if acao == "apagar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
             manter = None
