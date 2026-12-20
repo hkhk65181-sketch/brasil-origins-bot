@@ -684,10 +684,10 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
         return {"acao": "copiar_servidor", "nome": ""}
     if re.search(r"(customiza|organiza).*(chat|canal)|categoria pra cada", texto, re.I):
         return {"acao": "organizar_chats", "nome": ""}
-    m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+?))?(?:\s+confirma)?$", texto, re.I)
+    m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+?))?(?:\s+confirm\w*)?$", texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": int(m.group(1) or 0), "nome": limpa(m.group(2) or "")}
-    m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+?)(?:\s+confirma)?$", texto, re.I)
+    m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+?)(?:\s+confirm\w*)?$", texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": 0, "nome": limpa(m.group(1))}
     m = re.search(r"\b(?:cria|criar|faz|fazer)\s+(\d+)\s+(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(.+))?$", texto, re.I)
