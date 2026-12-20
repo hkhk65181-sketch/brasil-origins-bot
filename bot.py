@@ -680,6 +680,8 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m and "id do cargo" not in m.group(1).lower():
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    if re.search(r"copia(r)?\s+(o\s+)?(servidor|server|chats|canais|estrutura)", texto, re.I):
+        return {"acao": "copiar_servidor", "nome": ""}
     if re.search(r"(customiza|organiza).*(chat|canal)|categoria pra cada", texto, re.I):
         return {"acao": "organizar_chats", "nome": ""}
     m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+?))?(?:\s+confirma)?$", texto, re.I)
@@ -1024,7 +1026,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 "Administrador (ou Gerenciar Servidor/Canais/Cargos) pode pedir "
                 "para eu mexer em canais e cargos. Quem tem Gerenciar Canais mexe em canal; quem tem Gerenciar Cargos mexe em cargo.")
     # Apagar/organizar em massa nao tem volta: exige "confirma" no fim da frase.
-    if acao in ("apagar_canais_massa", "organizar_chats") and "confirma" not in texto_baixo:
+    if acao in ("apagar_canais_massa", "organizar_chats", "copiar_servidor") and "confirma" not in texto_baixo:
         if acao == "apagar_canais_massa":
             return ("⚠️ Isso apaga chats de verdade e não tem volta. "
                     "Se é isso mesmo, manda a mesma frase com **confirma** no fim. "
@@ -1199,6 +1201,59 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             setattr(overwrite, perm, dar)
             await canal.set_permissions(cargo, overwrite=overwrite)
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
+        if acao == "copiar_servidor":
+            origem = bot.get_guild(GUILD_OFICIAL_ID)
+            if origem is None or origem.id == guild.id:
+                outros = [g for g in bot.guilds if g.id != guild.id]
+                origem = outros[0] if outros else None
+            if origem is None:
+                return "Não achei outro servidor meu pra copiar."
+            async def _copiar():
+                feitos_cargos = feitos_canais = 0
+                mapa_cargos = {}
+                for cargo in sorted(origem.roles, key=lambda r: r.position):
+                    if cargo.is_default() or cargo.managed:
+                        continue
+                    existente = _achar_cargo(guild, cargo.name)
+                    if existente:
+                        mapa_cargos[cargo.id] = existente
+                        continue
+                    try:
+                        novo = await guild.create_role(name=cargo.name, colour=cargo.colour, hoist=cargo.hoist, mentionable=cargo.mentionable, permissions=cargo.permissions, reason=f"Cópia de {origem.name} pedida por {autor}")
+                        mapa_cargos[cargo.id] = novo; feitos_cargos += 1
+                    except Exception: pass
+                mapa_cat = {}
+                for cat in origem.categories:
+                    existente = _achar_categoria(guild, cat.name)
+                    if existente:
+                        mapa_cat[cat.id] = existente; continue
+                    if len(guild.channels) >= 500: break
+                    try:
+                        mapa_cat[cat.id] = await guild.create_category(cat.name, reason=f"Cópia pedida por {autor}")
+                    except Exception: pass
+                for canal in origem.channels:
+                    if isinstance(canal, discord.CategoryChannel):
+                        continue
+                    if _achar_canal(guild, canal.name):
+                        continue
+                    if len(guild.channels) >= 500:
+                        break
+                    cat = mapa_cat.get(canal.category_id) if canal.category_id else None
+                    try:
+                        if isinstance(canal, discord.VoiceChannel):
+                            await guild.create_voice_channel(canal.name, category=cat, reason=f"Cópia pedida por {autor}")
+                        else:
+                            await guild.create_text_channel(canal.name, category=cat, topic=getattr(canal, "topic", None), slowmode_delay=getattr(canal, "slowmode_delay", 0), nsfw=getattr(canal, "nsfw", False), reason=f"Cópia pedida por {autor}")
+                        feitos_canais += 1
+                    except Exception: pass
+                    if feitos_canais and feitos_canais % 25 == 0 and canal_atual is not None:
+                        try: await canal_atual.send(f"Copiando servidor... {feitos_canais} chats ⏳")
+                        except Exception: pass
+                if canal_atual is not None:
+                    try: await canal_atual.send(f"✅ Copiei de **{origem.name}**: {feitos_cargos} cargo(s) e {feitos_canais} chat(s) novos (os que já existiam ficaram).")
+                    except Exception: pass
+            _registrar_acao(guild.id, _copiar())
+            return f"Copiando cargos, categorias e chats de **{origem.name}** pra esse servidor... pode demorar ⏳ (fala 'para' pra cancelar)"
         if acao == "organizar_chats":
             secoes = [("📢┃ANÚNCIOS", ["📢┃anúncios","📰┃novidades","📌┃avisos","🎉┃eventos","🔔┃atualizações"]),
                       ("💬┃COMUNIDADE", ["💬┃geral","🗣️┃conversa","👋┃boas-vindas","🤝┃parcerias","💡┃sugestões"]),
