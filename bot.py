@@ -2793,7 +2793,7 @@ def _baixar_youtube_url(url):
     try:
         import yt_dlp
         with tempfile.TemporaryDirectory() as tmp:
-            opcoes = {"format": "bestaudio[ext=m4a]/bestaudio/best", "outtmpl": os.path.join(tmp, "audio.%(ext)s"), "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 20, "max_filesize": 24 * 1024 * 1024, "extractor_args": {"youtube": {"player_client": ["android_vr", "web_safari", "mweb"]}}}
+            opcoes = {"format": "bestaudio[ext=m4a]/bestaudio/best", "outtmpl": os.path.join(tmp, "audio.%(ext)s"), "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 20, "max_filesize": 24 * 1024 * 1024, "extractor_args": {"youtube": {"player_client": ["ios", "android", "web"]}}}
             with yt_dlp.YoutubeDL(opcoes) as ydl:
                 info = ydl.extract_info(url, download=True)
             caminho = ((info or {}).get("requested_downloads") or [{}])[0].get("filepath")
