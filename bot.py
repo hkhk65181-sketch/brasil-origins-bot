@@ -485,6 +485,16 @@ def info_servidor(guild, incluir_membros=True):
     return base + f"Membros ({len(membros)} listados):\n" + "\n".join(membros)
 
 
+acoes_em_andamento = {}
+
+
+def _registrar_acao(guild_id, coro):
+    tarefa = asyncio.create_task(coro)
+    acoes_em_andamento.setdefault(guild_id, set()).add(tarefa)
+    tarefa.add_done_callback(lambda t: acoes_em_andamento.get(guild_id, set()).discard(t))
+    return tarefa
+
+
 PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "renomeia", "renomear", "apaga", "apagar", "exclui", "excluir",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
@@ -1208,7 +1218,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 if canal_atual is not None:
                     try: await canal_atual.send(f"✅ Organizei {feitos} chat(s) em categorias: anúncios, comunidade, jogos, mídia e suporte.")
                     except Exception: pass
-            asyncio.create_task(_organizar())
+            _registrar_acao(guild.id, _organizar())
             return "Organizando todos os chats em categorias (anúncios, comunidade, jogos, mídia, suporte)... pode demorar ⏳"
         if acao == "apagar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
@@ -1241,7 +1251,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 if canal_atual is not None and canal_atual not in alvos:
                     try: await canal_atual.send(f"✅ Apaguei {feitos} chat(s)." + (f" Deixei o {manter.mention}." if manter else ""))
                     except Exception: pass
-            asyncio.create_task(_apagar_massa())
+            _registrar_acao(guild.id, _apagar_massa())
             return f"Apagando {len(alvos)} chat(s)..." + (f" Vou deixar o {manter.mention}." if manter else "") + " ⏳"
         if acao == "criar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
@@ -1270,7 +1280,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     extra = f" Você pediu {qtd}, mas o limite do Discord é 500 canais por servidor." if qtd > criar else ""
                     try: await canal_atual.send(f"✅ Criei {feitos} chat(s) `{base}-N`.{extra}")
                     except Exception: pass
-            asyncio.create_task(_massa())
+            _registrar_acao(guild.id, _massa())
             extra = f" Você pediu {qtd}, mas o Discord só deixa 500 canais por servidor no total (esse já tem {len(guild.channels)}), então vou criar {criar}." if qtd > criar else ""
             return f"Criando {criar} chat(s) `{base}-1`, `{base}-2`... pode demorar por causa do limite do Discord ⏳{extra}"
         if acao == "acesso_canal":
@@ -8221,6 +8231,14 @@ async def on_message(message):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
         return
 
+    _texto_parar = _normalizar_texto(message.content)
+    if re.search(r"\b(para|parar|cancela|cancelar|stop)\b", _texto_parar) and any(p in _texto_parar for p in ("acao", "isso", "criar", "apagar", "organizar")) or _texto_parar.strip("!. ") in ("para", "parar", "cancela", "stop"):
+        if message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels:
+            tarefas = [t for t in acoes_em_andamento.get(message.guild.id, set()) if not t.done()]
+            for t in tarefas:
+                t.cancel()
+            await message.channel.send(f"🛑 Parei a ação ({len(tarefas)} em andamento)." if tarefas else "Não tem nenhuma ação em andamento pra parar.")
+            return
     _registrar_pessoa(message.author, contou_mensagem=True)
     if await _antiraid_mensagem(message):
         return
