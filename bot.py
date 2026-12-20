@@ -8533,7 +8533,7 @@ async def on_message(message):
             except Exception: pass
         await message.channel.send(f"✅ Criei {feitos_bonito} chat(s) bonitos nas categorias + voz pública. Bots de fora eu não consigo adicionar/configurar, isso é pelo link do bot 🙂")
         return
-    if re.search(r"\bhyper\b", _normalizar_texto(message.content)) and (bot.user in message.mentions or "ultron" in _normalizar_texto(message.content) or "brasil origins" in _normalizar_texto(message.content)):
+    if False and re.search(r"\bhyper\b", _normalizar_texto(message.content)) and (bot.user in message.mentions or "ultron" in _normalizar_texto(message.content) or "brasil origins" in _normalizar_texto(message.content)):
         cargo_hyper = _achar_cargo(message.guild, "furry hyper")
         if cargo_hyper is None:
             try: cargo_hyper = await message.guild.create_role(name="furry hyper", colour=discord.Colour.purple(), reason="Interação hyper")
