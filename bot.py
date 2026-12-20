@@ -682,10 +682,10 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     if re.search(r"(customiza|organiza).*(chat|canal)|categoria pra cada", texto, re.I):
         return {"acao": "organizar_chats", "nome": ""}
-    m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+))?$", texto, re.I)
+    m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+?))?(?:\s+confirma)?$", texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": int(m.group(1) or 0), "nome": limpa(m.group(2) or "")}
-    m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+)$", texto, re.I)
+    m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+?)(?:\s+confirma)?$", texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": 0, "nome": limpa(m.group(1))}
     m = re.search(r"\b(?:cria|criar|faz|fazer)\s+(\d+)\s+(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(.+))?$", texto, re.I)
@@ -999,6 +999,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                    and any(p in texto_baixo for p in ("renomeia", "renomear", "renomeiar", "refaz", "nome bonito", "nomes bonitos", "mais bonito", "mais bonitos")))
     quer_estilo = any(p in texto_baixo for p in ("neon", "fonte sans", "sans")) and any(p in texto_baixo for p in ("faz", "chat", "canal", "nome"))
     if quer_todos or quer_plural or quer_estilo:
+        if "organiza" in texto_baixo and "confirma" not in texto_baixo:
+            return ("⚠️ Isso mexe em TODOS os chats. Se é isso mesmo, "
+                    "manda a mesma frase com **confirma** no fim.")
         if not pode_administrar(autor, "renomear_canal"):
             return "Só quem tem Gerenciar Canais (ou Administrador) pode pedir pra renomear todos os chats 🙂"
         estilo = "neon" if any(p in texto_baixo for p in ("neon", "sans", "clean")) else config.get("nomes_estilo", "")
@@ -1020,6 +1023,14 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         return ("Você não tem permissão para isso 🙂 Só quem tem cargo de "
                 "Administrador (ou Gerenciar Servidor/Canais/Cargos) pode pedir "
                 "para eu mexer em canais e cargos. Quem tem Gerenciar Canais mexe em canal; quem tem Gerenciar Cargos mexe em cargo.")
+    # Apagar/organizar em massa nao tem volta: exige "confirma" no fim da frase.
+    if acao in ("apagar_canais_massa", "organizar_chats") and "confirma" not in texto_baixo:
+        if acao == "apagar_canais_massa":
+            return ("⚠️ Isso apaga chats de verdade e não tem volta. "
+                    "Se é isso mesmo, manda a mesma frase com **confirma** no fim. "
+                    "Ex: `apaga todos os chats menos o geral confirma`")
+        return ("⚠️ Isso renomeia e move TODOS os chats pras categorias. "
+                "Se é isso mesmo, manda a mesma frase com **confirma** no fim.")
     nome = (pedido.get("nome") or "").strip()
     if acao in ("dar_cargo", "tirar_cargo", "permissao_cargo", "modificar_cargo", "apagar_cargo"):
         nome = re.sub(r"^(?:de|do|da)\s+", "", nome, flags=re.I)
