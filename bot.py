@@ -1208,8 +1208,34 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 origem = outros[0] if outros else None
             if origem is None:
                 return "Não achei outro servidor meu pra copiar."
+            # Preflight do limite de 500 canais: sem isto, num servidor cheio
+            # (ex.: teste com 480 chats criados) a copia criava so os cargos,
+            # pulava categorias/chats em silencio e anunciava sucesso.
+            faltam_cat = [c for c in origem.categories if not _achar_categoria(guild, c.name)]
+            faltam_canais = [c for c in origem.channels
+                             if not isinstance(c, discord.CategoryChannel)
+                             and not _achar_canal(guild, c.name)]
+            livres = 500 - len(guild.channels)
+            precisa = len(faltam_cat) + len(faltam_canais)
+            if precisa > livres:
+                return (f"⚠️ Não comecei a cópia: esse servidor já tem {len(guild.channels)}/500 canais "
+                        f"e faltam {precisa} categorias/chats novos de **{origem.name}** "
+                        f"(só cabem {max(livres, 0)}). Apaga os chats de teste primeiro, "
+                        "no chat que quer manter: `apaga todos os chats menos esse confirma`. "
+                        "Quando ele terminar, manda `copia servidor confirma` de novo.")
+            def _overwrites(canal_origem, mapa_cargos):
+                # Permissoes por cargo do canal/categoria original (chat de
+                # staff continua privado na copia). Overwrite de membro nao
+                # copia: os membros sao de outro servidor.
+                ow = {}
+                for alvo, perm in canal_origem.overwrites.items():
+                    if isinstance(alvo, discord.Role):
+                        destino = guild.default_role if alvo.is_default() else mapa_cargos.get(alvo.id)
+                        if destino is not None:
+                            ow[destino] = perm
+                return ow
             async def _copiar():
-                feitos_cargos = feitos_canais = 0
+                feitos_cargos = feitos_canais = falhas = 0
                 mapa_cargos = {}
                 for cargo in sorted(origem.roles, key=lambda r: r.position):
                     if cargo.is_default() or cargo.managed:
@@ -1221,7 +1247,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     try:
                         novo = await guild.create_role(name=cargo.name, colour=cargo.colour, hoist=cargo.hoist, mentionable=cargo.mentionable, permissions=cargo.permissions, reason=f"Cópia de {origem.name} pedida por {autor}")
                         mapa_cargos[cargo.id] = novo; feitos_cargos += 1
-                    except Exception: pass
+                    except Exception: falhas += 1
                 mapa_cat = {}
                 for cat in origem.categories:
                     existente = _achar_categoria(guild, cat.name)
@@ -1229,8 +1255,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                         mapa_cat[cat.id] = existente; continue
                     if len(guild.channels) >= 500: break
                     try:
-                        mapa_cat[cat.id] = await guild.create_category(cat.name, reason=f"Cópia pedida por {autor}")
-                    except Exception: pass
+                        mapa_cat[cat.id] = await guild.create_category(cat.name, overwrites=_overwrites(cat, mapa_cargos), reason=f"Cópia pedida por {autor}")
+                    except Exception: falhas += 1
                 for canal in origem.channels:
                     if isinstance(canal, discord.CategoryChannel):
                         continue
@@ -1240,17 +1266,26 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                         break
                     cat = mapa_cat.get(canal.category_id) if canal.category_id else None
                     try:
+                        ow = _overwrites(canal, mapa_cargos)
                         if isinstance(canal, discord.VoiceChannel):
-                            await guild.create_voice_channel(canal.name, category=cat, reason=f"Cópia pedida por {autor}")
+                            await guild.create_voice_channel(canal.name, category=cat, overwrites=ow, bitrate=getattr(canal, "bitrate", 64000), user_limit=getattr(canal, "user_limit", 0), reason=f"Cópia pedida por {autor}")
+                        elif isinstance(canal, discord.ForumChannel):
+                            await guild.create_forum(canal.name, category=cat, overwrites=ow, topic=getattr(canal, "topic", None), reason=f"Cópia pedida por {autor}")
+                        elif isinstance(canal, discord.StageChannel):
+                            await guild.create_stage_channel(canal.name, category=cat, overwrites=ow, reason=f"Cópia pedida por {autor}")
                         else:
-                            await guild.create_text_channel(canal.name, category=cat, topic=getattr(canal, "topic", None), slowmode_delay=getattr(canal, "slowmode_delay", 0), nsfw=getattr(canal, "nsfw", False), reason=f"Cópia pedida por {autor}")
+                            await guild.create_text_channel(canal.name, category=cat, overwrites=ow, topic=getattr(canal, "topic", None), slowmode_delay=getattr(canal, "slowmode_delay", 0), nsfw=getattr(canal, "nsfw", False), reason=f"Cópia pedida por {autor}")
                         feitos_canais += 1
-                    except Exception: pass
+                    except Exception: falhas += 1
                     if feitos_canais and feitos_canais % 25 == 0 and canal_atual is not None:
                         try: await canal_atual.send(f"Copiando servidor... {feitos_canais} chats ⏳")
                         except Exception: pass
                 if canal_atual is not None:
-                    try: await canal_atual.send(f"✅ Copiei de **{origem.name}**: {feitos_cargos} cargo(s) e {feitos_canais} chat(s) novos (os que já existiam ficaram).")
+                    try:
+                        if falhas:
+                            await canal_atual.send(f"⚠️ Cópia de **{origem.name}** incompleta: {feitos_cargos} cargo(s) e {feitos_canais} chat(s) novos, mas {falhas} falharam (permissão do bot ou limite do Discord). Não ficou completo.")
+                        else:
+                            await canal_atual.send(f"✅ Copiei de **{origem.name}**: {feitos_cargos} cargo(s) e {feitos_canais} chat(s) novos (os que já existiam ficaram).")
                     except Exception: pass
             _registrar_acao(guild.id, _copiar())
             return f"Copiando cargos, categorias e chats de **{origem.name}** pra esse servidor... pode demorar ⏳ (fala 'para' pra cancelar)"
