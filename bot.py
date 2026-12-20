@@ -9098,7 +9098,11 @@ async def efeito_cmd(ctx, *, nome: str = ""):
                 buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
                 if buf:
                     arquivos.append(discord.File(buf, filename=f"{i}-efeito.mp3"))
-            await ctx.send(f"🔊 Áudios de **{nome}** — ouve os áudios abaixo e clica no número pra escolher:\n{texto_lista}", view=view, files=arquivos or None)
+            try:
+                await ctx.author.send(f"🔊 Áudios de **{nome}** — ouve os áudios abaixo e clica no número pra escolher:\n{texto_lista}", view=view, files=arquivos or None)
+                await ctx.send(f"{ctx.author.mention} te mandei a lista de áudios no privado 📩")
+            except Exception:
+                await ctx.send("Não consegui te mandar no privado — abre sua DM pra ver a lista 🙂")
             return
     async with ctx.typing():
         mandou = await _mandar_efeito(ctx.send, nome, so_youtube=so_youtube)
