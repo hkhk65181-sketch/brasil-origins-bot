@@ -500,7 +500,7 @@ PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
                   "deixa", "deixar", "tranca", "trancar", "destranca", "destrancar",
                   "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico",
-                  "da cargo", "de cargo", "acesso", "retire", "retira", "retirar", "remove", "remover", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
+                  "da cargo", "de cargo", "acesso", "deleta", "deletar", "copia", "copiar", "retire", "retira", "retirar", "remove", "remover", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
 
 
 def pode_administrar(member, acao):
@@ -1289,6 +1289,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         if acao == "apagar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
             manter = None
+            if nome and _normalizar_texto(nome) in ("esse", "esse chat", "esse canal", "aqui", "esse aqui"):
+                manter = canal_atual
+                nome = ""
             if nome:
                 manter = canal_do_pedido()
                 if manter is None:
