@@ -670,6 +670,9 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m and "id do cargo" not in m.group(1).lower():
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    m = re.search(r"\b(?:cria|criar|faz|fazer)\s+(\d+)\s+(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(.+))?$", texto, re.I)
+    if m:
+        return {"acao": "criar_canais_massa", "quantidade": int(m.group(1)), "nome": limpa(m.group(2) or "chat")}
     m = re.search(r"\b(?:d[aá]|da|de|dê)\s+acesso\s+(?:ao|do|a)\s+(?:chat|canal)\s+(.+?)\s+(?:para|pro|pra)\s+(?:o\s+)?(.+)$", texto, re.I)
     if m:
         return {"acao": "acesso_canal", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
@@ -1167,6 +1170,36 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             setattr(overwrite, perm, dar)
             await canal.set_permissions(cargo, overwrite=overwrite)
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
+        if acao == "criar_canais_massa":
+            qtd = int(pedido.get("quantidade") or 0)
+            base = (nome or "chat").lower().replace(" ", "-")[:80]
+            limite = 500 - len(guild.channels)
+            criar = min(qtd, max(limite, 0))
+            if criar <= 0:
+                return f"O Discord limita o servidor a 500 canais no total e esse já tem {len(guild.channels)}. Não dá pra criar mais sem apagar."
+            async def _massa():
+                feitos = 0
+                existentes = {c.name for c in guild.channels}
+                n = 1
+                while feitos < criar:
+                    nome_c = f"{base}-{n}"[:100]; n += 1
+                    if nome_c in existentes:
+                        continue
+                    try:
+                        await guild.create_text_channel(nome_c, reason=f"Criação em massa pedida por {autor}")
+                        feitos += 1
+                    except Exception:
+                        break
+                    if feitos % 25 == 0 and canal_atual is not None:
+                        try: await canal_atual.send(f"Criando chats... {feitos}/{criar} ⏳")
+                        except Exception: pass
+                if canal_atual is not None:
+                    extra = f" Você pediu {qtd}, mas o limite do Discord é 500 canais por servidor." if qtd > criar else ""
+                    try: await canal_atual.send(f"✅ Criei {feitos} chat(s) `{base}-N`.{extra}")
+                    except Exception: pass
+            asyncio.create_task(_massa())
+            extra = f" Você pediu {qtd}, mas o Discord só deixa 500 canais por servidor no total (esse já tem {len(guild.channels)}), então vou criar {criar}." if qtd > criar else ""
+            return f"Criando {criar} chat(s) `{base}-1`, `{base}-2`... pode demorar por causa do limite do Discord ⏳{extra}"
         if acao == "acesso_canal":
             canal = canal_do_pedido()
             if canal is None:
