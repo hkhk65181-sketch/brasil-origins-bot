@@ -2751,6 +2751,30 @@ def _buscar_efeitos_youtube(termo, limite=3):
         return []
 
 
+def _baixar_youtube_link(url):
+    """Link do YouTube mandado pelo player: confere titulo/duracao ANTES de
+    baixar. Devolve (BytesIO, nome_arquivo, None) ou (None, None, motivo).
+    Sem isso, link +18 passava (o filtro so olhava o texto do comando, que
+    e a URL) e video longo falhava sem explicar (teto de 8 MB)."""
+    try:
+        import yt_dlp
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20, "noplaylist": True}) as ydl:
+            info = ydl.extract_info(url, download=False)
+        titulo = (info or {}).get("title") or ""
+        if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
+            return None, None, "Não mando áudio desse tipo 🙂"
+        duracao = (info or {}).get("duration") or 0
+        if duracao > 600:
+            return None, None, f"Esse vídeo tem {duracao // 60} min — o limite pra virar áudio é 10 min 🙂"
+        buf = _baixar_youtube_url(url)
+        if not buf:
+            return None, None, "Não consegui transformar esse link em áudio (pode ser grande demais, privado ou bloqueado) 🙂"
+        return buf, "audio-youtube.m4a", None
+    except Exception as erro:
+        print(f"Erro link YouTube: {erro}")
+        return None, None, "Não consegui transformar esse link em áudio 🙂"
+
+
 def _baixar_youtube_url(url):
     import io, os, tempfile
     try:
@@ -9263,11 +9287,11 @@ async def efeito_cmd(ctx, *, nome: str = ""):
             return
     if "youtube.com" in nome or "youtu.be" in nome:
         async with ctx.typing():
-            buf = await asyncio.to_thread(_baixar_youtube_url, nome.strip())
+            buf, nome_arq, motivo = await asyncio.to_thread(_baixar_youtube_link, nome.strip())
         if buf:
-            await ctx.send("🔊 Áudio do YouTube", file=discord.File(buf, filename="audio-youtube.m4a"))
+            await ctx.send("🔊 Áudio do YouTube", file=discord.File(buf, filename=nome_arq))
         else:
-            await ctx.send("Não consegui transformar esse link em áudio 🙂")
+            await ctx.send(motivo)
         return
     if not so_youtube and nome.lower() not in EFEITOS:
         async with ctx.typing():
@@ -9953,11 +9977,11 @@ async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
     nome = (nome or "").strip()
     if "youtube.com" in nome or "youtu.be" in nome:
         await interaction.response.defer(thinking=True)
-        buf = await asyncio.to_thread(_baixar_youtube_url, nome)
+        buf, nome_arq, motivo = await asyncio.to_thread(_baixar_youtube_link, nome)
         if buf:
-            await interaction.followup.send("🔊 Áudio do YouTube", file=discord.File(buf, filename="audio-youtube.m4a"))
+            await interaction.followup.send("🔊 Áudio do YouTube", file=discord.File(buf, filename=nome_arq))
         else:
-            await interaction.followup.send("Não consegui transformar esse link em áudio 🙂", ephemeral=True)
+            await interaction.followup.send(motivo, ephemeral=True)
         return
     if nome and not nome.lower().startswith("yt ") and nome.lower() not in EFEITOS and not _termo_adulto(nome):
         await interaction.response.defer(ephemeral=True, thinking=True)
