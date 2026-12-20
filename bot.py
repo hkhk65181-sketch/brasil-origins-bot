@@ -2654,6 +2654,31 @@ def _buscar_efeito_web(termo):
     return None
 
 
+def _buscar_efeitos_web(termo, limite=5):
+    """Lista de efeitos do MyInstants: [(titulo, url_mp3)] limpos."""
+    import re, urllib.parse, urllib.request
+    try:
+        url = "https://www.myinstants.com/en/search/?name=" + urllib.parse.quote_plus(termo)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html = resp.read().decode("utf-8", "ignore")
+        padrao = re.compile(r"play\('([^']+\.mp3)'[^>]*>.*?<a[^>]*class=\"instant-link[^>]*>([^<]+)<", re.DOTALL)
+        achados = []
+        vistos = set()
+        for caminho, titulo in padrao.findall(html):
+            titulo = titulo.strip()
+            if titulo in vistos or _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
+                continue
+            vistos.add(titulo)
+            achados.append((titulo, "https://www.myinstants.com" + caminho))
+            if len(achados) >= limite:
+                break
+        return achados
+    except Exception as erro:
+        print(f"Erro na lista de efeitos: {erro}")
+        return []
+
+
 def _baixar_efeito_web(url):
     """Baixa o MP3 do efeito (máx. 5 MB) e devolve BytesIO, ou None."""
     import io, urllib.request
@@ -9050,6 +9075,25 @@ async def efeito_cmd(ctx, *, nome: str = ""):
         nome = nome[3:].strip()
         if not nome:
             await ctx.send("Escreve o que você quer, ex: `!efeito yt tiro`")
+            return
+    if not so_youtube and nome.lower() not in EFEITOS:
+        async with ctx.typing():
+            lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
+        if lista:
+            view = discord.ui.View(timeout=120)
+            for i, (titulo, url_mp3) in enumerate(lista, 1):
+                botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
+                async def _escolher(interacao, titulo=titulo, url_mp3=url_mp3):
+                    await interacao.response.defer()
+                    buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                    if buf:
+                        await interacao.followup.send(f"🔊 {titulo}", file=discord.File(buf, filename="efeito.mp3"))
+                    else:
+                        await interacao.followup.send("Não consegui baixar esse áudio 🙂", ephemeral=True)
+                botao.callback = _escolher
+                view.add_item(botao)
+            texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
+            await ctx.send(f"🔊 Áudios de **{nome}** — clica no número pra ouvir:\n{texto_lista}", view=view)
             return
     async with ctx.typing():
         mandou = await _mandar_efeito(ctx.send, nome, so_youtube=so_youtube)
