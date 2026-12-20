@@ -8363,7 +8363,7 @@ async def on_message(message):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
         return
 
-    if re.search(r"copia(r)?\s+(o\s+|esse\s+|este\s+)?(estilo|servidor|server)|estilo\s+(desse|deste|da foto)|servidor\s+da\s+foto", _normalizar_texto(message.content)) and message.attachments:
+    if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto)|servidor\s+da\s+foto", _normalizar_texto(message.content)) and message.attachments:
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
             return
@@ -8383,15 +8383,24 @@ async def on_message(message):
         except Exception as erro:
             await message.channel.send(f"Não consegui ler a foto: {erro}")
             return
+        apagados_100 = 0
         if "100" in message.content and "confirm" in _normalizar_texto(message.content):
-            nomes_foto = {_normalizar_texto(str(c.get("nome") or "")) for c in estrutura.get("categorias", [])}
-            nomes_foto |= {_normalizar_texto(str(n)) for c in estrutura.get("categorias", []) for n in c.get("canais", [])}
+            nomes_foto = {_normalizar_texto(str(c.get("nome") or "")) for c in estrutura.get("categorias", []) if isinstance(c, dict)}
+            nomes_foto |= {_normalizar_texto(str(n)) for c in estrutura.get("categorias", []) if isinstance(c, dict) for n in c.get("canais", [])}
             nomes_foto |= {_normalizar_texto(str(n)) for n in estrutura.get("canais_sem_categoria", [])}
+            nomes_foto.discard("")
+            # Trava de segurança: se a leitura da foto vier vazia/fraca, NÃO apaga nada.
+            # Sem isso, nomes_foto vazio apagaria o servidor inteiro menos este chat.
+            if len(nomes_foto) < 3:
+                await message.channel.send("⚠️ Não apaguei nada: li poucos chats/categorias na(s) foto(s), então o 100% podia apagar o servidor errado. Manda foto(s) mais nítida(s) e tenta de novo.")
+                return
             for canal in list(message.guild.channels):
-                if canal.id == message.channel.id or canal.name in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME):
+                if canal.id == message.channel.id or canal.name in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME) or canal.name.startswith("ticket-"):
                     continue
                 if _normalizar_texto(canal.name) not in nomes_foto:
-                    try: await canal.delete(reason=f"Cópia 100% da foto pedida por {message.author}")
+                    try:
+                        await canal.delete(reason=f"Cópia 100% da foto pedida por {message.author}")
+                        apagados_100 += 1
                     except Exception: pass
         feitos = {"categorias": 0, "canais": 0, "cargos": 0}
         for nome_cargo in estrutura.get("cargos", [])[:50]:
@@ -8422,7 +8431,8 @@ async def on_message(message):
                     await message.guild.create_text_channel(str(nome_canal)[:100], reason=f"Estilo de foto pedido por {message.author}")
                     feitos["canais"] += 1
                 except Exception: pass
-        await message.channel.send(f"✅ Estilo copiado da foto: {feitos['categorias']} categoria(s), {feitos['canais']} chat(s) e {feitos['cargos']} cargo(s) novos (os que já existiam ficaram).")
+        extra_100 = f" Apaguei {apagados_100} canal(is) fora da foto." if apagados_100 else ""
+        await message.channel.send(f"✅ Estilo copiado da foto: {feitos['categorias']} categoria(s), {feitos['canais']} chat(s) e {feitos['cargos']} cargo(s) novos (os que já existiam ficaram).{extra_100}")
         return
     _m_bonito = re.search(r"\b(?:crie|cria|criar)\s+(\d+)\s+chats?\b.*categor", _normalizar_texto(message.content))
     if _m_bonito and (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
