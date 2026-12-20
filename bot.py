@@ -2764,8 +2764,8 @@ def _baixar_youtube_link(url):
         if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
             return None, None, "Não mando áudio desse tipo 🙂"
         duracao = (info or {}).get("duration") or 0
-        if duracao > 600:
-            return None, None, f"Esse vídeo tem {duracao // 60} min — o limite pra virar áudio é 10 min 🙂"
+        if duracao > 1800:
+            return None, None, f"Esse vídeo tem {duracao // 60} min — o limite pra virar áudio é 30 min 🙂"
         buf = _baixar_youtube_url(url)
         if not buf:
             return None, None, "Não consegui transformar esse link em áudio (pode ser grande demais, privado ou bloqueado) 🙂"
@@ -2780,7 +2780,7 @@ def _baixar_youtube_url(url):
     try:
         import yt_dlp
         with tempfile.TemporaryDirectory() as tmp:
-            opcoes = {"format": "bestaudio[ext=m4a]/bestaudio", "outtmpl": os.path.join(tmp, "audio.%(ext)s"), "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 20, "max_filesize": 8 * 1024 * 1024}
+            opcoes = {"format": "bestaudio[ext=m4a]/bestaudio", "outtmpl": os.path.join(tmp, "audio.%(ext)s"), "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 20, "max_filesize": 24 * 1024 * 1024}
             with yt_dlp.YoutubeDL(opcoes) as ydl:
                 info = ydl.extract_info(url, download=True)
             caminho = ((info or {}).get("requested_downloads") or [{}])[0].get("filepath")
