@@ -8363,7 +8363,7 @@ async def on_message(message):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
         return
 
-    if re.search(r"copia(r)?\s+(o\s+)?estilo|estilo\s+(desse|deste|da foto)", _normalizar_texto(message.content)):
+    if re.search(r"copia(r)?\s+(o\s+|esse\s+|este\s+)?(estilo|servidor|server)|estilo\s+(desse|deste|da foto)|servidor\s+da\s+foto", _normalizar_texto(message.content)) and message.attachments:
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
             return
@@ -8413,6 +8413,39 @@ async def on_message(message):
                     feitos["canais"] += 1
                 except Exception: pass
         await message.channel.send(f"✅ Estilo copiado da foto: {feitos['categorias']} categoria(s), {feitos['canais']} chat(s) e {feitos['cargos']} cargo(s) novos (os que já existiam ficaram).")
+        return
+    _m_bonito = re.search(r"\b(?:crie|cria|criar)\s+(\d+)\s+chats?\b.*categor", _normalizar_texto(message.content))
+    if _m_bonito and (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
+        total_bonito = min(int(_m_bonito.group(1)), 450)
+        await message.channel.send(f"Criando {total_bonito} chats bonitos com categorias + voz pública... ⏳")
+        secoes = [("📢┃ANÚNCIOS", ["anúncios", "novidades", "avisos", "eventos"]), ("💬┃COMUNIDADE", ["geral", "conversa", "boas-vindas", "parcerias", "sugestões"]), ("🎮┃JOGOS", ["minecraft", "mineração", "construções", "pvp", "raids"]), ("📷┃MÍDIA", ["mídia", "artes", "vídeos", "memes", "música"]), ("☎️┃SUPORTE", ["atendimento", "tickets", "dúvidas", "regras", "staff"])]
+        feitos_bonito = 0
+        indice_bonito = 0
+        while feitos_bonito < total_bonito and len(message.guild.channels) < 499:
+            nome_cat, bases = secoes[indice_bonito % len(secoes)]
+            cat = _achar_categoria(message.guild, nome_cat)
+            if cat is None:
+                try: cat = await message.guild.create_category(nome_cat, reason=f"Chats bonitos pedidos por {message.author}")
+                except Exception: break
+            for base in bases:
+                if feitos_bonito >= total_bonito or len(message.guild.channels) >= 499:
+                    break
+                numero = feitos_bonito // (len(secoes) * len(bases)) + 1
+                nome_canal = f"{base}-{numero}" if numero > 1 or _achar_canal(message.guild, base) else base
+                if _achar_canal(message.guild, nome_canal):
+                    feitos_bonito += 1
+                    continue
+                try:
+                    await message.guild.create_text_channel(nome_canal, category=cat, reason=f"Chats bonitos pedidos por {message.author}")
+                    feitos_bonito += 1
+                except Exception: pass
+            indice_bonito += 1
+            if indice_bonito > 200:
+                break
+        if not any(c.name == "🔊┃voz-pública" for c in message.guild.voice_channels) and len(message.guild.channels) < 500:
+            try: await message.guild.create_voice_channel("🔊┃voz-pública", reason=f"Voz pública pedida por {message.author}")
+            except Exception: pass
+        await message.channel.send(f"✅ Criei {feitos_bonito} chat(s) bonitos nas categorias + voz pública. Bots de fora eu não consigo adicionar/configurar, isso é pelo link do bot 🙂")
         return
     _texto_parar = _normalizar_texto(message.content)
     if re.search(r"\b(para|parar|cancela|cancelar|stop)\b", _texto_parar) and any(p in _texto_parar for p in ("acao", "isso", "criar", "apagar", "organizar")) or _texto_parar.strip("!. ") in ("para", "parar", "cancela", "stop"):
