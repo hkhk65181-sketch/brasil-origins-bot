@@ -2824,6 +2824,31 @@ def _baixar_youtube_url(url):
     return None
 
 
+def _baixar_spotify_link(url):
+    """Spotify nao deixa baixar (DRM): pega titulo/artista e baixa o
+    equivalente do YouTube."""
+    import json, urllib.parse, urllib.request
+    try:
+        req = urllib.request.Request(f"https://open.spotify.com/oembed?url={urllib.parse.quote(url)}", headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            titulo = json.loads(r.read().decode()).get("title") or ""
+        if not titulo:
+            return None, None, "Não consegui ler esse link do Spotify 🙂"
+        import yt_dlp
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20, "noplaylist": True, "extract_flat": True}) as ydl:
+            busca = ydl.extract_info(f"ytsearch3:{titulo} audio", download=False)
+        for entrada in (busca or {}).get("entries") or []:
+            vid = (entrada or {}).get("id")
+            if vid:
+                buf = _baixar_youtube_url(f"https://youtu.be/{vid}")
+                if buf:
+                    return buf, "audio-spotify.m4a", None
+        return None, None, "Não achei essa música pra baixar 🙂"
+    except Exception as erro:
+        print(f"Erro Spotify: {erro}")
+        return None, None, "Não consegui baixar pelo Spotify 🙂"
+
+
 def _baixar_efeito_web(url):
     """Baixa o MP3 do efeito (máx. 5 MB) e devolve BytesIO, ou None."""
     import io, urllib.request
@@ -9313,9 +9338,9 @@ async def efeito_cmd(ctx, *, nome: str = ""):
         if not nome:
             await ctx.send("Escreve o que você quer, ex: `!efeito yt tiro`")
             return
-    if "youtube.com" in nome or "youtu.be" in nome:
+    if "youtube.com" in nome or "youtu.be" in nome or "spotify.com" in nome:
         async with ctx.typing():
-            buf, nome_arq, motivo = await asyncio.to_thread(_baixar_youtube_link, nome.strip())
+            buf, nome_arq, motivo = await asyncio.to_thread(_baixar_spotify_link if "spotify.com" in nome else _baixar_youtube_link, nome.strip())
         if buf:
             await ctx.send("🔊 Áudio do YouTube", file=discord.File(buf, filename=nome_arq))
         else:
@@ -10003,9 +10028,9 @@ async def slash_tom(interaction: discord.Interaction, nome: Literal["grave", "no
 @discord.app_commands.describe(nome="Nome")
 async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
     nome = (nome or "").strip()
-    if "youtube.com" in nome or "youtu.be" in nome:
+    if "youtube.com" in nome or "youtu.be" in nome or "spotify.com" in nome:
         await interaction.response.defer(thinking=True)
-        buf, nome_arq, motivo = await asyncio.to_thread(_baixar_youtube_link, nome)
+        buf, nome_arq, motivo = await asyncio.to_thread(_baixar_spotify_link if "spotify.com" in nome else _baixar_youtube_link, nome)
         if buf:
             await interaction.followup.send("🔊 Áudio do YouTube", file=discord.File(buf, filename=nome_arq))
         else:
