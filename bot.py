@@ -1690,6 +1690,49 @@ def _trocar_chave_ia():
         return _trocar_chave_ia()
 
 
+
+# --- Contador da cota Gemini (pedido do Guilherme em 2026-12-20) ---
+# O Google nao devolve "porcentagem usada" na resposta da API. Entao o bot
+# conta as chamadas que ELE faz, por chave (so o numero, nunca o valor) e
+# por modelo, no dia de hoje (horario de Sao Paulo). A porcentagem usa o
+# limite diario configuravel abaixo (padrao 500, o mesmo numero que o
+# fallback ja assumia); se o Google mudar o limite, ajusta aqui.
+LIMITE_DIARIO_GEMINI = 500
+
+def _hoje_cota():
+    return (datetime.now(timezone.utc) - timedelta(hours=3)).date().isoformat()
+
+def _registrar_chamada_gemini(modelo, deu_429=False):
+    try:
+        dia = _hoje_cota()
+        cota = config.get("cota_gemini")
+        if not isinstance(cota, dict) or cota.get("dia") != dia:
+            cota = {"dia": dia, "chamadas": {}}
+            config["cota_gemini"] = cota
+        chave = f"chave{indice_chave + 1}|{modelo}"
+        item = cota["chamadas"].setdefault(chave, {"ok": 0, "erro429": 0})
+        item["erro429" if deu_429 else "ok"] = int(item.get("erro429" if deu_429 else "ok", 0)) + 1
+        salvar_json(ARQUIVO_CONFIG, config)
+    except Exception as erro:
+        print(f"Nao consegui registrar cota Gemini: {erro}")
+
+def _texto_cota_gemini():
+    cota = config.get("cota_gemini") if isinstance(config.get("cota_gemini"), dict) else {}
+    chamadas = cota.get("chamadas", {}) if cota.get("dia") == _hoje_cota() else {}
+    if not chamadas:
+        return ("📊 Cota Gemini de hoje: **0 chamadas contadas** ainda "
+                "(o contador comeca quando esta versao entra no ar).")
+    linhas = [f"📊 Cota Gemini de hoje ({_hoje_cota()}), limite assumido de {LIMITE_DIARIO_GEMINI}/dia por chave+modelo:"]
+    total = 0
+    for chave in sorted(chamadas):
+        item = chamadas[chave] or {}
+        ok = int(item.get("ok", 0)); e429 = int(item.get("erro429", 0))
+        total += ok + e429
+        pct = (ok + e429) * 100 / LIMITE_DIARIO_GEMINI if LIMITE_DIARIO_GEMINI else 0
+        linhas.append(f"• {chave}: {ok + e429} chamada(s) = **{pct:.1f}%** ({ok} ok, {e429} com erro 429)")
+    linhas.append(f"Total do bot hoje: **{total} chamada(s)**. Uso fora do bot (AI Studio etc.) nao entra nessa conta.")
+    return "\n".join(linhas)
+
 _lock_ia = threading.Lock()
 
 
@@ -1708,8 +1751,12 @@ def _gerar_com_fallback(funcao, preferir_forte=False):
             # se der 404/429, cai pro fluxo normal de troca.
             try:
                 forte = genai.GenerativeModel("gemini-3.5-flash", system_instruction=INSTRUCAO_IA)
-                return funcao(forte)
+                resultado = funcao(forte)
+                _registrar_chamada_gemini("gemini-3.5-flash")
+                return resultado
             except Exception as erro:
+                if "429" in str(erro):
+                    _registrar_chamada_gemini("gemini-3.5-flash", deu_429=True)
                 print(f"IA forte falhou, usando o normal: {erro}")
         return _gerar_com_fallback_sem_lock(funcao)
 
@@ -1724,9 +1771,13 @@ def _gerar_com_fallback_sem_lock(funcao):
     while tentativas < max_tentativas:
         tentativas += 1
         try:
-            return funcao(ia_modelo)
+            resultado = funcao(ia_modelo)
+            _registrar_chamada_gemini(IA_MODELO)
+            return resultado
         except Exception as erro:
             texto_erro = str(erro)
+            if "429" in texto_erro:
+                _registrar_chamada_gemini(IA_MODELO, deu_429=True)
             print(f"Erro na IA ({IA_MODELO}): {erro}")
             if "404" in texto_erro or "no longer available" in texto_erro or "429" in texto_erro:
                 if _trocar_modelo_ia():
@@ -4872,6 +4923,7 @@ async def foto_cmd(ctx, *, descricao: str = ""):
                         descricao,
                         generation_config={"response_modalities": ["TEXT", "IMAGE"]},
                     )
+                    _registrar_chamada_gemini(nome_modelo)
                     for parte in getattr(resp, "parts", []) or []:
                         inline = getattr(parte, "inline_data", None)
                         if inline and getattr(inline, "data", None):
@@ -9118,6 +9170,15 @@ async def tom_cmd(ctx, nome: str = ""):
     else:
         atual = {v: k for k, v in TONS.items()}.get(config.get("tom", "+0Hz"), "normal")
         await ctx.send(f"Tom atual: {atual} — opções: grave, normal, agudo — ex: `!tom agudo`")
+
+
+@bot.command(name="cota")
+async def cota_cmd(ctx):
+    """!cota — quanto da cota Gemini o bot usou hoje (dono/admin)."""
+    if not (ctx.author.id == ctx.guild.owner_id or ctx.author.guild_permissions.administrator):
+        await ctx.send("Só dono/Administrador pode ver a cota 🙂")
+        return
+    await ctx.send(_texto_cota_gemini())
 
 
 @bot.command(name="efeito")
