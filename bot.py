@@ -2832,8 +2832,8 @@ def _baixar_youtube_link(url):
         if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
             return None, None, "Não mando áudio desse tipo 🙂"
         duracao = (info or {}).get("duration") or 0
-        if duracao > 1800:
-            return None, None, f"Esse vídeo tem {duracao // 60} min — o limite pra virar áudio é 30 min 🙂"
+        if duracao > 3600:
+            return None, None, f"Esse vídeo tem {duracao // 60} min — o limite pra virar áudio é 1 hora 🙂"
         buf = _baixar_youtube_url(url)
         if not buf and titulo:
             # Video bloqueado: tenta outro upload do mesmo titulo
