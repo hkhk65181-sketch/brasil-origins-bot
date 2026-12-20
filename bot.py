@@ -1001,7 +1001,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                    and any(p in texto_baixo for p in ("renomeia", "renomear", "renomeiar", "refaz", "nome bonito", "nomes bonitos", "mais bonito", "mais bonitos")))
     quer_estilo = any(p in texto_baixo for p in ("neon", "fonte sans", "sans")) and any(p in texto_baixo for p in ("faz", "chat", "canal", "nome"))
     if quer_todos or quer_plural or quer_estilo:
-        if "organiza" in texto_baixo and "confirma" not in texto_baixo:
+        if "organiza" in texto_baixo and "confirm" not in texto_baixo:
             return ("⚠️ Isso mexe em TODOS os chats. Se é isso mesmo, "
                     "manda a mesma frase com **confirma** no fim.")
         if not pode_administrar(autor, "renomear_canal"):
@@ -1013,7 +1013,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         return await _embelezar_todos_canais(guild, autor, estilo)
     if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
         return None
-    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick")):
+    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick", "servidor", "server", "canais", "chats")):
         return None
     pedido = _interpretar_pedido_admin_local(pergunta, canal_atual)
     if pedido is None:
@@ -1026,7 +1026,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 "Administrador (ou Gerenciar Servidor/Canais/Cargos) pode pedir "
                 "para eu mexer em canais e cargos. Quem tem Gerenciar Canais mexe em canal; quem tem Gerenciar Cargos mexe em cargo.")
     # Apagar/organizar em massa nao tem volta: exige "confirma" no fim da frase.
-    if acao in ("apagar_canais_massa", "organizar_chats", "copiar_servidor") and "confirma" not in texto_baixo:
+    if acao in ("apagar_canais_massa", "organizar_chats", "copiar_servidor") and "confirm" not in texto_baixo:
         if acao == "apagar_canais_massa":
             return ("⚠️ Isso apaga chats de verdade e não tem volta. "
                     "Se é isso mesmo, manda a mesma frase com **confirma** no fim. "
