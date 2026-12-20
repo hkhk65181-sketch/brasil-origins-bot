@@ -1336,7 +1336,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 if manter is None:
                     return f"Não achei o chat {nome} pra deixar. Não apaguei nada."
             protegidos = {CANAL_MEMORIA_NOME, "backup-do-bot"}
-            alvos = [c for c in guild.text_channels if c.name not in protegidos and (manter is None or c.id != manter.id) and not c.name.startswith("ticket-")]
+            alvos = [c for c in guild.channels if c.name not in protegidos and (manter is None or c.id != manter.id) and not c.name.startswith("ticket-")]
             if qtd:
                 alvos = alvos[:qtd]
             if not alvos:
