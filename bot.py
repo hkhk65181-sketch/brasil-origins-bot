@@ -8371,12 +8371,12 @@ async def on_message(message):
         if not fotos:
             await message.channel.send("Manda a foto do servidor junto com 'copia esse estilo' que eu leio os chats/categorias/cargos da foto 📸")
             return
-        await message.channel.send("Lendo a foto e copiando o estilo... ⏳")
+        await message.channel.send(f"Lendo {len(fotos)} foto(s) e copiando o estilo... ⏳")
         try:
-            dados_foto = await fotos[0].read()
+            dados_fotos = [(f.content_type, await f.read()) for f in fotos[:10]]
             prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis e nomes exatos como aparecem. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[\"nome\"]}],\"canais_sem_categoria\":[\"nome\"],\"cargos\":[\"nome\"]}. Não invente o que não aparece.")
             def _chamar_estilo(modelo):
-                return modelo.generate_content([prompt_estilo, {"mime_type": fotos[0].content_type, "data": dados_foto}]).text
+                return modelo.generate_content([prompt_estilo] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_estilo = await asyncio.to_thread(_gerar_com_fallback, _chamar_estilo)
             m_json = re.search(r"\{.*\}", texto_estilo or "", re.S)
             estrutura = json.loads(m_json.group(0)) if m_json else {}
