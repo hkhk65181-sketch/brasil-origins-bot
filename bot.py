@@ -2730,6 +2730,46 @@ def _buscar_efeitos_web(termo, limite=5):
         return []
 
 
+def _buscar_efeitos_youtube(termo, limite=3):
+    try:
+        import yt_dlp
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20}) as ydl:
+            resultado = ydl.extract_info(f"ytsearch{limite+2}:efeito sonoro {termo}", download=False)
+        achados = []
+        for e in (resultado or {}).get("entries") or []:
+            if not e or (e.get("duration") or 0) > 180:
+                continue
+            titulo = e.get("title") or ""
+            if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
+                continue
+            achados.append((f"[YouTube] {titulo}", "yt:" + (e.get("webpage_url") or e.get("url") or "")))
+            if len(achados) >= limite:
+                break
+        return achados
+    except Exception as erro:
+        print(f"Erro lista YouTube: {erro}")
+        return []
+
+
+def _baixar_youtube_url(url):
+    import io, os, tempfile
+    try:
+        import yt_dlp
+        with tempfile.TemporaryDirectory() as tmp:
+            opcoes = {"format": "bestaudio[ext=m4a]/bestaudio", "outtmpl": os.path.join(tmp, "audio.%(ext)s"), "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 20, "max_filesize": 8 * 1024 * 1024}
+            with yt_dlp.YoutubeDL(opcoes) as ydl:
+                info = ydl.extract_info(url, download=True)
+            caminho = ((info or {}).get("requested_downloads") or [{}])[0].get("filepath")
+            if not caminho or not os.path.isfile(caminho):
+                arqs = [os.path.join(tmp, f) for f in os.listdir(tmp) if not f.endswith((".part", ".ytdl"))]
+                if not arqs: return None
+                caminho = arqs[0]
+            buf = io.BytesIO(open(caminho, "rb").read()); buf.seek(0); return buf
+    except Exception as erro:
+        print(f"Erro baixar YouTube: {erro}")
+        return None
+
+
 def _baixar_efeito_web(url):
     """Baixa o MP3 do efeito (máx. 5 MB) e devolve BytesIO, ou None."""
     import io, urllib.request
@@ -9224,13 +9264,14 @@ async def efeito_cmd(ctx, *, nome: str = ""):
     if not so_youtube and nome.lower() not in EFEITOS:
         async with ctx.typing():
             lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
+        lista = lista + await asyncio.to_thread(_buscar_efeitos_youtube, nome)
         if lista:
             view = discord.ui.View(timeout=120)
             for i, (titulo, url_mp3) in enumerate(lista, 1):
                 botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
                 async def _escolher(interacao, titulo=titulo, url_mp3=url_mp3):
                     await interacao.response.defer()
-                    buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                    buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
                     if buf:
                         await ctx.send(f"🔊 {titulo}", file=discord.File(buf, filename="efeito.mp3"))
                         await interacao.followup.send("Mandei no chat ✅", ephemeral=True)
@@ -9241,7 +9282,7 @@ async def efeito_cmd(ctx, *, nome: str = ""):
             texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
             arquivos = []
             for i, (_titulo, url_mp3) in enumerate(lista, 1):
-                buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
                 if buf:
                     arquivos.append(discord.File(buf, filename=f"{i}-efeito.mp3"))
             try:
@@ -9905,13 +9946,14 @@ async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
     if nome and not nome.lower().startswith("yt ") and nome.lower() not in EFEITOS and not _termo_adulto(nome):
         await interaction.response.defer(ephemeral=True, thinking=True)
         lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
+        lista = lista + await asyncio.to_thread(_buscar_efeitos_youtube, nome)
         if lista:
             view = discord.ui.View(timeout=120)
             for i, (titulo, url_mp3) in enumerate(lista, 1):
                 botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
                 async def _escolher(inter2, titulo=titulo, url_mp3=url_mp3):
                     await inter2.response.defer(ephemeral=True)
-                    buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                    buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
                     if buf:
                         await interaction.channel.send(f"🔊 {titulo}", file=discord.File(buf, filename="efeito.mp3"))
                         await inter2.followup.send("Mandei no chat ✅", ephemeral=True)
@@ -9921,7 +9963,7 @@ async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
                 view.add_item(botao)
             arquivos = []
             for i, (_titulo, url_mp3) in enumerate(lista, 1):
-                buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
                 if buf:
                     arquivos.append(discord.File(buf, filename=f"{i}-efeito.mp3"))
             texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
