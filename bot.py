@@ -8335,6 +8335,57 @@ async def on_message(message):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
         return
 
+    if re.search(r"copia(r)?\s+(o\s+)?estilo|estilo\s+(desse|deste|da foto)", _normalizar_texto(message.content)):
+        if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
+            await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
+            return
+        fotos = [a for a in message.attachments if (a.content_type or "").startswith("image/")]
+        if not fotos:
+            await message.channel.send("Manda a foto do servidor junto com 'copia esse estilo' que eu leio os chats/categorias/cargos da foto 📸")
+            return
+        await message.channel.send("Lendo a foto e copiando o estilo... ⏳")
+        try:
+            dados_foto = await fotos[0].read()
+            prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis e nomes exatos como aparecem. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[\"nome\"]}],\"canais_sem_categoria\":[\"nome\"],\"cargos\":[\"nome\"]}. Não invente o que não aparece.")
+            def _chamar_estilo(modelo):
+                return modelo.generate_content([prompt_estilo, {"mime_type": fotos[0].content_type, "data": dados_foto}]).text
+            texto_estilo = await asyncio.to_thread(_gerar_com_fallback, _chamar_estilo)
+            m_json = re.search(r"\{.*\}", texto_estilo or "", re.S)
+            estrutura = json.loads(m_json.group(0)) if m_json else {}
+        except Exception as erro:
+            await message.channel.send(f"Não consegui ler a foto: {erro}")
+            return
+        feitos = {"categorias": 0, "canais": 0, "cargos": 0}
+        for nome_cargo in estrutura.get("cargos", [])[:50]:
+            if nome_cargo and not _achar_cargo(message.guild, str(nome_cargo)):
+                try:
+                    await message.guild.create_role(name=str(nome_cargo)[:100], reason=f"Estilo de foto pedido por {message.author}")
+                    feitos["cargos"] += 1
+                except Exception: pass
+        for cat_item in estrutura.get("categorias", [])[:50]:
+            nome_cat = str(cat_item.get("nome") or "").strip()
+            if not nome_cat:
+                continue
+            cat = _achar_categoria(message.guild, nome_cat)
+            if cat is None and len(message.guild.channels) < 500:
+                try:
+                    cat = await message.guild.create_category(nome_cat[:100], reason=f"Estilo de foto pedido por {message.author}")
+                    feitos["categorias"] += 1
+                except Exception: cat = None
+            for nome_canal in cat_item.get("canais", [])[:50]:
+                if nome_canal and not _achar_canal(message.guild, str(nome_canal)) and len(message.guild.channels) < 500:
+                    try:
+                        await message.guild.create_text_channel(str(nome_canal)[:100], category=cat, reason=f"Estilo de foto pedido por {message.author}")
+                        feitos["canais"] += 1
+                    except Exception: pass
+        for nome_canal in estrutura.get("canais_sem_categoria", [])[:50]:
+            if nome_canal and not _achar_canal(message.guild, str(nome_canal)) and len(message.guild.channels) < 500:
+                try:
+                    await message.guild.create_text_channel(str(nome_canal)[:100], reason=f"Estilo de foto pedido por {message.author}")
+                    feitos["canais"] += 1
+                except Exception: pass
+        await message.channel.send(f"✅ Estilo copiado da foto: {feitos['categorias']} categoria(s), {feitos['canais']} chat(s) e {feitos['cargos']} cargo(s) novos (os que já existiam ficaram).")
+        return
     _texto_parar = _normalizar_texto(message.content)
     if re.search(r"\b(para|parar|cancela|cancelar|stop)\b", _texto_parar) and any(p in _texto_parar for p in ("acao", "isso", "criar", "apagar", "organizar")) or _texto_parar.strip("!. ") in ("para", "parar", "cancela", "stop"):
         if message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels:
