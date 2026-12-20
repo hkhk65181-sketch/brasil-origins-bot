@@ -2791,7 +2791,24 @@ def _baixar_youtube_url(url):
             buf = io.BytesIO(open(caminho, "rb").read()); buf.seek(0); return buf
     except Exception as erro:
         print(f"Erro baixar YouTube: {erro}")
-        return None
+    # Fallback: instancias publicas cobalt (SnapTube nao tem API pra bot)
+    import io, json, urllib.request
+    for base in ("https://cobalt-api.kwiatekmiki.com", "https://api.cobalt.blackcat.sweeux.org", "https://cobalt.catterall.sh", "https://lime.clxxped.lol", "https://cobaltapi.squair.xyz"):
+        try:
+            req = urllib.request.Request(base + "/", data=json.dumps({"url": url, "downloadMode": "audio", "audioFormat": "mp3"}).encode(), headers={"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=25) as r:
+                dados = json.loads(r.read().decode())
+            link = dados.get("url")
+            if not link:
+                continue
+            req2 = urllib.request.Request(link, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req2, timeout=60) as r:
+                conteudo = r.read(24 * 1024 * 1024 + 1)
+            if 0 < len(conteudo) <= 24 * 1024 * 1024:
+                buf = io.BytesIO(conteudo); buf.seek(0); return buf
+        except Exception as erro:
+            print(f"Cobalt {base}: {erro}")
+    return None
 
 
 def _baixar_efeito_web(url):
