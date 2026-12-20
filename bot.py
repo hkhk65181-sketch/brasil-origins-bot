@@ -8374,7 +8374,7 @@ async def on_message(message):
         await message.channel.send(f"Lendo {len(fotos)} foto(s) e copiando o estilo... ⏳")
         try:
             dados_fotos = [(f.content_type, await f.read()) for f in fotos[:10]]
-            prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis e nomes exatos como aparecem. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[\"nome\"]}],\"canais_sem_categoria\":[\"nome\"],\"cargos\":[\"nome\"]}. Não invente o que não aparece.")
+            prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis e nomes exatos como aparecem. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[\"nome\"]}],\"canais_sem_categoria\":[\"nome\"],\"cargos\":[\"nome\"]}. Não invente o que não aparece. Copie 100% igual: mesmos emojis, mesmos símbolos, mesma ordem, maiúsculas e espaços dos nomes.")
             def _chamar_estilo(modelo):
                 return modelo.generate_content([prompt_estilo] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_estilo = await asyncio.to_thread(_gerar_com_fallback, _chamar_estilo)
@@ -8383,6 +8383,16 @@ async def on_message(message):
         except Exception as erro:
             await message.channel.send(f"Não consegui ler a foto: {erro}")
             return
+        if "100" in message.content and "confirm" in _normalizar_texto(message.content):
+            nomes_foto = {_normalizar_texto(str(c.get("nome") or "")) for c in estrutura.get("categorias", [])}
+            nomes_foto |= {_normalizar_texto(str(n)) for c in estrutura.get("categorias", []) for n in c.get("canais", [])}
+            nomes_foto |= {_normalizar_texto(str(n)) for n in estrutura.get("canais_sem_categoria", [])}
+            for canal in list(message.guild.channels):
+                if canal.id == message.channel.id or canal.name in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME):
+                    continue
+                if _normalizar_texto(canal.name) not in nomes_foto:
+                    try: await canal.delete(reason=f"Cópia 100% da foto pedida por {message.author}")
+                    except Exception: pass
         feitos = {"categorias": 0, "canais": 0, "cargos": 0}
         for nome_cargo in estrutura.get("cargos", [])[:50]:
             if nome_cargo and not _achar_cargo(message.guild, str(nome_cargo)):
