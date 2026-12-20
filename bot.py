@@ -2834,7 +2834,7 @@ def _baixar_spotify_link(url):
             titulo = json.loads(r.read().decode()).get("title") or ""
         # oEmbed so da o nome da musica; artista vem do titulo da pagina
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(url.split("?")[0], headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=15) as r:
                 pagina = r.read().decode(errors="ignore")
             import html as _html, re as _re
@@ -2866,7 +2866,7 @@ def _baixar_efeito_web(url):
     """Baixa o MP3 do efeito (máx. 5 MB) e devolve BytesIO, ou None."""
     import io, urllib.request
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(url.split("?")[0], headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=20) as resp:
             dados = resp.read(5 * 1024 * 1024 + 1)
         if len(dados) > 5 * 1024 * 1024:
