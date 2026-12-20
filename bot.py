@@ -2832,6 +2832,19 @@ def _baixar_spotify_link(url):
         req = urllib.request.Request(f"https://open.spotify.com/oembed?url={urllib.parse.quote(url)}", headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=15) as r:
             titulo = json.loads(r.read().decode()).get("title") or ""
+        # oEmbed so da o nome da musica; artista vem do titulo da pagina
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                pagina = r.read().decode(errors="ignore")
+            import html as _html, re as _re
+            m = _re.search(r"<title>([^<]+)</title>", pagina)
+            if m:
+                completo = _html.unescape(m.group(1)).replace(" - song and lyrics by ", " ").replace(" | Spotify", "").strip()
+                if completo:
+                    titulo = completo
+        except Exception:
+            pass
         if not titulo:
             return None, None, "Não consegui ler esse link do Spotify 🙂"
         import yt_dlp
