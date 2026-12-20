@@ -9821,6 +9821,34 @@ async def slash_tom(interaction: discord.Interaction, nome: Literal["grave", "no
 @bot.tree.command(name="efeito", description="Manda um efeito sonoro — pronto, da web ou do YouTube")
 @discord.app_commands.describe(nome="Nome")
 async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
+    nome = (nome or "").strip()
+    if nome and not nome.lower().startswith("yt ") and nome.lower() not in EFEITOS and not _termo_adulto(nome):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
+        if lista:
+            view = discord.ui.View(timeout=120)
+            for i, (titulo, url_mp3) in enumerate(lista, 1):
+                botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
+                async def _escolher(inter2, titulo=titulo, url_mp3=url_mp3):
+                    await inter2.response.defer(ephemeral=True)
+                    buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                    if buf:
+                        await interaction.channel.send(f"🔊 {titulo}", file=discord.File(buf, filename="efeito.mp3"))
+                        await inter2.followup.send("Mandei no chat ✅", ephemeral=True)
+                    else:
+                        await inter2.followup.send("Não consegui baixar esse áudio 🙂", ephemeral=True)
+                botao.callback = _escolher
+                view.add_item(botao)
+            arquivos = []
+            for i, (_titulo, url_mp3) in enumerate(lista, 1):
+                buf = await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                if buf:
+                    arquivos.append(discord.File(buf, filename=f"{i}-efeito.mp3"))
+            texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
+            await interaction.followup.send(f"🔊 Áudios de **{nome}** — só você vê essa lista. Ouve e clica no número:\n{texto_lista}", view=view, files=arquivos or None, ephemeral=True)
+            return
+        await interaction.followup.send(f"Não achei efeito de '{nome}' 🙂", ephemeral=True)
+        return
     await _executar_comando_slash(interaction, "efeito", nome=nome)
 
 @bot.tree.command(name="google", description="Pesquisa na web e manda os 3 primeiros resultados")
