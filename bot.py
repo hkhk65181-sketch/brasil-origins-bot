@@ -670,6 +670,12 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m and "id do cargo" not in m.group(1).lower():
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+))?$", texto, re.I)
+    if m:
+        return {"acao": "apagar_canais_massa", "quantidade": int(m.group(1) or 0), "nome": limpa(m.group(2) or "")}
+    m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "apagar_canais_massa", "quantidade": 0, "nome": limpa(m.group(1))}
     m = re.search(r"\b(?:cria|criar|faz|fazer)\s+(\d+)\s+(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(.+))?$", texto, re.I)
     if m:
         return {"acao": "criar_canais_massa", "quantidade": int(m.group(1)), "nome": limpa(m.group(2) or "chat")}
@@ -1170,6 +1176,39 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             setattr(overwrite, perm, dar)
             await canal.set_permissions(cargo, overwrite=overwrite)
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
+        if acao == "apagar_canais_massa":
+            qtd = int(pedido.get("quantidade") or 0)
+            manter = None
+            if nome:
+                manter = canal_do_pedido()
+                if manter is None:
+                    chave = _chave_nome_discord(nome)
+                    cands = [c for c in guild.text_channels if chave and chave in _chave_nome_discord(c.name)]
+                    manter = cands[0] if len(cands) == 1 else None
+                if manter is None:
+                    return f"Não achei o chat {nome} pra deixar. Não apaguei nada."
+            protegidos = {CANAL_MEMORIA_NOME, "backup-do-bot"}
+            alvos = [c for c in guild.text_channels if c.name not in protegidos and (manter is None or c.id != manter.id) and not c.name.startswith("ticket-")]
+            if qtd:
+                alvos = alvos[:qtd]
+            if not alvos:
+                return "Não tem chat pra apagar."
+            async def _apagar_massa():
+                feitos = 0
+                for c in alvos:
+                    try:
+                        await c.delete(reason=f"Apagar em massa pedido por {autor}")
+                        feitos += 1
+                    except Exception:
+                        pass
+                    if feitos and feitos % 25 == 0 and canal_atual is not None and canal_atual.id != c.id:
+                        try: await canal_atual.send(f"Apagando chats... {feitos}/{len(alvos)} ⏳")
+                        except Exception: pass
+                if canal_atual is not None and canal_atual not in alvos:
+                    try: await canal_atual.send(f"✅ Apaguei {feitos} chat(s)." + (f" Deixei o {manter.mention}." if manter else ""))
+                    except Exception: pass
+            asyncio.create_task(_apagar_massa())
+            return f"Apagando {len(alvos)} chat(s)..." + (f" Vou deixar o {manter.mention}." if manter else "") + " ⏳"
         if acao == "criar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
             base = (nome or "chat").lower().replace(" ", "-")[:80]
