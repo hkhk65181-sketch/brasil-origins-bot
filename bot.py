@@ -2767,6 +2767,19 @@ def _baixar_youtube_link(url):
         if duracao > 1800:
             return None, None, f"Esse vídeo tem {duracao // 60} min — o limite pra virar áudio é 30 min 🙂"
         buf = _baixar_youtube_url(url)
+        if not buf and titulo:
+            # Video bloqueado: tenta outro upload do mesmo titulo
+            try:
+                with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20, "noplaylist": True, "extract_flat": True}) as ydl:
+                    busca = ydl.extract_info(f"ytsearch5:{titulo}", download=False)
+                for entrada in (busca or {}).get("entries") or []:
+                    vid = (entrada or {}).get("id")
+                    if vid and vid not in url:
+                        buf = _baixar_youtube_url(f"https://youtu.be/{vid}")
+                        if buf:
+                            break
+            except Exception as erro:
+                print(f"Erro busca alternativa YouTube: {erro}")
         if not buf:
             return None, None, "Não consegui transformar esse link em áudio (pode ser grande demais, privado ou bloqueado) 🙂"
         return buf, "audio-youtube.m4a", None
