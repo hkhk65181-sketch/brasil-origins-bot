@@ -9261,6 +9261,14 @@ async def efeito_cmd(ctx, *, nome: str = ""):
         if not nome:
             await ctx.send("Escreve o que você quer, ex: `!efeito yt tiro`")
             return
+    if "youtube.com" in nome or "youtu.be" in nome:
+        async with ctx.typing():
+            buf = await asyncio.to_thread(_baixar_youtube_url, nome.strip())
+        if buf:
+            await ctx.send("🔊 Áudio do YouTube", file=discord.File(buf, filename="audio-youtube.m4a"))
+        else:
+            await ctx.send("Não consegui transformar esse link em áudio 🙂")
+        return
     if not so_youtube and nome.lower() not in EFEITOS:
         async with ctx.typing():
             lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
@@ -9943,6 +9951,14 @@ async def slash_tom(interaction: discord.Interaction, nome: Literal["grave", "no
 @discord.app_commands.describe(nome="Nome")
 async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
     nome = (nome or "").strip()
+    if "youtube.com" in nome or "youtu.be" in nome:
+        await interaction.response.defer(thinking=True)
+        buf = await asyncio.to_thread(_baixar_youtube_url, nome)
+        if buf:
+            await interaction.followup.send("🔊 Áudio do YouTube", file=discord.File(buf, filename="audio-youtube.m4a"))
+        else:
+            await interaction.followup.send("Não consegui transformar esse link em áudio 🙂", ephemeral=True)
+        return
     if nome and not nome.lower().startswith("yt ") and nome.lower() not in EFEITOS and not _termo_adulto(nome):
         await interaction.response.defer(ephemeral=True, thinking=True)
         lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
