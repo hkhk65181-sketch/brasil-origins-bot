@@ -690,9 +690,12 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+?)(?:\s+confirm\w*)?$", texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": 0, "nome": limpa(m.group(1))}
-    m = re.search(r"\b(?:cria|criar|faz|fazer)\s+(\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(.+))?$", texto, re.I)
+    m = re.search(r"\b(?:cria|criar|faz|fazer)\s+(?:o\s+)?(\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(.+))?$", texto, re.I)
     if m:
-        return {"acao": "criar_canais_massa", "quantidade": int(m.group(1)), "nome": limpa(m.group(2) or "chat")}
+        # "máximos/todos" = encher até o teto do Discord (500); o executor
+        # já corta pro espaço livre. int("máximos") derrubava o bot.
+        qtd = int(m.group(1)) if m.group(1).isdigit() else 500
+        return {"acao": "criar_canais_massa", "quantidade": qtd, "nome": limpa(m.group(2) or "chat")}
     m = re.search(r"\b(?:d[aá]|da|de|dê)\s+acesso\s+(?:ao|do|a)\s+(?:chat|canal)\s+(.+?)\s+(?:para|pro|pra)\s+(?:o\s+)?(.+)$", texto, re.I)
     if m:
         return {"acao": "acesso_canal", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
