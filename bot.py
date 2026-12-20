@@ -8110,7 +8110,7 @@ async def on_message(message):
         elif texto_dm.startswith("!"):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂 (o dono pode usar `!setup` aqui no privado)")
         return
-    if message.guild.id != 1532107539280564335:
+    if message.guild.id != 1532107539280564335 and message.guild.owner_id != 813942802341560332:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
         return
