@@ -2938,8 +2938,8 @@ def _baixar_youtube_url_motivo(url):
 
 
 def _baixar_youtube_url(url):
-    buf, _ext, _motivo = _baixar_youtube_url_motivo(url)
-    return buf
+    buf, ext, _motivo = _baixar_youtube_url_motivo(url)
+    return buf, (ext or "mp3")
 
 
 def _baixar_spotify_link(url):
@@ -9494,9 +9494,9 @@ async def efeito_cmd(ctx, *, nome: str = ""):
                 botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
                 async def _escolher(interacao, titulo=titulo, url_mp3=url_mp3):
                     await interacao.response.defer()
-                    buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                    buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
                     if buf:
-                        await ctx.send(f"🔊 {titulo}", file=discord.File(buf, filename="efeito.mp3"))
+                        await ctx.send(f"🔊 {titulo}", file=discord.File(buf, filename=f"efeito.{ext}"))
                         await interacao.followup.send("Mandei no chat ✅", ephemeral=True)
                     else:
                         await interacao.followup.send("Não consegui baixar esse áudio 🙂", ephemeral=True)
@@ -9505,9 +9505,9 @@ async def efeito_cmd(ctx, *, nome: str = ""):
             texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
             arquivos = []
             for i, (_titulo, url_mp3) in enumerate(lista, 1):
-                buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
                 if buf:
-                    arquivos.append(discord.File(buf, filename=f"{i}-efeito.mp3"))
+                    arquivos.append(discord.File(buf, filename=f"{i}-efeito.{ext}"))
             try:
                 await ctx.author.send(f"🔊 Áudios de **{nome}** — ouve os áudios abaixo e clica no número pra escolher:\n{texto_lista}", view=view, files=arquivos or None)
                 await ctx.send(f"{ctx.author.mention} te mandei a lista de áudios no privado 📩")
@@ -10193,9 +10193,9 @@ async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
                 botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
                 async def _escolher(inter2, titulo=titulo, url_mp3=url_mp3):
                     await inter2.response.defer(ephemeral=True)
-                    buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                    buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
                     if buf:
-                        await interaction.channel.send(f"🔊 {titulo}", file=discord.File(buf, filename="efeito.mp3"))
+                        await interaction.channel.send(f"🔊 {titulo}", file=discord.File(buf, filename=f"efeito.{ext}"))
                         await inter2.followup.send("Mandei no chat ✅", ephemeral=True)
                     else:
                         await inter2.followup.send("Não consegui baixar esse áudio 🙂", ephemeral=True)
@@ -10203,9 +10203,9 @@ async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
                 view.add_item(botao)
             arquivos = []
             for i, (_titulo, url_mp3) in enumerate(lista, 1):
-                buf = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else await asyncio.to_thread(_baixar_efeito_web, url_mp3)
+                buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
                 if buf:
-                    arquivos.append(discord.File(buf, filename=f"{i}-efeito.mp3"))
+                    arquivos.append(discord.File(buf, filename=f"{i}-efeito.{ext}"))
             texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
             await interaction.followup.send(f"🔊 Áudios de **{nome}** — só você vê essa lista. Ouve e clica no número:\n{texto_lista}", view=view, files=arquivos or None, ephemeral=True)
             return
