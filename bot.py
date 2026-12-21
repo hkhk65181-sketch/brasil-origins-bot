@@ -1973,6 +1973,35 @@ def _pediu_download_app(texto):
     if re.search(r"\b(app|aplicativo)\b[^.!?]{0,30}\b(download|baixar|baixa|link|instalar)\b", t):
         return True
     return bool(re.search(r"\b(manda|passa|envia)\s+(o\s+)?download\b", t))
+
+
+def _texto_tutorial_login():
+    return (
+        "🎮 **Tutorial: como fazer login e entrar no Brasil Origins**\n"
+        f"**1.** Cria tua conta no site {SITE} na aba **👤 Conta**, com o **nick do Minecraft** + uma senha da conta do site "
+        "(não é a senha da Microsoft/Xbox, e não passa essa senha pra ninguém).\n"
+        f"**2.** Entra no servidor Minecraft Bedrock: IP `{SERVIDOR_IP}` porta `{SERVIDOR_PORTA}`.\n"
+        "**3.** Na primeira vez aparece um **código de 6 caracteres no jogo**: volta na tua conta no site (com o mesmo nick) "
+        "e confirma o código no card **🎮 Entrar no servidor**.\n"
+        "**4.** Nas próximas vezes entra direto. Se pedir de novo, usa `/login` no jogo: abre a telinha da senha da conta, "
+        "ou gera um código pra confirmar no site 🙂"
+    )
+
+
+def _pediu_tutorial_login(texto):
+    """Pedido falando normal do tutorial de login, sem precisar de comando."""
+    t = _normalizar_texto(texto or "")
+    if re.search(r"\bnao consigo\b[^.!?]{0,25}\b(entrar|logar|fazer login|login)\b", t):
+        return True
+    if re.search(r"\b(como|tutorial|ensina|explica|manda|passa)\b[^.!?]{0,25}\b(login|logar|loga)\b", t):
+        return True
+    if re.search(r"\b(como|tutorial|ensina|explica)\b[^.!?]{0,25}\b(entrar|entra)\b[^.!?]{0,20}\b(servidor|minecraft|brasil origins|bosmp)\b", t):
+        return True
+    if re.search(r"\b(manda|passa|envia)\b[^.!?]{0,15}\btutorial\b", t):
+        return True
+    return bool(re.search(r"^\s*(tutorial( de)? login|como (faz|fazer|faco) login)\s*[?!.]*\s*$", t))
+
+
 CONVITE_DISCORD = "https://discord.gg/sT9xtzjyUD"
 
 
@@ -4703,6 +4732,7 @@ def texto_ajuda():
         "**Comandos do Brasil Origins**\n"
         "`!ip` — IP e porta do servidor\n"
         "`!site` — site do servidor | `!app` — baixar o aplicativo\n"
+        "`!login` — tutorial de como fazer login e entrar no servidor\n"
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
         "`!ia <pergunta>` — pergunta para a IA do bot\n"
@@ -4786,6 +4816,7 @@ WIKI_CATEGORIAS = [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "app", "uso": "!app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": False},
+        {"nome": "login", "uso": "!login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": False},
         {"nome": "discord", "uso": "!discord", "desc": "Manda o convite do Discord", "quem": "Todo mundo", "slash": True},
         {"nome": "regras", "uso": "!regras", "desc": "Mostra as regras básicas do servidor", "quem": "Todo mundo", "slash": True},
         {"nome": "player", "uso": "!player <nick>", "desc": "Mostra as infos de um player (vale parte do nome, ex: lotuz)", "quem": "Todo mundo", "slash": True},
@@ -4930,7 +4961,7 @@ def _wiki_achar_comando(nome):
 
 
 def _wiki_detalhe(e):
-    slash = f"Também com `/`: `/{e['nome']}`"
+    slash = f"Também com `/`: `/{e['nome']}`" if e.get("slash", True) else "Só com `!` (sem versão `/`)"
     return (
         f"**📖 Wiki — `!{e['nome']}`**\n"
         f"{e['desc']}\n"
@@ -4945,7 +4976,7 @@ def _wiki_categoria(chave):
         if c == chave:
             linhas = [f"**📖 Wiki — {titulo} ({len(entradas)} comandos)**"]
             for e in entradas:
-                linhas.append(f"`!{e['nome']}` / `/{e['nome']}` — {e['desc']}")
+                linhas.append(f"`!{e['nome']}`" + (f" / `/{e['nome']}`" if e.get("slash", True) else "") + f" — {e['desc']}")
             linhas.append("Detalhes de um comando: `!wiki <comando>` — ex: `!wiki daily`")
             return "\n".join(linhas)
     return ""
@@ -5025,6 +5056,12 @@ async def site(ctx):
 async def app_cmd(ctx):
     """!app / !aplicativo / !download — link pra baixar o aplicativo."""
     await ctx.send(_texto_download_app(), allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
+
+
+@bot.command(name="login", aliases=["tutorial"])
+async def tutorial_login_cmd(ctx):
+    """!login / !tutorial — tutorial de como fazer login e entrar no servidor."""
+    await ctx.send(_texto_tutorial_login(), allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
 
 
 @bot.command(name="discord")
@@ -8620,7 +8657,11 @@ async def executar_comando_natural(message, pergunta):
     """Entende pedido falando normal e usa o comando, sem precisar de !."""
     texto = _normalizar_texto(pergunta)
     mapa = [
-        (("qual o ip", "manda o ip", "ip do servidor", "como entra no servidor"), "ip"),
+        (("como faz login", "como fazer login", "como faco login", "tutorial login",
+          "tutorial de login", "manda tutorial", "como entrar no servidor",
+          "como entra no servidor", "nao consigo entrar", "nao consigo logar",
+          "nao consigo fazer login", "como logar", "como loga"), "login"),
+        (("qual o ip", "manda o ip", "ip do servidor"), "ip"),
         (("manda o site", "qual o site", "link do site"), "site"),
         (("download do aplicativo", "download do app", "manda download", "quero baixar o app",
           "quero baixar o aplicativo", "link do aplicativo", "link do app",
@@ -8739,6 +8780,14 @@ async def on_message(message):
     if message.guild.id != 1532107539280564335 and message.guild.owner_id != 813942802341560332:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        return
+
+    # Pedido do tutorial de login falando normal, antes da IA.
+    if not message.content.strip().startswith("!") and _pediu_tutorial_login(message.content):
+        await message.channel.send(
+            _texto_tutorial_login(),
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
+        )
         return
 
     # Pedido do download do aplicativo falando normal, antes da IA.
