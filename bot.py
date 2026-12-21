@@ -2681,7 +2681,7 @@ def _buscar_efeito_web(termo):
     try:
         url = "https://www.myinstants.com/en/search/?name=" + urllib.parse.quote_plus(termo)
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             html = resp.read().decode("utf-8", "ignore")
         padrao = re.compile(r"play\('([^']+\.mp3)'[^>]*>.*?<a[^>]*class=\"instant-link[^>]*>([^<]+)<", re.DOTALL)
         resultados = [(c, t.strip()) for c, t in padrao.findall(html)]
@@ -2711,7 +2711,7 @@ def _buscar_efeitos_web(termo, limite=5):
     try:
         url = "https://www.myinstants.com/en/search/?name=" + urllib.parse.quote_plus(termo)
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             html = resp.read().decode("utf-8", "ignore")
         padrao = re.compile(r"play\('([^']+\.mp3)'[^>]*>.*?<a[^>]*class=\"instant-link[^>]*>([^<]+)<", re.DOTALL)
         achados = []
@@ -2730,10 +2730,52 @@ def _buscar_efeitos_web(termo, limite=5):
         return []
 
 
+# Clientes que ainda liberam formato sem login na maioria dos videos.
+# ios/android/web sozinhos passaram a dar "format is not available" /
+# "sign in to confirm you're not a bot" no servidor do bot (2026-12-21).
+_YT_PLAYER_CLIENTS = ["android", "ios", "android_vr", "web_safari"]
+
+
+def _yt_opcoes(**extra):
+    """Opcoes do yt-dlp pra efeito: timeout curto e sem retry, pra falhar
+    rapido e cair no codigo do celular em vez de travar minutos."""
+    opcoes = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "socket_timeout": 8,
+        "noplaylist": True,
+        "retries": 0,
+        "fragment_retries": 0,
+        "extractor_retries": 0,
+        "extractor_args": {"youtube": {"player_client": list(_YT_PLAYER_CLIENTS)}},
+    }
+    opcoes.update(extra)
+    return opcoes
+
+
+def _yt_motivo(erro):
+    """Traduz o erro do yt-dlp pra mensagem clara, ou None se nao souber."""
+    texto = str(erro or "").lower()
+    if any(t in texto for t in ("sign in to confirm", "not a bot", "login_required", "faca login", "faça login", "http error 403")):
+        return "O YouTube bloqueou o download pelo servidor do bot (pediu login / achou que é robô) 🙂"
+    if "format is not available" in texto or "no video formats" in texto:
+        return "O YouTube não liberou um formato de áudio desse vídeo pro servidor do bot 🙂"
+    if "drm" in texto:
+        return "Esse vídeo é protegido (DRM) e o YouTube não deixa baixar 🙂"
+    if "max-filesize" in texto or "larger than" in texto:
+        return "Esse áudio passa de 24 MB, grande demais pra mandar aqui 🙂"
+    if "private video" in texto or "video unavailable" in texto or "video is unavailable" in texto or "removed" in texto:
+        return "Esse vídeo tá privado ou indisponível 🙂"
+    if any(t in texto for t in ("age-restricted", "age restricted", "confirm your age", "inappropriate for some users")):
+        return "Esse vídeo pede confirmação de idade e o YouTube não deixa baixar 🙂"
+    return None
+
+
 def _buscar_efeitos_youtube(termo, limite=3):
     try:
         import yt_dlp
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20}) as ydl:
+        with yt_dlp.YoutubeDL(_yt_opcoes(extract_flat=True)) as ydl:
             resultado = ydl.extract_info(f"ytsearch{limite+2}:efeito sonoro {termo}", download=False)
         achados = []
         for e in (resultado or {}).get("entries") or []:
@@ -2809,7 +2851,7 @@ async def _loop_efeito_celular():
                 canal = bot.get_channel(item["canal_id"])
                 _efeito_codigos.pop(codigo, None)
                 await asyncio.to_thread(_efeito_http, "POST", "/api/efeito/apagar", {"code": codigo})
-                if canal and 0 < len(conteudo) <= 8 * 1024 * 1024:
+                if canal and 0 < len(conteudo) <= 24 * 1024 * 1024:
                     await canal.send(
                         f"🔊 {titulo} (baixado pelo celular de <@{item['autor_id']}>)",
                         file=discord.File(io.BytesIO(conteudo), filename="efeito-celular.m4a"),
@@ -2823,10 +2865,10 @@ def _baixar_youtube_link(url):
     """Link do YouTube mandado pelo player: confere titulo/duracao ANTES de
     baixar. Devolve (BytesIO, nome_arquivo, None) ou (None, None, motivo).
     Sem isso, link +18 passava (o filtro so olhava o texto do comando, que
-    e a URL) e video longo falhava sem explicar (teto de 8 MB)."""
+    e a URL) e video longo falhava sem explicar (teto de 24 MB / 1 hora)."""
     try:
         import yt_dlp
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20, "noplaylist": True}) as ydl:
+        with yt_dlp.YoutubeDL(_yt_opcoes()) as ydl:
             info = ydl.extract_info(url, download=False)
         titulo = (info or {}).get("title") or ""
         if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
@@ -2834,62 +2876,70 @@ def _baixar_youtube_link(url):
         duracao = (info or {}).get("duration") or 0
         if duracao > 3600:
             return None, None, f"Esse vídeo tem {duracao // 60} min — o limite pra virar áudio é 1 hora 🙂"
-        buf = _baixar_youtube_url(url)
-        if not buf and titulo:
-            # Video bloqueado: tenta outro upload do mesmo titulo
+        buf, ext, motivo = _baixar_youtube_url_motivo(url)
+        # Bloqueio por IP (login/403): outro upload cai no mesmo bloqueio,
+        # entao nem tenta e ja gera o codigo do celular.
+        if not buf and titulo and "bloqueou o download" not in (motivo or ""):
+            # Video bloqueado: no maximo 2 uploads alternativos do mesmo
+            # titulo, depois desiste e o chamador gera o codigo do celular.
             try:
-                with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20, "noplaylist": True, "extract_flat": True}) as ydl:
-                    busca = ydl.extract_info(f"ytsearch5:{titulo}", download=False)
+                with yt_dlp.YoutubeDL(_yt_opcoes(extract_flat=True)) as ydl:
+                    busca = ydl.extract_info(f"ytsearch3:{titulo}", download=False)
+                tentados = 0
                 for entrada in (busca or {}).get("entries") or []:
                     vid = (entrada or {}).get("id")
-                    if vid and vid not in url:
-                        buf = _baixar_youtube_url(f"https://youtu.be/{vid}")
-                        if buf:
-                            break
+                    if not vid or vid in url or tentados >= 2:
+                        continue
+                    tentados += 1
+                    buf, ext, _motivo_alt = _baixar_youtube_url_motivo(f"https://youtu.be/{vid}")
+                    if buf:
+                        break
             except Exception as erro:
                 print(f"Erro busca alternativa YouTube: {erro}")
         if not buf:
-            return None, None, "Não consegui transformar esse link em áudio (pode ser grande demais, privado ou bloqueado) 🙂"
-        return buf, "audio-youtube.m4a", None
+            return None, None, motivo or "Não consegui transformar esse link em áudio (pode ser grande demais, privado ou bloqueado) 🙂"
+        return buf, f"audio-youtube.{ext}", None
     except Exception as erro:
         print(f"Erro link YouTube: {erro}")
-        return None, None, "Não consegui transformar esse link em áudio 🙂"
+        return None, None, _yt_motivo(erro) or "Não consegui transformar esse link em áudio 🙂"
 
 
-def _baixar_youtube_url(url):
+def _baixar_youtube_url_motivo(url):
+    """Baixa o audio do YouTube. Devolve (BytesIO, ext, None) ou
+    (None, None, motivo). Falha rapido: sem retry e sem fallback morto,
+    quem chama gera o codigo do celular na hora."""
     import io, os, tempfile
     try:
         import yt_dlp
         with tempfile.TemporaryDirectory() as tmp:
-            opcoes = {"format": "bestaudio[ext=m4a]/bestaudio/best", "outtmpl": os.path.join(tmp, "audio.%(ext)s"), "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 20, "max_filesize": 24 * 1024 * 1024, "extractor_args": {"youtube": {"player_client": ["ios", "android", "web"]}}}
+            opcoes = _yt_opcoes(
+                format="bestaudio/best",
+                outtmpl=os.path.join(tmp, "audio.%(ext)s"),
+                max_filesize=24 * 1024 * 1024,
+            )
             with yt_dlp.YoutubeDL(opcoes) as ydl:
                 info = ydl.extract_info(url, download=True)
             caminho = ((info or {}).get("requested_downloads") or [{}])[0].get("filepath")
             if not caminho or not os.path.isfile(caminho):
                 arqs = [os.path.join(tmp, f) for f in os.listdir(tmp) if not f.endswith((".part", ".ytdl"))]
-                if not arqs: return None
+                if not arqs:
+                    return None, None, None
                 caminho = arqs[0]
-            buf = io.BytesIO(open(caminho, "rb").read()); buf.seek(0); return buf
+            ext = os.path.splitext(caminho)[1].lower().lstrip(".")
+            if ext not in ("m4a", "mp3", "webm", "opus", "ogg", "wav", "mp4"):
+                return None, None, None
+            with open(caminho, "rb") as f:
+                buf = io.BytesIO(f.read())
+            buf.seek(0)
+            return buf, ext, None
     except Exception as erro:
         print(f"Erro baixar YouTube: {erro}")
-    # Fallback: instancias publicas cobalt (SnapTube nao tem API pra bot)
-    import io, json, urllib.request
-    for base in ("https://cobalt-api.kwiatekmiki.com", "https://api.cobalt.blackcat.sweeux.org", "https://cobalt.catterall.sh", "https://lime.clxxped.lol", "https://cobaltapi.squair.xyz"):
-        try:
-            req = urllib.request.Request(base + "/", data=json.dumps({"url": url, "downloadMode": "audio", "audioFormat": "mp3"}).encode(), headers={"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=25) as r:
-                dados = json.loads(r.read().decode())
-            link = dados.get("url")
-            if not link:
-                continue
-            req2 = urllib.request.Request(link, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req2, timeout=60) as r:
-                conteudo = r.read(24 * 1024 * 1024 + 1)
-            if 0 < len(conteudo) <= 24 * 1024 * 1024:
-                buf = io.BytesIO(conteudo); buf.seek(0); return buf
-        except Exception as erro:
-            print(f"Cobalt {base}: {erro}")
-    return None
+        return None, None, _yt_motivo(erro)
+
+
+def _baixar_youtube_url(url):
+    buf, _ext, _motivo = _baixar_youtube_url_motivo(url)
+    return buf
 
 
 def _baixar_spotify_link(url):
@@ -2898,12 +2948,12 @@ def _baixar_spotify_link(url):
     import json, urllib.parse, urllib.request
     try:
         req = urllib.request.Request(f"https://open.spotify.com/oembed?url={urllib.parse.quote(url)}", headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=8) as r:
             titulo = json.loads(r.read().decode()).get("title") or ""
         # oEmbed so da o nome da musica; artista vem do titulo da pagina
         try:
             req = urllib.request.Request(url.split("?")[0], headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=15) as r:
+            with urllib.request.urlopen(req, timeout=8) as r:
                 pagina = r.read().decode(errors="ignore")
             import html as _html, re as _re
             m = _re.search(r"<title>([^<]+)</title>", pagina)
@@ -2916,15 +2966,16 @@ def _baixar_spotify_link(url):
         if not titulo:
             return None, None, "Não consegui ler esse link do Spotify 🙂"
         import yt_dlp
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 20, "noplaylist": True, "extract_flat": True}) as ydl:
+        with yt_dlp.YoutubeDL(_yt_opcoes(extract_flat=True)) as ydl:
             busca = ydl.extract_info(f"ytsearch3:{titulo} audio", download=False)
+        motivo = None
         for entrada in (busca or {}).get("entries") or []:
             vid = (entrada or {}).get("id")
             if vid:
-                buf = _baixar_youtube_url(f"https://youtu.be/{vid}")
+                buf, ext, motivo = _baixar_youtube_url_motivo(f"https://youtu.be/{vid}")
                 if buf:
-                    return buf, "audio-spotify.m4a", None
-        return None, None, "Não achei essa música pra baixar 🙂"
+                    return buf, f"audio-spotify.{ext}", None
+        return None, None, motivo or "Não achei essa música pra baixar 🙂"
     except Exception as erro:
         print(f"Erro Spotify: {erro}")
         return None, None, "Não consegui baixar pelo Spotify 🙂"
@@ -2935,7 +2986,7 @@ def _baixar_efeito_web(url):
     import io, urllib.request
     try:
         req = urllib.request.Request(url.split("?")[0], headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             dados = resp.read(5 * 1024 * 1024 + 1)
         if len(dados) > 5 * 1024 * 1024:
             return None
@@ -2953,19 +3004,14 @@ def _buscar_audio_youtube(termo):
     import io, os, tempfile
     try:
         import yt_dlp
-        consulta = f"ytsearch5:efeito sonoro {termo}"
+        consulta = f"ytsearch3:efeito sonoro {termo}"
         with tempfile.TemporaryDirectory() as tmp:
             caminho = os.path.join(tmp, "audio.%(ext)s")
-            opcoes = {
-                "format": "bestaudio[ext=m4a]/bestaudio/best",
-                "outtmpl": caminho,
-                "noplaylist": True,
-                "quiet": True,
-                "no_warnings": True,
-                "noprogress": True,
-                "socket_timeout": 20,
-                "max_filesize": 8 * 1024 * 1024,
-            }
+            opcoes = _yt_opcoes(
+                format="bestaudio/best",
+                outtmpl=caminho,
+                max_filesize=8 * 1024 * 1024,
+            )
             with yt_dlp.YoutubeDL(opcoes) as ydl:
                 resultado = ydl.extract_info(consulta, download=False)
             entradas = (resultado or {}).get("entries") or []
@@ -2994,7 +3040,7 @@ def _buscar_audio_youtube(termo):
                     return None
                 caminho_final = os.path.join(tmp, arqs[0])
             nome_final = os.path.basename(caminho_final)
-            if os.path.splitext(nome_final)[1].lower() not in (".m4a", ".mp3", ".webm", ".opus", ".ogg", ".wav"):
+            if os.path.splitext(nome_final)[1].lower() not in (".m4a", ".mp3", ".webm", ".opus", ".ogg", ".wav", ".mp4"):
                 return None
             if os.path.getsize(caminho_final) > 8 * 1024 * 1024:
                 return None
