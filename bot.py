@@ -1952,6 +1952,27 @@ def _agendar_snapshot_memoria(delay=5):
 SERVIDOR_IP = "bosmp.bedrock.net.br"
 SERVIDOR_PORTA = "20273"
 SITE = "https://brasilorigins.pages.dev"
+APP_APK = "https://brasilorigins.pages.dev/Brasil-Origins.apk"
+
+
+def _texto_download_app():
+    return (
+        "📱 **Aplicativo do Brasil Origins (Android)**\n"
+        f"⬇️ Baixar/atualizar: {APP_APK}\n"
+        f"🌐 Site: {SITE}\n"
+        "Baixa o APK, abre ele e toca em **Instalar** (se já tiver o app, toca em **Atualizar**). "
+        "Se o Android pedir permissão pra instalar, permite e continua 🙂"
+    )
+
+
+def _pediu_download_app(texto):
+    """Pedido falando normal do download do app, sem precisar de comando."""
+    t = _normalizar_texto(texto or "")
+    if re.search(r"\b(manda|me manda|passa|envia|quero|link|download|baixar|baixa|como baixa|como baixar|como instalo|como instalar|instalar)\b[^.!?]{0,30}\b(app|aplicativo)\b", t):
+        return True
+    if re.search(r"\b(app|aplicativo)\b[^.!?]{0,30}\b(download|baixar|baixa|link|instalar)\b", t):
+        return True
+    return bool(re.search(r"\b(manda|passa|envia)\s+(o\s+)?download\b", t))
 CONVITE_DISCORD = "https://discord.gg/sT9xtzjyUD"
 
 
@@ -2666,68 +2687,85 @@ def _tts_bytes(texto, perfil_nome=None):
         return None
 
 
+def _norm_efeito(texto):
+    import unicodedata
+    texto = unicodedata.normalize("NFKD", (texto or "").lower())
+    return "".join(c for c in texto if not unicodedata.combining(c))
+
+
+def _pontos_pt(titulo, termo):
+    """Pontua o quanto o titulo parece versao em portugues/BR do meme.
+    So ordena: resultado sem sinal de PT continua na lista, atras."""
+    t = " " + _norm_efeito(titulo) + " "
+    pontos = 0
+    for marca, peso in (
+        ("portugues", 40), ("pt-br", 40), ("pt br", 40), ("ptbr", 40),
+        ("dublado", 35), ("dublada", 35), ("dublagem", 35),
+        ("brasileiro", 30), ("brasileira", 30), ("brasil", 25),
+        ("meme br", 25), ("efeito sonoro", 15), ("audio original", 10),
+        ("som do meme", 15), ("meme", 5),
+    ):
+        if marca in t:
+            pontos += peso
+    # Palavras comuns do portugues no titulo
+    for palavra in (" nao ", " voce ", " ja ", " ta ", " pra ", " que ", " do ", " da ", " de ", " som ", " audio "):
+        if palavra in t:
+            pontos += 3
+    if any(c in (titulo or "") for c in "áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ"):
+        pontos += 8
+    # Termo procurado presente no titulo
+    tokens = [w for w in re.findall(r"[a-z0-9]+", _norm_efeito(termo)) if len(w) > 2]
+    if tokens:
+        achados = sum(1 for w in tokens if w in t)
+        pontos += 20 * achados // len(tokens)
+        if achados == 0:
+            pontos -= 30
+    # Sinais de versao em ingles ficam atras, sem excluir
+    for marca in ("english", "sound effect", "meme sound", "dubbed"):
+        if marca in t:
+            pontos -= 15
+    return pontos
+
+
+def _consultas_pt(termo, sufixos):
+    termo = (termo or "").strip()
+    norm = _norm_efeito(termo)
+    if any(m in norm for m in ("portugues", "pt-br", "pt br", "dublado", "dublada", "brasileiro")):
+        return [termo]
+    return [f"{termo} {sufixo}" for sufixo in sufixos] + [termo]
+
+
 def _buscar_efeito_web(termo):
-    """Pesquisa efeito sonoro no MyInstants e devolve (titulo, url_mp3) do
-    primeiro resultado limpo, ou None. Prefere resultado cujo título contenha
-    o termo pesquisado (o site às vezes traz um som aleatório primeiro).
-    Conteúdo adulto é sempre pulado; palavrão só passa se o modo xingar
-    estiver ligado."""
-    import re, unicodedata, urllib.parse, urllib.request
-
-    def _normalizar(texto):
-        texto = unicodedata.normalize("NFKD", (texto or "").lower())
-        return "".join(c for c in texto if not unicodedata.combining(c))
-
-    try:
-        url = "https://www.myinstants.com/en/search/?name=" + urllib.parse.quote_plus(termo)
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            html = resp.read().decode("utf-8", "ignore")
-        padrao = re.compile(r"play\('([^']+\.mp3)'[^>]*>.*?<a[^>]*class=\"instant-link[^>]*>([^<]+)<", re.DOTALL)
-        resultados = [(c, t.strip()) for c, t in padrao.findall(html)]
-        termo_norm = _normalizar(termo)
-
-        def _limpo(titulo):
-            if _termo_adulto(titulo):
-                return False
-            if not _xingar_ligado() and _termo_palavrao(titulo):
-                return False
-            return True
-
-        for caminho, titulo in resultados:
-            if _limpo(titulo) and termo_norm and termo_norm in _normalizar(titulo):
-                return titulo, "https://www.myinstants.com" + caminho
-        for caminho, titulo in resultados:
-            if _limpo(titulo):
-                return titulo, "https://www.myinstants.com" + caminho
-    except Exception as erro:
-        print(f"Erro na busca de efeito: {erro}")
-    return None
+    """Primeiro efeito do MyInstants, preferindo versao em portugues."""
+    achados = _buscar_efeitos_web(termo, limite=1)
+    return achados[0] if achados else None
 
 
 def _buscar_efeitos_web(termo, limite=5):
-    """Lista de efeitos do MyInstants: [(titulo, url_mp3)] limpos."""
-    import re, urllib.parse, urllib.request
-    try:
-        url = "https://www.myinstants.com/en/search/?name=" + urllib.parse.quote_plus(termo)
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            html = resp.read().decode("utf-8", "ignore")
+    """Lista de efeitos do MyInstants: [(titulo, url_mp3)] limpos,
+    procurando primeiro a versao em portugues/dublada/BR do meme."""
+    import urllib.parse, urllib.request
+    consultas = _consultas_pt(termo, ("português", "dublado", "meme brasileiro"))
+    candidatos = {}
+    for ordem, consulta in enumerate(consultas):
+        try:
+            url = "https://www.myinstants.com/pt/search/?name=" + urllib.parse.quote_plus(consulta)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                html = resp.read().decode("utf-8", "ignore")
+        except Exception as erro:
+            print(f"Erro na lista de efeitos: {erro}")
+            continue
         padrao = re.compile(r"play\('([^']+\.mp3)'[^>]*>.*?<a[^>]*class=\"instant-link[^>]*>([^<]+)<", re.DOTALL)
-        achados = []
-        vistos = set()
-        for caminho, titulo in padrao.findall(html):
+        bonus_consulta = (len(consultas) - ordem) * 6
+        for posicao, (caminho, titulo) in enumerate(padrao.findall(html)[:20]):
             titulo = titulo.strip()
-            if titulo in vistos or _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
+            if caminho in candidatos or _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
                 continue
-            vistos.add(titulo)
-            achados.append((titulo, "https://www.myinstants.com" + caminho))
-            if len(achados) >= limite:
-                break
-        return achados
-    except Exception as erro:
-        print(f"Erro na lista de efeitos: {erro}")
-        return []
+            pontos = _pontos_pt(titulo, termo) + bonus_consulta - posicao
+            candidatos[caminho] = (pontos, titulo, "https://www.myinstants.com" + caminho)
+    ordenados = sorted(candidatos.values(), key=lambda item: -item[0])
+    return [(titulo, url) for _pontos, titulo, url in ordenados[:limite]]
 
 
 # Clientes que ainda liberam formato sem login na maioria dos videos.
@@ -2773,25 +2811,37 @@ def _yt_motivo(erro):
 
 
 def _buscar_efeitos_youtube(termo, limite=3):
+    """Videos curtos do YouTube pro efeito, preferindo versao em
+    portugues/dublada/BR. Sem resultado PT, os outros entram atras."""
+    consultas = _consultas_pt(termo, ("português meme", "dublado meme"))
+    # A consulta generica final vira "efeito sonoro <termo>"
+    consultas[-1] = f"efeito sonoro {termo}"
+    candidatos = {}
     try:
         import yt_dlp
-        with yt_dlp.YoutubeDL(_yt_opcoes(extract_flat=True)) as ydl:
-            resultado = ydl.extract_info(f"ytsearch{limite+2}:efeito sonoro {termo}", download=False)
-        achados = []
-        for e in (resultado or {}).get("entries") or []:
-            if not e or (e.get("duration") or 0) > 180:
+        for ordem, consulta in enumerate(consultas):
+            try:
+                with yt_dlp.YoutubeDL(_yt_opcoes(extract_flat=True)) as ydl:
+                    resultado = ydl.extract_info(f"ytsearch6:{consulta}", download=False)
+            except Exception as erro:
+                print(f"Erro lista YouTube: {erro}")
                 continue
-            titulo = e.get("title") or ""
-            if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
-                continue
-            achados.append((f"[YouTube] {titulo}", "yt:" + (e.get("webpage_url") or e.get("url") or "")))
-            if len(achados) >= limite:
-                break
-        return achados
+            bonus_consulta = (len(consultas) - ordem) * 6
+            for posicao, e in enumerate((resultado or {}).get("entries") or []):
+                if not e or (e.get("duration") or 0) > 180:
+                    continue
+                titulo = e.get("title") or ""
+                url = e.get("webpage_url") or e.get("url") or ""
+                if not url or url in candidatos:
+                    continue
+                if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
+                    continue
+                pontos = _pontos_pt(titulo, termo) + bonus_consulta - posicao
+                candidatos[url] = (pontos, f"[YouTube] {titulo}", "yt:" + url)
     except Exception as erro:
         print(f"Erro lista YouTube: {erro}")
-        return []
-
+    ordenados = sorted(candidatos.values(), key=lambda item: -item[0])
+    return [(titulo, url) for _pontos, titulo, url in ordenados[:limite]]
 
 
 # ---- Efeito pelo celular (v2): link bloqueado -> codigo -> app baixa ----
@@ -2904,7 +2954,7 @@ def _baixar_youtube_link(url):
         return None, None, _yt_motivo(erro) or "Não consegui transformar esse link em áudio 🙂"
 
 
-def _baixar_youtube_url_motivo(url):
+def _baixar_youtube_url_motivo(url, max_mb=24):
     """Baixa o audio do YouTube. Devolve (BytesIO, ext, None) ou
     (None, None, motivo). Falha rapido: sem retry e sem fallback morto,
     quem chama gera o codigo do celular na hora."""
@@ -2915,7 +2965,7 @@ def _baixar_youtube_url_motivo(url):
             opcoes = _yt_opcoes(
                 format="bestaudio/best",
                 outtmpl=os.path.join(tmp, "audio.%(ext)s"),
-                max_filesize=24 * 1024 * 1024,
+                max_filesize=max_mb * 1024 * 1024,
             )
             with yt_dlp.YoutubeDL(opcoes) as ydl:
                 info = ydl.extract_info(url, download=True)
@@ -2937,8 +2987,8 @@ def _baixar_youtube_url_motivo(url):
         return None, None, _yt_motivo(erro)
 
 
-def _baixar_youtube_url(url):
-    buf, ext, _motivo = _baixar_youtube_url_motivo(url)
+def _baixar_youtube_url(url, max_mb=24):
+    buf, ext, _motivo = _baixar_youtube_url_motivo(url, max_mb=max_mb)
     return buf, (ext or "mp3")
 
 
@@ -2999,59 +3049,75 @@ def _baixar_efeito_web(url):
 
 
 def _buscar_audio_youtube(termo):
-    """Pesquisa efeito sonoro no YouTube e baixa só o áudio (m4a, sem ffmpeg).
-    Devolve (BytesIO, titulo, nome_arquivo) ou None."""
-    import io, os, tempfile
-    try:
-        import yt_dlp
-        consulta = f"ytsearch3:efeito sonoro {termo}"
-        with tempfile.TemporaryDirectory() as tmp:
-            caminho = os.path.join(tmp, "audio.%(ext)s")
-            opcoes = _yt_opcoes(
-                format="bestaudio/best",
-                outtmpl=caminho,
-                max_filesize=8 * 1024 * 1024,
-            )
-            with yt_dlp.YoutubeDL(opcoes) as ydl:
-                resultado = ydl.extract_info(consulta, download=False)
-            entradas = (resultado or {}).get("entries") or []
-            alvo = None
-            for e in entradas:
-                if not e:
-                    continue
-                dur = e.get("duration")
-                if dur is not None and dur > 180:
-                    continue
-                titulo = e.get("title") or ""
-                if _termo_adulto(titulo) or (not _xingar_ligado() and _termo_palavrao(titulo)):
-                    continue
-                alvo = e
-                break
-            if not alvo:
-                return None
-            with yt_dlp.YoutubeDL(opcoes) as ydl:
-                info = ydl.extract_info(alvo.get("webpage_url") or alvo.get("url"), download=True)
-            caminho_info = ((info or {}).get("requested_downloads") or [{}])[0].get("filepath")
-            if caminho_info and os.path.isfile(caminho_info):
-                caminho_final = caminho_info
-            else:
-                arqs = [f for f in os.listdir(tmp) if os.path.isfile(os.path.join(tmp, f)) and not f.endswith((".part", ".ytdl"))]
-                if not arqs:
-                    return None
-                caminho_final = os.path.join(tmp, arqs[0])
-            nome_final = os.path.basename(caminho_final)
-            if os.path.splitext(nome_final)[1].lower() not in (".m4a", ".mp3", ".webm", ".opus", ".ogg", ".wav", ".mp4"):
-                return None
-            if os.path.getsize(caminho_final) > 8 * 1024 * 1024:
-                return None
-            with open(caminho_final, "rb") as f:
-                dados = f.read()
+    """Pesquisa efeito no YouTube (versao PT primeiro) e baixa o audio
+    do primeiro candidato que der certo. (BytesIO, titulo, nome) ou None."""
+    for titulo, url in _buscar_efeitos_youtube(termo, limite=5):
+        dados, ext = _baixar_preview_efeito(url)
+        if dados:
             buf = io.BytesIO(dados)
             buf.seek(0)
-            return buf, (info or {}).get("title", "") or alvo.get("title", ""), nome_final
+            return buf, titulo.replace("[YouTube] ", "", 1), f"efeito.{ext}"
+    return None
+
+
+def _baixar_preview_efeito(url):
+    """Baixa a previa de um candidato da lista (teto 8 MB). Devolve
+    (bytes, ext) ou (None, None) se falhar/vier vazio/grande."""
+    try:
+        if url.startswith("yt:"):
+            buf, ext = _baixar_youtube_url(url[3:], max_mb=8)
+        else:
+            buf, ext = _baixar_efeito_web(url), "mp3"
+        dados = buf.getvalue() if buf else b""
+        if not dados or len(dados) > 8 * 1024 * 1024:
+            return None, None
+        return dados, ext
     except Exception as erro:
-        print(f"Erro no áudio do YouTube: {erro}")
-        return None
+        print(f"Erro previa efeito: {erro}")
+        return None, None
+
+
+async def _preparar_lista_efeitos(nome, alvo=8):
+    """Lista do efeito so com audio baixado de verdade: busca candidatos
+    de sobra (MyInstants + YouTube, PT primeiro), baixa as previas em
+    paralelo e fica com os que deram certo, ate fechar `alvo`. Quem
+    falhar nao entra, entao titulo, previa e botao sempre batem.
+    Devolve [(titulo, bytes, ext)]."""
+    lista_web, lista_yt = await asyncio.gather(
+        asyncio.to_thread(_buscar_efeitos_web, nome, 12),
+        asyncio.to_thread(_buscar_efeitos_youtube, nome, 10),
+    )
+    candidatos = sorted(
+        [(titulo, url, _pontos_pt(titulo, nome) + 2) for titulo, url in lista_web]
+        + [(titulo, url, _pontos_pt(titulo, nome)) for titulo, url in lista_yt],
+        key=lambda item: -item[2],
+    )
+    # YouTube bloqueado nao pode travar a lista: no maximo 6 previas dele.
+    filtrados, tentativas_yt = [], 0
+    for titulo, url, pontos in candidatos:
+        if url.startswith("yt:"):
+            tentativas_yt += 1
+            if tentativas_yt > 6:
+                continue
+        filtrados.append((titulo, url, pontos))
+    candidatos = filtrados
+    prontos = []
+    total = 0
+    indice = 0
+    while indice < len(candidatos) and len(prontos) < alvo:
+        lote = candidatos[indice:indice + 6]
+        indice += len(lote)
+        resultados = await asyncio.gather(
+            *(asyncio.to_thread(_baixar_preview_efeito, url) for _t, url, _p in lote)
+        )
+        for (titulo, _url, _pontos), (dados, ext) in zip(lote, resultados):
+            if len(prontos) >= alvo:
+                break
+            if not dados or total + len(dados) > 20 * 1024 * 1024:
+                continue
+            prontos.append((titulo, dados, ext))
+            total += len(dados)
+    return prontos
 
 
 async def _mandar_efeito(enviar, termo, so_youtube=False):
@@ -4636,7 +4702,7 @@ def texto_ajuda():
     return (
         "**Comandos do Brasil Origins**\n"
         "`!ip` — IP e porta do servidor\n"
-        "`!site` — site do servidor\n"
+        "`!site` — site do servidor | `!app` — baixar o aplicativo\n"
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
         "`!ia <pergunta>` — pergunta para a IA do bot\n"
@@ -4719,6 +4785,7 @@ WIKI_CATEGORIAS = [
     ("servidor", "🎮 Servidor", [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
+        {"nome": "app", "uso": "!app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": False},
         {"nome": "discord", "uso": "!discord", "desc": "Manda o convite do Discord", "quem": "Todo mundo", "slash": True},
         {"nome": "regras", "uso": "!regras", "desc": "Mostra as regras básicas do servidor", "quem": "Todo mundo", "slash": True},
         {"nome": "player", "uso": "!player <nick>", "desc": "Mostra as infos de um player (vale parte do nome, ex: lotuz)", "quem": "Todo mundo", "slash": True},
@@ -4952,6 +5019,12 @@ async def ip(ctx):
 @bot.command(name="site")
 async def site(ctx):
     await ctx.send(f"🌐 Site do Brasil Origins: {SITE}")
+
+
+@bot.command(name="app", aliases=["aplicativo", "download"])
+async def app_cmd(ctx):
+    """!app / !aplicativo / !download — link pra baixar o aplicativo."""
+    await ctx.send(_texto_download_app(), allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
 
 
 @bot.command(name="discord")
@@ -8549,6 +8622,10 @@ async def executar_comando_natural(message, pergunta):
     mapa = [
         (("qual o ip", "manda o ip", "ip do servidor", "como entra no servidor"), "ip"),
         (("manda o site", "qual o site", "link do site"), "site"),
+        (("download do aplicativo", "download do app", "manda download", "quero baixar o app",
+          "quero baixar o aplicativo", "link do aplicativo", "link do app",
+          "como baixa o app", "como baixar o app", "como baixa o aplicativo",
+          "como baixar o aplicativo", "como instalo o app"), "app"),
         (("link do discord", "convite do discord"), "discord"),
         (("quais as regras", "manda as regras"), "regras"),
         (("me ajuda", "preciso de ajuda", "quais comandos", "lista de comandos"), "ajuda"),
@@ -8662,6 +8739,14 @@ async def on_message(message):
     if message.guild.id != 1532107539280564335 and message.guild.owner_id != 813942802341560332:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        return
+
+    # Pedido do download do aplicativo falando normal, antes da IA.
+    if not message.content.strip().startswith("!") and _pediu_download_app(message.content):
+        await message.channel.send(
+            _texto_download_app(),
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
+        )
         return
 
     if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto)|servidor\s+da\s+foto", _normalizar_texto(message.content)) and message.attachments:
@@ -9486,30 +9571,22 @@ async def efeito_cmd(ctx, *, nome: str = ""):
         return
     if not so_youtube and nome.lower() not in EFEITOS:
         async with ctx.typing():
-            lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
-        lista = lista + await asyncio.to_thread(_buscar_efeitos_youtube, nome)
-        if lista:
+            prontos = await _preparar_lista_efeitos(nome)
+        if prontos:
             view = discord.ui.View(timeout=120)
-            for i, (titulo, url_mp3) in enumerate(lista, 1):
+            for i, (titulo, dados, ext) in enumerate(prontos, 1):
                 botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
-                async def _escolher(interacao, titulo=titulo, url_mp3=url_mp3):
+                async def _escolher(interacao, titulo=titulo, dados=dados, ext=ext):
                     await interacao.response.defer()
-                    buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
-                    if buf:
-                        await ctx.send(f"🔊 {titulo}", file=discord.File(buf, filename=f"efeito.{ext}"))
-                        await interacao.followup.send("Mandei no chat ✅", ephemeral=True)
-                    else:
-                        await interacao.followup.send("Não consegui baixar esse áudio 🙂", ephemeral=True)
+                    await ctx.send(f"🔊 {titulo}", file=discord.File(io.BytesIO(dados), filename=f"efeito.{ext}"))
+                    await interacao.followup.send("Mandei no chat ✅", ephemeral=True)
                 botao.callback = _escolher
                 view.add_item(botao)
-            texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
-            arquivos = []
-            for i, (_titulo, url_mp3) in enumerate(lista, 1):
-                buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
-                if buf:
-                    arquivos.append(discord.File(buf, filename=f"{i}-efeito.{ext}"))
+            texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _d, _e) in enumerate(prontos, 1))
+            arquivos = [discord.File(io.BytesIO(dados), filename=f"{i}-efeito.{ext}")
+                        for i, (_t, dados, ext) in enumerate(prontos, 1)]
             try:
-                await ctx.author.send(f"🔊 Áudios de **{nome}** — ouve os áudios abaixo e clica no número pra escolher:\n{texto_lista}", view=view, files=arquivos or None)
+                await ctx.author.send(f"🔊 Áudios de **{nome}** — ouve os áudios abaixo e clica no número pra escolher:\n{texto_lista}", view=view, files=arquivos)
                 await ctx.send(f"{ctx.author.mention} te mandei a lista de áudios no privado 📩")
             except Exception:
                 await ctx.send("Não consegui te mandar no privado — abre sua DM pra ver a lista 🙂")
@@ -10185,31 +10262,23 @@ async def slash_efeito(interaction: discord.Interaction, nome: str = ''):
         return
     if nome and not nome.lower().startswith("yt ") and nome.lower() not in EFEITOS and not _termo_adulto(nome):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        lista = await asyncio.to_thread(_buscar_efeitos_web, nome)
-        lista = lista + await asyncio.to_thread(_buscar_efeitos_youtube, nome)
-        if lista:
+        prontos = await _preparar_lista_efeitos(nome)
+        if prontos:
             view = discord.ui.View(timeout=120)
-            for i, (titulo, url_mp3) in enumerate(lista, 1):
+            for i, (titulo, dados, ext) in enumerate(prontos, 1):
                 botao = discord.ui.Button(label=str(i), style=discord.ButtonStyle.primary)
-                async def _escolher(inter2, titulo=titulo, url_mp3=url_mp3):
+                async def _escolher(inter2, titulo=titulo, dados=dados, ext=ext):
                     await inter2.response.defer(ephemeral=True)
-                    buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
-                    if buf:
-                        await interaction.channel.send(f"🔊 {titulo}", file=discord.File(buf, filename=f"efeito.{ext}"))
-                        await inter2.followup.send("Mandei no chat ✅", ephemeral=True)
-                    else:
-                        await inter2.followup.send("Não consegui baixar esse áudio 🙂", ephemeral=True)
+                    await interaction.channel.send(f"🔊 {titulo}", file=discord.File(io.BytesIO(dados), filename=f"efeito.{ext}"))
+                    await inter2.followup.send("Mandei no chat ✅", ephemeral=True)
                 botao.callback = _escolher
                 view.add_item(botao)
-            arquivos = []
-            for i, (_titulo, url_mp3) in enumerate(lista, 1):
-                buf, ext = await asyncio.to_thread(_baixar_youtube_url, url_mp3[3:]) if url_mp3.startswith('yt:') else (await asyncio.to_thread(_baixar_efeito_web, url_mp3), "mp3")
-                if buf:
-                    arquivos.append(discord.File(buf, filename=f"{i}-efeito.{ext}"))
-            texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _u) in enumerate(lista, 1))
-            await interaction.followup.send(f"🔊 Áudios de **{nome}** — só você vê essa lista. Ouve e clica no número:\n{texto_lista}", view=view, files=arquivos or None, ephemeral=True)
+            arquivos = [discord.File(io.BytesIO(dados), filename=f"{i}-efeito.{ext}")
+                        for i, (_t, dados, ext) in enumerate(prontos, 1)]
+            texto_lista = "\n".join(f"**{i}.** {titulo}" for i, (titulo, _d, _e) in enumerate(prontos, 1))
+            await interaction.followup.send(f"🔊 Áudios de **{nome}** — só você vê essa lista. Ouve e clica no número:\n{texto_lista}", view=view, files=arquivos, ephemeral=True)
             return
-        await interaction.followup.send(f"Não achei efeito de '{nome}' 🙂", ephemeral=True)
+        await interaction.followup.send(f"Não achei áudio tocável de '{nome}' 🙂 Tenta outra palavra!", ephemeral=True)
         return
     await _executar_comando_slash(interaction, "efeito", nome=nome)
 
