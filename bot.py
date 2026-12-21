@@ -140,10 +140,22 @@ def salvar_memoria(texto, autor):
     return len(memorias)
 
 
+_SMALL_CAPS = str.maketrans({
+    "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f", "ɢ": "g",
+    "ʜ": "h", "ɪ": "i", "ᴊ": "j", "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n",
+    "ᴏ": "o", "ᴘ": "p", "ǫ": "q", "ʀ": "r", "ꜱ": "s", "ᴛ": "t", "ᴜ": "u",
+    "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z",
+})
+
+
 def _normalizar_texto(texto):
     import unicodedata
-    texto = unicodedata.normalize("NFKD", (texto or "").lower())
-    return "".join(c for c in texto if not unicodedata.combining(c))
+    # NFKD ANTES do lower: nome estilizado (𝙲𝚛𝚞𝚎𝚕) decompõe pra
+    # "Cruel" e o lower depois iguala com "cruel". Na ordem antiga o
+    # lower nao pegava a letra matematica e sobrava "Cruel"/"ruel".
+    texto = unicodedata.normalize("NFKD", texto or "")
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    return texto.lower().translate(_SMALL_CAPS)
 
 
 def _selecionar_relevantes(itens, pergunta="", limite=30):
@@ -516,9 +528,10 @@ def pode_administrar(member, acao):
         return True
     if acao in ("criar_canal", "renomear_canal", "refazer_canal", "apagar_canal",
                 "criar_categoria", "mover_canal", "topico_canal", "slowmode_canal",
-                "trancar_canal", "destrancar_canal"):
+                "trancar_canal", "destrancar_canal", "criar_canais_massa",
+                "criar_canais_organizado"):
         return perms.manage_channels
-    if acao in ("criar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo", "permissao_cargo", "permissao_canal", "mudar_nick"):
+    if acao in ("criar_cargo", "criar_e_dar_cargo", "modificar_cargo", "apagar_cargo", "dar_cargo", "tirar_cargo", "permissao_cargo", "permissao_canal", "mudar_nick"):
         return perms.manage_roles
     return perms.manage_guild
 
@@ -541,8 +554,26 @@ def _achar_categoria(guild, nome):
 
 
 def _achar_cargo(guild, nome):
-    chave = _normalizar_texto((nome or "").strip().lstrip("@"))
-    achados = [c for c in guild.roles if _normalizar_texto(c.name) == chave]
+    # Menção de cargo de verdade (<@&id>) resolve pelo id.
+    m_id = re.search(r"<@&(\d{15,25})>", nome or "")
+    if m_id:
+        return guild.get_role(int(m_id.group(1)))
+    bruto = (nome or "").strip().lstrip("@").strip()
+    chave = _normalizar_texto(bruto).strip()
+    if not chave:
+        return None
+    # 1) Nome exato sem diferenciar maiúscula/acento/estilo: "tester"
+    #    acha o cargo "tester" (e "Tester") mesmo existindo "🧪 Tester".
+    exatos = [c for c in guild.roles
+              if _normalizar_texto(c.name).strip() == chave]
+    if len(exatos) == 1:
+        return exatos[0]
+    if len(exatos) > 1:
+        return None
+    # 2) Chave sem emoji/pontuação: "tester" acha "🧪┃Tester" se for único.
+    chave_limpa = _chave_nome_discord(bruto)
+    achados = [c for c in guild.roles
+               if chave_limpa and _chave_nome_discord(c.name) == chave_limpa]
     return achados[0] if len(achados) == 1 else None
 
 
@@ -553,6 +584,11 @@ def _candidatos_cargo(guild, texto):
         return []
     exatos, tokens, prefixos = [], [], []
     palavras = chave.split("-")
+    nome_exato = _normalizar_texto((texto or "").strip().lstrip("@")).strip()
+    inteiros = [c for c in guild.roles
+                if _normalizar_texto(c.name).strip() == nome_exato]
+    if inteiros:
+        return inteiros
     for cargo in guild.roles:
         if cargo.name == "@everyone":
             continue
@@ -620,7 +656,18 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\bmove(?:r)?\s+(?:o\s+)?(?:canal|chat)\s+(.+?)\s+para\s+(?:a\s+)?categoria\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "mover_canal", "nome": limpa(m.group(1)), "categoria": limpa(m.group(2))}
-    m = re.search(r"\bcria(?:r)?\s+(?:o\s+)?cargo\s+(.+?)(?:\s+na\s+cor\s+(.+))?$", texto, re.I)
+    # "Cria um cargo de tester pro cruel faz verde" (frase real 2026-12-21):
+    # criar E dar pra pessoa, com cor — nao so criar.
+    # Cor antes da pessoa: "cria cargo tester verde pro cruel"
+    m = re.search(r"\b(?:cria|criar|crie|faz|fazer)\s+(?:um|uma|o|a)?\s*cargo\s+(?:de\s+)?(.+?)\s+(vermelho|azul|verde|amarelo|roxo|rosa|laranja|preto|branco|cinza|dourado|#[0-9a-fA-F]{6})\s+(?:pro|pra|para)\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "criar_e_dar_cargo", "nome": limpa(m.group(1)),
+                "cor": limpa(m.group(2)), "membro": limpa(m.group(3))}
+    m = re.search(r"\b(?:cria|criar|crie|faz|fazer)\s+(?:um|uma|o|a)?\s*cargo\s+(?:de\s+)?(.+?)\s+(?:pro|pra|para)\s+(.+?)(?:\s+(?:e\s+)?(?:faz|deixa|coloca|pinta|na\s+cor|cor)\s+(vermelho|azul|verde|amarelo|roxo|rosa|laranja|preto|branco|cinza|dourado|#[0-9a-fA-F]{6}))?$", texto, re.I)
+    if m:
+        return {"acao": "criar_e_dar_cargo", "nome": limpa(m.group(1)),
+                "membro": limpa(m.group(2)), "cor": limpa(m.group(3))}
+    m = re.search(r"\b(?:cria|criar|crie)\s+(?:um|uma|o|a)?\s*cargo\s+(?:de\s+)?(.+?)(?:\s+(?:na\s+cor|cor|faz|deixa)\s+(vermelho|azul|verde|amarelo|roxo|rosa|laranja|preto|branco|cinza|dourado|#[0-9a-fA-F]{6}))?$", texto, re.I)
     if m:
         return {"acao": "criar_cargo", "nome": limpa(m.group(1)), "cor": limpa(m.group(2))}
     m = re.search(r"\bmuda\s+a\s+cor\s+do\s+cargo\s+(.+?)\s+para\s+(.+)$", texto, re.I)
@@ -682,6 +729,14 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
     if re.search(r"copia(r)?\s+(o\s+)?(servidor|server|chats|canais|estrutura)", texto, re.I):
         return {"acao": "copiar_servidor", "nome": ""}
+    # Criacao organizada vem ANTES do organizar generico: e criar chats
+    # novos ja nas categorias, sem renomear/mover os existentes — por
+    # isso nao pede "confirma" (a trava e pra apagar/organizar o que ja
+    # existe; criar nao apaga nada).
+    m = re.search(r"\b(?:cria|criar|crie|faz|fazer)\s+(?:o\s+)?(\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)\b(.*)$", texto, re.I)
+    if m and re.search(r"organiz|bonit|categoria|cada\s+parte|separad|arrumad", _normalizar_texto(m.group(2))):
+        qtd = int(m.group(1)) if m.group(1).isdigit() else 500
+        return {"acao": "criar_canais_organizado", "quantidade": qtd, "nome": ""}
     if re.search(r"(customiza|organiza).*(chat|canal)|categoria pra cada", texto, re.I):
         return {"acao": "organizar_chats", "nome": ""}
     m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+?))?(?:\s+confirm\w*)?$", texto, re.I)
@@ -690,7 +745,7 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+?)(?:\s+confirm\w*)?$", texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": 0, "nome": limpa(m.group(1))}
-    m = re.search(r"\b(?:cria|criar|faz|fazer)\s+(?:o\s+)?(\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(.+))?$", texto, re.I)
+    m = re.search(r"\b(?:cria|criar|crie|faz|fazer)\s+(?:o\s+)?(\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(\S+))?(?:\s+(?:ai|aí|por favor|pfv|pra mim))?$", texto, re.I)
     if m:
         # "máximos/todos" = encher até o teto do Discord (500); o executor
         # já corta pro espaço livre. int("máximos") derrubava o bot.
@@ -998,9 +1053,12 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         if m_num:
             qual = m_num.group(1)
         return await _restaurar_backup(guild, qual)
-    quer_todos = ("todos" in texto_baixo and any(p in texto_baixo for p in ("chat", "canal", "canais"))
+    eh_criacao_massa = bool(re.search(
+        r"\b(?:cria|criar|crie|faz|fazer)\s+(?:o\s+)?(?:\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)\b",
+        texto_baixo))
+    quer_todos = (not eh_criacao_massa and "todos" in texto_baixo and any(p in texto_baixo for p in ("chat", "canal", "canais"))
                   and any(p in texto_baixo for p in ("nome", "bonito", "bonitos", "refaz", "renomeia", "muda", "arruma", "organiza", "embelez")))
-    quer_plural = (any(p in texto_baixo for p in ("os chats", "os canais", "chats", "canais"))
+    quer_plural = (not eh_criacao_massa and any(p in texto_baixo for p in ("os chats", "os canais", "chats", "canais"))
                    and any(p in texto_baixo for p in ("renomeia", "renomear", "renomeiar", "refaz", "nome bonito", "nomes bonitos", "mais bonito", "mais bonitos")))
     quer_estilo = any(p in texto_baixo for p in ("neon", "fonte sans", "sans")) and any(p in texto_baixo for p in ("faz", "chat", "canal", "nome"))
     if quer_todos or quer_plural or quer_estilo:
@@ -1037,7 +1095,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         return ("⚠️ Isso renomeia e move TODOS os chats pras categorias. "
                 "Se é isso mesmo, manda a mesma frase com **confirma** no fim.")
     nome = (pedido.get("nome") or "").strip()
-    if acao in ("dar_cargo", "tirar_cargo", "permissao_cargo", "modificar_cargo", "apagar_cargo"):
+    if acao in ("dar_cargo", "tirar_cargo", "criar_cargo", "criar_e_dar_cargo", "permissao_cargo", "modificar_cargo", "apagar_cargo"):
         nome = re.sub(r"^(?:de|do|da)\s+", "", nome, flags=re.I)
     def canal_do_pedido():
         if nome in ("__atual__", "", "desse chat", "esse chat", "o chat", "desse canal", "esse canal"):
@@ -1127,10 +1185,55 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             await canal.set_permissions(guild.default_role, send_messages=None, reason=f"Pedido por {autor}")
             return f"Canal {canal.mention} destrancado 🔓"
         if acao == "criar_cargo":
+            existente = _achar_cargo(guild, nome)
+            if existente is not None:
+                return f"O cargo {existente.mention} já existe 🙂"
             cor = cor_de_texto(str(pedido.get("cor") or "")) or discord.Color.default()
             cargo = await guild.create_role(name=nome[:100], colour=cor, mentionable=True,
                                             permissions=discord.Permissions.none(), reason=f"Pedido por {autor}")
+            config["ultimo_cargo_id"] = cargo.id
+            salvar_json(ARQUIVO_CONFIG, config)
             return f"Cargo criado: {cargo.mention} ✅"
+        if acao == "criar_e_dar_cargo":
+            # "Cria um cargo de tester pro cruel faz verde": cria (ou reusa
+            # o que ja existe, sem duplicar) E da pra pessoa na mesma frase.
+            cargo = None
+            if message is not None and getattr(message, "role_mentions", None):
+                cargo = message.role_mentions[0]
+            if cargo is None:
+                cargo = _achar_cargo(guild, nome)
+            criou = False
+            if cargo is None:
+                cor = cor_de_texto(str(pedido.get("cor") or "")) or discord.Color.default()
+                cargo = await guild.create_role(name=nome[:100], colour=cor, mentionable=True,
+                                                permissions=discord.Permissions.none(), reason=f"Pedido por {autor}")
+                criou = True
+            if not cargo_mexivel(cargo):
+                return (f"{'Criei o cargo' if criou else 'Achei o cargo'} {cargo.mention}, mas não consigo dar ele — "
+                        "ele é maior/igual ao seu ou ao meu. Sobe meu cargo na lista e manda `da cargo "
+                        f"{cargo.name} pro player` de novo.")
+            alvo = None
+            if message is not None:
+                mencoes = [m for m in message.mentions if not m.bot and m.id != autor.id]
+                alvo = mencoes[0] if mencoes else None
+            if alvo is None:
+                alvo = _achar_membro(guild, str(pedido.get("membro") or ""))
+            if alvo is None:
+                candidatos = _candidatos_membro(guild, str(pedido.get("membro") or ""))
+                if len(candidatos) > 1:
+                    lista = ", ".join(f"{m.display_name} (@{m.name})" for m in candidatos[:5])
+                    return (f"{'Criei o cargo' if criou else 'O cargo'} {cargo.mention} {'✅' if criou else 'já existe'}, "
+                            f"mas achei mais de um player: {lista} — marca o certo com @ que eu dou.")
+                return (f"{'Criei o cargo' if criou else 'O cargo'} {cargo.mention} {'✅' if criou else 'já existe'}, "
+                        "mas não achei esse player. Marca ele com @ que eu dou o cargo.")
+            if not pode_agir_sobre(autor, alvo):
+                return (f"{'Criei o cargo' if criou else 'O cargo'} {cargo.mention}, mas não posso mexer no {alvo.display_name} — "
+                        "cargo dele é maior/igual ao seu.")
+            if cargo not in alvo.roles:
+                await alvo.add_roles(cargo, reason=f"Pedido por {autor}")
+            config["ultimo_cargo_id"] = cargo.id
+            salvar_json(ARQUIVO_CONFIG, config)
+            return (f"Cargo {cargo.mention} {'criado' if criou else 'já existia'} e dado pra {alvo.mention} ✅")
         if acao == "modificar_cargo":
             cargo = _achar_cargo(guild, nome)
             if not cargo:
@@ -1211,6 +1314,23 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 origem = outros[0] if outros else None
             if origem is None:
                 return "Não achei outro servidor meu pra copiar."
+            # Preflight de permissão do bot: ele costuma entrar só com
+            # Gerenciar cargos (OAuth permissions=268435456). Sem Gerenciar
+            # canais, a cópia criava os cargos e falhava em todas as
+            # categorias/chats, deixando o servidor destino pela metade.
+            # Melhor não começar e dizer exatamente o que ligar.
+            perms_bot = guild.me.guild_permissions if guild.me else None
+            if perms_bot is not None and not perms_bot.administrator:
+                faltando = []
+                if not perms_bot.manage_channels:
+                    faltando.append("Gerenciar canais")
+                if not perms_bot.manage_roles:
+                    faltando.append("Gerenciar cargos")
+                if faltando:
+                    return ("⚠️ Não comecei a cópia: nesse servidor eu não tenho "
+                            + " nem ".join(faltando) + ", então ia criar só parte e falhar no resto. "
+                            "Liga **Administrador** no meu cargo (Configurações do servidor > Cargos > Brasil Origins) "
+                            "e arrasta meu cargo pra perto do topo. Depois manda `copia servidor confirma` de novo.")
             # Preflight do limite de 500 canais: sem isto, num servidor cheio
             # (ex.: teste com 480 chats criados) a copia criava so os cargos,
             # pulava categorias/chats em silencio e anunciava sucesso.
@@ -1360,6 +1480,104 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     except Exception: pass
             _registrar_acao(guild.id, _apagar_massa())
             return f"Apagando {len(alvos)} chat(s)..." + (f" Vou deixar o {manter.mention}." if manter else "") + " ⏳"
+        if acao == "criar_canais_organizado":
+            # "cria maximos de chats e deixa tudo organizado e bonito com
+            # cada parte diferente": cria chats NOVOS ja dentro de
+            # categorias diferentes, nome bonito com emoji. Nao apaga nem
+            # renomeia o que ja existe, entao nao pede "confirma".
+            qtd = int(pedido.get("quantidade") or 0)
+            livres = 500 - len(guild.channels)
+            if livres <= 0:
+                return f"O Discord limita o servidor a 500 canais no total e esse já tem {len(guild.channels)}. Não dá pra criar mais sem apagar."
+            criar_alvo = min(qtd, livres)
+            secoes = [
+                ("📢┃ANÚNCIOS", [("📢", "anúncios"), ("📰", "novidades"), ("📌", "avisos"), ("🎉", "eventos"), ("🔔", "atualizações")]),
+                ("💬┃COMUNIDADE", [("💬", "geral"), ("🗣️", "conversa"), ("👋", "boas-vindas"), ("🤝", "parcerias"), ("💡", "sugestões")]),
+                ("🎮┃JOGOS", [("🎮", "minecraft"), ("⛏️", "mineração"), ("🏰", "construções"), ("⚔️", "pvp"), ("🐉", "raids")]),
+                ("📷┃MÍDIA", [("📷", "mídia"), ("🎨", "artes"), ("🎥", "vídeos"), ("😂", "memes"), ("🎵", "música")]),
+                ("☎️┃SUPORTE", [("☎️", "atendimento"), ("🎫", "tickets"), ("❓", "dúvidas"), ("📋", "regras"), ("🛡️", "staff")]),
+                ("💰┃ECONOMIA", [("💰", "economia"), ("🛒", "loja"), ("🏆", "ranking"), ("🎁", "sorteios"), ("⭐", "vip")]),
+                ("🌐┃BRASIL ORIGINS", [("🇧🇷", "chat-br"), ("🌐", "site"), ("📖", "wiki"), ("🚪", "portaria"), ("🔝", "bump")]),
+                ("🤖┃BOTS", [("🤖", "comandos"), ("🎖️", "cargos"), ("✅", "verificação"), ("📋", "logs"), ("🛠️", "ajuda")]),
+                ("🏰┃CLÃS", [("🏰", "clãs"), ("⚔️", "guerras"), ("🗺️", "exploração"), ("💎", "minérios"), ("🌲", "fazendas")]),
+                ("🎙️┃CALLS", [("🔊", "voz-geral"), ("🎧", "música-call"), ("🎮", "jogo-call"), ("🌙", "madrugada"), ("🎉", "festa")]),
+            ]
+            async def _criar_organizado():
+                feitos = 0
+                falhas_seguidas = 0
+                existentes = {c.name for c in guild.channels}
+                contador_base = {}
+                categorias = {}  # (secao, variante) -> categoria com vaga
+                rodada = 0
+                while feitos < criar_alvo and len(guild.channels) < 500:
+                    nome_cat_base, bases = secoes[rodada % len(secoes)]
+                    emoji, base = bases[(rodada // len(secoes)) % len(bases)]
+                    rodada += 1
+                    if rodada > criar_alvo * 4 + 500:
+                        break
+                    # Categoria da secao com vaga (Discord: max 50 chats
+                    # por categoria; encheu, abre a variante "2", "3"...).
+                    cat = None
+                    variante = 1
+                    while variante <= 20:
+                        nome_cat = nome_cat_base if variante == 1 else f"{nome_cat_base} {variante}"
+                        cat = categorias.get((nome_cat_base, variante))
+                        if cat is None:
+                            cat = _achar_categoria(guild, nome_cat)
+                            if cat is None:
+                                if len(guild.channels) >= 500:
+                                    break
+                                try:
+                                    cat = await guild.create_category(nome_cat, reason=f"Chats organizados pedidos por {autor}")
+                                    existentes.add(nome_cat)
+                                except Exception:
+                                    cat = None
+                                    break
+                            categorias[(nome_cat_base, variante)] = cat
+                        if len(getattr(cat, "channels", []) or []) < 50:
+                            break
+                        variante += 1
+                        cat = None
+                    if cat is None or len(guild.channels) >= 500:
+                        if len(guild.channels) >= 500:
+                            break
+                        falhas_seguidas += 1
+                        if falhas_seguidas >= 5:
+                            break
+                        continue
+                    n = contador_base.get(base, 0) + 1
+                    while True:
+                        nome_c = f"{emoji}┃{base}" if n == 1 else f"{emoji}┃{base}-{n}"
+                        if nome_c not in existentes:
+                            break
+                        n += 1
+                    contador_base[base] = n
+                    try:
+                        await guild.create_text_channel(nome_c[:100], category=cat, reason=f"Chats organizados pedidos por {autor}")
+                        existentes.add(nome_c)
+                        feitos += 1
+                        falhas_seguidas = 0
+                    except Exception:
+                        falhas_seguidas += 1
+                        if falhas_seguidas >= 5:
+                            break
+                    if feitos and feitos % 25 == 0 and canal_atual is not None:
+                        try: await canal_atual.send(f"Criando chats organizados... {feitos}/{criar_alvo} ⏳")
+                        except Exception: pass
+                if canal_atual is not None:
+                    partes = [f"✅ Criei {feitos} chat(s) organizados e bonitos, cada parte numa categoria diferente (anúncios, comunidade, jogos, mídia, suporte, economia, Brasil Origins, clãs, bots e calls)."]
+                    if qtd > feitos:
+                        partes.append(f"Você pediu {qtd}, mas o Discord limita o servidor a 500 canais no total contando categorias (esse ficou com {len(guild.channels)}).")
+                    if falhas_seguidas >= 5:
+                        partes.append("Parei porque o Discord começou a recusar (permissão do bot ou limite de criação). Confere se meu cargo tem Administrador/Gerenciar canais.")
+                    partes.append("Não apaguei nem renomeei nenhum chat que já existia.")
+                    try: await canal_atual.send(" ".join(partes))
+                    except Exception: pass
+            _registrar_acao(guild.id, _criar_organizado())
+            extra = f" Você pediu {qtd}, mas o Discord só deixa 500 canais por servidor no total contando categorias (esse já tem {len(guild.channels)}), então vou encher até o teto." if qtd > criar_alvo else ""
+            return (f"Criando até {criar_alvo} chat(s) organizados e bonitos, cada parte numa categoria diferente "
+                    f"(anúncios, comunidade, jogos, mídia, suporte...), sem apagar nem renomear os que já existem... "
+                    f"pode demorar por causa do limite do Discord ⏳ (fala 'para' pra cancelar){extra}")
         if acao == "criar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
             base = (nome or "chat").lower().replace(" ", "-")[:80]
@@ -1427,8 +1645,10 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             return f"Nick de {alvo.mention} mudado pra **{nome[:32]}** ✅"
         if acao in ("dar_cargo", "tirar_cargo"):
             cargo = None
+            if message is not None and getattr(message, "role_mentions", None):
+                cargo = message.role_mentions[0]
             m_id_cargo = re.search(r"id do cargo\s+(\d{15,20})", pergunta, re.I)
-            if m_id_cargo:
+            if cargo is None and m_id_cargo:
                 cargo = guild.get_role(int(m_id_cargo.group(1)))
             if cargo is None and nome == "__ultimo_cargo__":
                 cargo = guild.get_role(int(config.get("ultimo_cargo_id") or 0))
@@ -8882,7 +9102,11 @@ async def on_message(message):
         await message.channel.send(f"✅ Estilo copiado da foto: {feitos['categorias']} categoria(s), {feitos['canais']} chat(s) e {feitos['cargos']} cargo(s) novos (os que já existiam ficaram).{extra_100}")
         return
     _m_bonito = re.search(r"\b(?:crie|cria|criar)\s+(\d+)\s+chats?\b.*categor", _normalizar_texto(message.content))
-    if _m_bonito and (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
+    # Desligado: quem cria organizado agora e o executor
+    # criar_canais_organizado (background, "para" cancela, respeita os
+    # 50 chats por categoria e o teto de 500). Este loop inline travava
+    # o on_message e falhava em silencio ao encher a categoria.
+    if False and _m_bonito and (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
         total_bonito = min(int(_m_bonito.group(1)), 450)
         await message.channel.send(f"Criando {total_bonito} chats bonitos com categorias + voz pública... ⏳")
         secoes = [("📢┃ANÚNCIOS", ["anúncios", "novidades", "avisos", "eventos"]), ("💬┃COMUNIDADE", ["geral", "conversa", "boas-vindas", "parcerias", "sugestões"]), ("🎮┃JOGOS", ["minecraft", "mineração", "construções", "pvp", "raids"]), ("📷┃MÍDIA", ["mídia", "artes", "vídeos", "memes", "música"]), ("☎️┃SUPORTE", ["atendimento", "tickets", "dúvidas", "regras", "staff"])]
