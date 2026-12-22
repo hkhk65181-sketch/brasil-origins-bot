@@ -5867,9 +5867,9 @@ def texto_ajuda():
     return (
         "**Comandos do Brasil Origins**\n"
         "`!ip` — IP e porta do servidor\n"
-        "`!site` — site do servidor | `!app` — baixar o aplicativo\n"
-        "`!login` — tutorial de como fazer login e entrar no servidor\n"
-        "`!candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` — staff posta o painel do formulário\n"
+        "`!site` — site do servidor | `!app` ou `/app` — baixar o aplicativo\n"
+        "`!login` ou `/login` — tutorial de como fazer login e entrar no servidor\n"
+        "`!candidatar` ou `/candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` ou `/formulario_staff` — staff posta o painel do formulário\n"
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
         "`!ia <pergunta>` — pergunta para a IA do bot\n"
@@ -5929,7 +5929,7 @@ def texto_ajuda():
         "`!fechar` — fecha o ticket (só quem abriu ou a staff)\n"
         "`!ajuda` — mostra esta lista\n"
         "`!wiki` — wiki com todos os comandos, por categoria | `!wiki <comando>` mostra os detalhes de um comando\n"
-        "Todos os 96 comandos também funcionam com `/` — digita `/` no chat pra ver a lista completa.\n\n"
+        "100 comandos funcionam com `/` — digita `/` no chat pra ver a lista completa (alguns antigos são só com `!`).\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
         "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
         "Parceria só é aceita com no mínimo 50 membros no servidor."
@@ -5938,29 +5938,29 @@ def texto_ajuda():
 
 # --- Wiki (!wiki / /wiki) ---------------------------------------------------
 # Uma só fonte de verdade: cada comando aparece em exatamente uma categoria.
-# "quem" usa as mesmas permissões do !ajuda/README. Todos os 96 comandos
-# existem com ! e com /.
+# "quem" usa as mesmas permissões do !ajuda/README. O teto do Discord é
+# 100 slash no topo: comando novo entra no lugar de slash redundante.
 _ACENTOS = str.maketrans(
     "áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ", "aaaaeeioooucAAAAEEIOOOUC"
 )
 
 WIKI_CATEGORIAS = [
     ("geral", "📖 Geral", [
-        {"nome": "ajuda", "uso": "!ajuda", "desc": "Mostra a lista de comandos", "quem": "Todo mundo", "slash": True},
+        {"nome": "ajuda", "uso": "!ajuda (lista completa em /wiki)", "desc": "Mostra a lista de comandos", "quem": "Todo mundo", "slash": False},
         {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
     ]),
     ("servidor", "🎮 Servidor", [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
-        {"nome": "app", "uso": "!app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": False},
-        {"nome": "login", "uso": "!login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": False},
-        {"nome": "candidatar", "uso": "!candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": False},
-        {"nome": "formulario_staff", "uso": "!formulario_staff", "desc": "Posta o painel com botão pra abrir o formulário de staff", "quem": "Staff", "slash": False},
+        {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": True},
+        {"nome": "login", "uso": "!login | /login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": True},
+        {"nome": "candidatar", "uso": "!candidatar | /candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": True},
+        {"nome": "formulario_staff", "uso": "!formulario_staff | /formulario_staff", "desc": "Posta o painel com botão pra abrir o formulário de staff", "quem": "Staff", "slash": True},
         {"nome": "discord", "uso": "!discord", "desc": "Manda o convite do Discord", "quem": "Todo mundo", "slash": True},
         {"nome": "regras", "uso": "!regras", "desc": "Mostra as regras básicas do servidor", "quem": "Todo mundo", "slash": True},
         {"nome": "player", "uso": "!player <nick>", "desc": "Mostra as infos de um player (vale parte do nome, ex: lotuz)", "quem": "Todo mundo", "slash": True},
         {"nome": "perfil", "uso": "!perfil [@alguém]", "desc": "Mostra o perfil: nível, XP, moedas e cargo maior", "quem": "Todo mundo", "slash": True},
-        {"nome": "ping", "uso": "!ping", "desc": "Mostra o tempo de resposta do bot", "quem": "Todo mundo", "slash": True},
+        {"nome": "ping", "uso": "!ping", "desc": "Mostra o tempo de resposta do bot", "quem": "Todo mundo", "slash": False},
         {"nome": "botinfo", "uso": "!botinfo", "desc": "Informações sobre o bot", "quem": "Todo mundo", "slash": True},
         {"nome": "rank", "uso": "!rank [@alguém]", "desc": "Mostra o nível e o XP (fala no servidor para ganhar XP)", "quem": "Todo mundo", "slash": True},
         {"nome": "top", "uso": "!top", "desc": "Ranking de XP do servidor", "quem": "Todo mundo", "slash": True},
@@ -6058,14 +6058,14 @@ WIKI_CATEGORIAS = [
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "O bot entra na sua call e fala o texto com a voz configurada (ou pede falando: entra na call e fala oi)", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats)", "quem": "Staff", "slash": True},
-        {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": True},
+        {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
-        {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": True},
+        {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
         {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": True},
     ]),
 ]
@@ -10836,7 +10836,7 @@ async def google_cmd(ctx, *, termo: str = ""):
 
 
 # --- Comandos slash (/) -----------------------------------------------------
-# Todos os 96 comandos existem com ! e com /. As versões slash chamam o
+# Teto de 100 slash no topo. As versões slash chamam o
 # mesmo handler do prefixo, para não divergirem de comportamento nem de
 # permissão. O contexto abaixo adapta a interação para o formato que os
 # handlers já usam (ctx.author/guild/channel/send/typing/message).
@@ -10998,9 +10998,23 @@ async def on_app_command_error(interaction, erro):
         pass
 
 
-@bot.tree.command(name="ajuda", description="Mostra a lista de comandos")
-async def slash_ajuda(interaction: discord.Interaction):
-    await _executar_comando_slash(interaction, "ajuda")
+# /ajuda saiu pra caber os comandos novos no teto de 100 slash:
+# a lista completa continua em /wiki e o !ajuda segue funcionando.
+@bot.tree.command(name="app", description="Manda o link pra baixar/atualizar o aplicativo")
+async def slash_app(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "app")
+
+@bot.tree.command(name="login", description="Tutorial de como fazer login e entrar no servidor")
+async def slash_login(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "login")
+
+@bot.tree.command(name="candidatar", description="Abre o formulário pra entrar pra staff")
+async def slash_candidatar(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "candidatar")
+
+@bot.tree.command(name="formulario_staff", description="Staff: posta o painel do formulário de staff")
+async def slash_formulario_staff(interaction: discord.Interaction):
+    await _executar_comando_slash(interaction, "formulario_staff")
 
 @bot.tree.command(name="wiki", description="Wiki: todos os comandos por categoria, ou os detalhes de um comando")
 @discord.app_commands.describe(termo="Termo ou categoria")
@@ -11293,10 +11307,6 @@ async def slash_lembrete(interaction: discord.Interaction, minutos: int, texto: 
 async def slash_perfil(interaction: discord.Interaction, membro: discord.Member | None = None):
     await _executar_comando_slash(interaction, "perfil", membro=membro)
 
-@bot.tree.command(name="ping", description="Mostra o tempo de resposta do bot")
-async def slash_ping(interaction: discord.Interaction):
-    await _executar_comando_slash(interaction, "ping")
-
 @bot.tree.command(name="botinfo", description="Informações sobre o bot")
 async def slash_botinfo(interaction: discord.Interaction):
     await _executar_comando_slash(interaction, "botinfo")
@@ -11305,15 +11315,6 @@ async def slash_botinfo(interaction: discord.Interaction):
 @discord.app_commands.describe(expressao="Conta")
 async def slash_calc(interaction: discord.Interaction, expressao: str):
     await _executar_comando_slash(interaction, "calc", expressao=expressao)
-
-@bot.tree.command(name="usarbot", description="Manda um comando de outro bot no chat")
-@discord.app_commands.describe(texto="Texto")
-async def slash_usarbot(interaction: discord.Interaction, texto: str):
-    await _executar_comando_slash(interaction, "usarbot", texto=texto)
-
-@bot.tree.command(name="bump", description="Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)")
-async def slash_bump(interaction: discord.Interaction):
-    await _executar_comando_slash(interaction, "bump")
 
 @bot.tree.command(name="bump_lembrete", description="Avisa a cada 2h que tá na hora de dar bump")
 @discord.app_commands.describe(estado="Opção", canal="Canal")
