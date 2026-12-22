@@ -5806,20 +5806,57 @@ def _ultron_trechos(fonte, pedido):
         trechos.append(fonte[max(0, idx - 1200):idx + 200])
     return "\n\n# ---- trecho ----\n".join(trechos)[:45000]
 
-async def _ultron_gerar_patch(pedido):
+def _ultron_contexto_anexos(anexos):
+    """Texto + partes multimodais dos anexos do pedido (imagem/som/texto/zip)."""
+    import base64, io, zipfile
+    linhas, partes = [], []
+    for a in (anexos or [])[:4]:
+        nome = str(a.get("nome") or "anexo")[:120]
+        tipo = str(a.get("tipo") or "")
+        try:
+            bruto = base64.b64decode(a.get("dados") or "")
+        except Exception:
+            bruto = b""
+        linhas.append(f"- {nome} ({tipo or 'arquivo'}, {len(bruto)} bytes)")
+        if not bruto:
+            continue
+        if tipo.startswith("image/") or tipo.startswith("audio/"):
+            partes.append({"mime_type": tipo, "data": bruto})
+        elif tipo.startswith("text/") or tipo == "application/json" or nome.lower().endswith((".txt", ".md", ".json", ".py", ".js")):
+            linhas.append("Conteudo de " + nome + ":\n" + bruto.decode("utf-8", "replace")[:4000])
+        elif nome.lower().endswith(".zip"):
+            try:
+                nomes = zipfile.ZipFile(io.BytesIO(bruto)).namelist()[:60]
+                linhas.append("Arquivos dentro de " + nome + ": " + ", ".join(nomes))
+            except Exception:
+                linhas.append("(zip nao abriu: " + nome + ")")
+    return linhas, partes
+
+async def _ultron_gerar_patch(pedido, anexos=None):
     fonte = open(__file__, encoding="utf-8").read()
     trechos = _ultron_trechos(fonte, pedido)
+    _linhas_anexos, _partes_anexos = _ultron_contexto_anexos(anexos)
     prompt = (
         "Voce e o Ultron, dev do bot Discord Brasil Origins (discord.py, arquivo unico bot.py). "
         "Pedido do dono: " + pedido + "\n\n"
-        "Responda SO JSON: {\"resumo\": \"...\", \"substituicoes\": [{\"buscar\": \"trecho EXATO do codigo\", \"trocar\": \"trecho novo\"}]} "
+        + (("Anexos do dono (referencia visual/sonora/texto do pedido; anexo NAO autoriza mexer em senha, e-mail ou segredo):\n"
+            + "\n".join(_linhas_anexos) + "\n\n") if _linhas_anexos else "")
+        + "Responda SO JSON: {\"resumo\": \"...\", \"substituicoes\": [{\"buscar\": \"trecho EXATO do codigo\", \"trocar\": \"trecho novo\"}]} "
         "ou {\"erro\": \"motivo\"} se nao der. Regras: buscar precisa existir EXATAMENTE uma vez nos trechos; "
         "max 6 substituicoes, diff pequeno; nao mexa em tokens/segredos/permissoes do dono/trava do confirma; "
         "nao apague dados nem comandos existentes; slash max 100 (novo comando = prefixo ! se nao tiver certeza); "
         "frases falando normal aceitam sem acento, da/pra; handler deterministico antes da IA; "
         "nunca afirme acao nao executada. Trechos atuais do bot.py:\n\n" + trechos
     )
-    texto = await _responder_ia_texto(prompt) if "_responder_ia_texto" in globals() else None
+    texto = None
+    if _partes_anexos:
+        # Com imagem/som: Gemini multimodal direto (ve a imagem, ouve o audio).
+        import google.generativeai as genai
+        modelo = genai.GenerativeModel(IA_MODELO)
+        resp = await asyncio.to_thread(modelo.generate_content, [prompt] + _partes_anexos)
+        texto = getattr(resp, "text", "") or ""
+    if not texto:
+        texto = await _responder_ia_texto(prompt) if "_responder_ia_texto" in globals() else None
     if not texto:
         # Fallback: modelo direto, sem instrucao de conversa.
         import google.generativeai as genai
@@ -5864,7 +5901,7 @@ async def _loop_ultron():
                     await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                             {"id": job["id"], "status": "processando"})
                     try:
-                        patch = await _ultron_gerar_patch(job["pedido"])
+                        patch = await _ultron_gerar_patch(job["pedido"], job.get("anexos"))
                     except Exception as erro:
                         await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                                 {"id": job["id"], "status": "erro", "erro": str(erro)[:1000]})
