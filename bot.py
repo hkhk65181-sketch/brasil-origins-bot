@@ -5774,8 +5774,8 @@ def _ultron_validar(fonte, substituicoes):
     sem repetir existente."""
     import ast, collections
     substituicoes=_ultron_normalizar_ops(substituicoes)
-    if not substituicoes or len(substituicoes)>24:
-        raise ValueError("Patch precisa de 1 a 24 operacoes.")
+    if not substituicoes or len(substituicoes)>32:
+        raise ValueError("Patch precisa de 1 a 32 operacoes.")
     total=0; novo=fonte
     for sub in substituicoes:
         buscar,trocar=sub["buscar"],sub["trocar"]
@@ -5789,8 +5789,8 @@ def _ultron_validar(fonte, substituicoes):
             if trocar.count(proibido)>buscar.count(proibido):
                 raise ValueError(f"Patch tenta mexer em parte protegida ({proibido}).")
         novo=novo.replace(buscar,trocar,1)
-    if total>120000:
-        raise ValueError("Diff grande demais pro Ultron (max ~120 mil caracteres). Divide o sistema em 2 pedidos.")
+    if total>160000:
+        raise ValueError("Diff grande demais pro Ultron (max ~160 mil caracteres). Divide o sistema em 2 pedidos.")
     compile(novo,"bot.py","exec")
     def _inventario(texto):
         arvore=ast.parse(texto); prefixo=[];slash=[];defs=[];classes=[]
@@ -6064,7 +6064,7 @@ async def _ultron_gerar_patch(pedido, anexos=None):
         "Responda SO JSON: {\"resumo\":\"...\",\"substituicoes\":[operacoes]} ou {\"erro\":\"motivo\"} se nao der. "
         "Operacao de insercao (preferida pra codigo novo): {\"tipo\":\"inserir_depois\",\"ancora\":\"trecho EXATO unico\",\"codigo\":\"codigo novo\"} "
         "ou inserir_antes. Operacao de troca: {\"buscar\":\"trecho EXATO\",\"trocar\":\"trecho novo\"}. "
-        "Max 24 operacoes, codigo max 40 mil caracteres por operacao, total ~120 mil. "
+        "Max 32 operacoes, codigo max 40 mil caracteres por operacao, total ~160 mil. "
         "Ancora precisa existir EXATAMENTE uma vez nos trechos/mapa abaixo — copie literal. "
         "Sistema novo entra ANTES do on_ready; registro de loop/View entra dentro do on_ready. "
         "Nao mexa em tokens/segredos/senha/e-mail/permissoes do dono/trava do confirma; "
@@ -6099,6 +6099,88 @@ async def _ultron_gerar_patch(pedido, anexos=None):
                 "baseHash":hashlib.sha256(fonte.encode()).hexdigest()}
     raise ValueError(f"Nao consegui gerar patch valido em 3 tentativas. Ultimo erro: {ultimo_erro}")
 
+_ULTRON_SITE_ARQUIVOS={"index.html","wiki.html","voice.html","loja.html","conta.html",
+ "efeito.html","ultron.html","updlog.html","nav-lateral.js","ultron-tab.js","proximity.js",
+ "sw.js","app-version.json","manifest.webmanifest"}
+
+async def _ultron_gerar_patch_site(pedido, anexos=None):
+    dados=await asyncio.to_thread(_ultron_http,"GET","/api/ultron/site-arquivos")
+    arquivos=dados.get("arquivos") or {}
+    if not arquivos: raise ValueError("Nao li os arquivos atuais do site.")
+    _linhas,_partes=_ultron_contexto_anexos(anexos)
+    # Arquivos relevantes primeiro; teto de contexto.
+    baixo=pedido.lower()
+    def relevancia(nome):
+        return sum(3 for w in re.findall(r"[a-z]{4,}",baixo) if w in nome) + (2 if nome in ("nav-lateral.js","ultron-tab.js") else 0)
+    ordenados=sorted(arquivos, key=lambda n:-relevancia(n))
+    contexto=[]; total=0
+    for nome in ordenados:
+        texto=arquivos[nome]
+        if total+len(texto)>90000:
+            contexto.append(f"===== {nome} ({len(texto)} chars, omitido por tamanho; so edite se a ancora estiver aqui) =====")
+            continue
+        contexto.append(f"===== {nome} =====\n"+texto); total+=len(texto)
+    base_prompt=(
+        "Voce e o Ultron, dev do site/app Brasil Origins (HTML/JS puro, tema roxo escuro, "
+        "menu lateral ☰ via nav-lateral.js, aba Ultron/Upd log so ADM via ultron-tab.js). "
+        "Pedido do dono: "+pedido+"\n\n"
+        + (("Anexos (referencia; NAO autoriza senha/e-mail/segredo):\n"+"\n".join(_linhas)+"\n\n") if _linhas else "")
+        +"Voce pode criar sistema/pagina nova no site usando arquivo existente da lista "
+        "(nao invente arquivo fora da lista). Responda SO JSON: {\"resumo\":\"...\","
+        "\"substituicoes\":[{\"arquivo\":\"index.html\",\"tipo\":\"inserir_depois\","
+        "\"ancora\":\"trecho EXATO unico\",\"codigo\":\"novo\"} ou "
+        "{\"arquivo\":\"...\",\"buscar\":\"EXATO\",\"trocar\":\"novo\"}]} ou {\"erro\":\"motivo\"}. "
+        "Max 32 operacoes. Ancora EXATA e unica no arquivo. Nao mexa em senha/e-mail/token/segredo, "
+        "nao remova nav-lateral.js/ultron-tab.js/menu, nao quebre login/call/loja, "
+        "mantenha visual roxo e celular primeiro.\n\nARQUIVOS ATUAIS:\n\n"+"\n\n".join(contexto))
+    ultimo=None
+    for tentativa in range(3):
+        prompt=base_prompt+(("\n\nTentativa anterior FALHOU: "+str(ultimo)[:600]+"\nCorrija o JSON inteiro.") if ultimo else "")
+        try:
+            texto=await _ultron_chamar_gemini(prompt,_partes)
+            i,f=texto.find("{"),texto.rfind("}")
+            if i<0 or f<=i: raise ValueError("IA nao devolveu JSON.")
+            dados2=json.loads(texto[i:f+1])
+            if dados2.get("erro"): raise ValueError(str(dados2["erro"])[:500])
+            brutas=dados2.get("substituicoes") or []
+            if not brutas or len(brutas)>32: raise ValueError("Patch do site precisa de 1 a 32 operacoes.")
+            ops=[]; novos=dict(arquivos)
+            for bruta in brutas:
+                arquivo=str(bruta.get("arquivo") or "")
+                if arquivo not in _ULTRON_SITE_ARQUIVOS or arquivo not in arquivos:
+                    raise ValueError(f"Arquivo nao permitido no site: {arquivo}")
+                op=_ultron_normalizar_ops([bruta])[0]
+                buscar,trocar=op["buscar"],op["trocar"]
+                if not buscar or len(buscar)>12000 or len(trocar)>40000:
+                    raise ValueError("Operacao do site grande demais.")
+                if novos[arquivo].count(buscar)!=1:
+                    raise ValueError(f"Ancora nao unica em {arquivo}: "+buscar[:100].replace("\n"," "))
+                for proibido in _ULTRON_PROIBIDO:
+                    if trocar.count(proibido)>buscar.count(proibido):
+                        raise ValueError(f"Patch do site tenta mexer em parte protegida ({proibido}).")
+                novos[arquivo]=novos[arquivo].replace(buscar,trocar,1)
+                if len(novos[arquivo])>600000: raise ValueError(f"{arquivo} ficou grande demais.")
+                ops.append({"arquivo":arquivo,"buscar":buscar,"trocar":trocar})
+            for nome,texto_novo in novos.items():
+                if texto_novo==arquivos[nome]: continue
+                if nome.endswith(".html") and ("nav-lateral.js" in arquivos[nome] and "nav-lateral.js" not in texto_novo):
+                    raise ValueError(f"{nome} perderia o menu lateral.")
+                if texto_novo.count("<script")!=arquivos[nome].count("<script") and nome.endswith(".html"):
+                    pass  # script novo e permitido; sintaxe JS e do navegador
+            import difflib,hashlib
+            diffs=[]
+            for nome in novos:
+                if novos[nome]!=arquivos[nome]:
+                    diffs.append("\n".join(list(difflib.unified_diff(
+                        arquivos[nome].splitlines(),novos[nome].splitlines(),
+                        nome+" antes",nome+" depois",lineterm=""))[:600]))
+            return {"resumo":str(dados2.get("resumo") or pedido)[:500],
+                    "substituicoes":ops,"diff":("\n\n".join(diffs))[:60000],
+                    "baseHash":hashlib.sha256(json.dumps(arquivos,sort_keys=True).encode()).hexdigest()}
+        except Exception as erro:
+            ultimo=erro; print(f"Ultron site tentativa {tentativa+1}/3 falhou: {erro}")
+    raise ValueError(f"Nao consegui gerar patch do site valido em 3 tentativas. Ultimo erro: {ultimo}")
+
 async def _loop_ultron():
     if not ULTRON_SECRET:
         print("Ultron desligado: falta ULTRON_BOT_SECRET no Railway.")
@@ -6116,7 +6198,7 @@ async def _loop_ultron():
                     await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                             {"id": job["id"], "status": "processando"})
                     try:
-                        patch = await asyncio.wait_for(_ultron_gerar_patch(job["pedido"], job.get("anexos")), timeout=900)
+                        patch = await asyncio.wait_for((_ultron_gerar_patch_site if job.get("alvo")=="site" else _ultron_gerar_patch)(job["pedido"], job.get("anexos")), timeout=900)
                     except Exception as erro:
                         await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                                 {"id": job["id"], "status": "erro", "erro": str(erro)[:1000]})
