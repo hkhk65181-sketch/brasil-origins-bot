@@ -5706,6 +5706,179 @@ async def candidatar_cmd(ctx):
         await ctx.send("Não tenho permissão de criar canais. Me dá 'Gerenciar Canais' 🙂")
 
 
+
+# ---- Ultron: painel IA no site atualiza o bot (dois modos, com travas) ----
+# Dono pede no Painel ADM do site. Modo aprovacao: gera patch, dono aprova.
+# Modo automatico: gera, valida e publica sozinho. Quem publica no GitHub e
+# o Worker (token la, nao aqui); rollback automatico se o bot novo nao subir.
+# Precisa ULTRON_BOT_SECRET igual no Railway e no Worker.
+ULTRON_SECRET = os.getenv("ULTRON_BOT_SECRET", "")
+_ULTRON_PROIBIDO = [
+    "DISCORD_TOKEN", "GEMINI_API_KEY", "GEMINI_CHAVES", "ULTRON_SECRET",
+    "SPEECHIFY_API_KEY", "ELEVENLABS", "CLOUDFLARE_API_TOKEN", "webhook",
+    "subprocess", "eval(", "exec(", "__import__", "os.system", "os.remove",
+    "shutil.rmtree", "813942802341560332", "1532107539280564335",
+    "_guild_permitida", "bot.run(", "os.environ", "os.getenv",
+    # Nunca mexer em senha/e-mail de conta nenhuma (pedido do dono).
+    "senha", "password", "passwd", "e-mail", "email", "trocar_senha",
+    "mudar_senha", "reset_senha", "recuperar_senha", "change_password",
+]
+
+def _ultron_http(metodo, caminho, dados=None):
+    import json, urllib.request
+    req = urllib.request.Request(
+        EFEITO_BACKEND + caminho,
+        data=json.dumps(dados).encode() if dados is not None else None,
+        headers={"Content-Type": "application/json", "User-Agent": "BrasilOriginsBot",
+                 "x-ultron-secret": ULTRON_SECRET},
+        method=metodo,
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read() or b"{}")
+
+def _ultron_hash_fonte():
+    import hashlib
+    try:
+        with open(__file__, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except Exception:
+        return ""
+
+def _ultron_validar(fonte, substituicoes):
+    """Valida patch: ancora unica, proibidos, tamanho, sintaxe, comandos."""
+    import ast
+    if not substituicoes or len(substituicoes) > 6:
+        raise ValueError("Patch precisa de 1 a 6 substituicoes.")
+    total = 0
+    novo = fonte
+    for sub in substituicoes:
+        buscar, trocar = str(sub.get("buscar") or ""), str(sub.get("trocar") or "")
+        if not buscar or len(buscar) > 8000 or len(trocar) > 12000:
+            raise ValueError("Substituicao grande demais.")
+        total += abs(len(trocar) - len(buscar)) + min(len(buscar), len(trocar)) // 4
+        if novo.count(buscar) != 1:
+            raise ValueError("Trecho nao encontrado ou duplicado no bot.py.")
+        for proibido in _ULTRON_PROIBIDO:
+            if proibido in trocar or proibido in buscar:
+                raise ValueError(f"Patch tenta mexer em parte protegida ({proibido}).")
+        novo = novo.replace(buscar, trocar, 1)
+    if total > 20000:
+        raise ValueError("Diff grande demais pro Ultron (max ~20 mil caracteres).")
+    compile(novo, "bot.py", "exec")
+    arvore = ast.parse(novo)
+    prefixo, slash = [], []
+    for no in ast.walk(arvore):
+        if isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in no.decorator_list:
+                texto = ast.unparse(dec)
+                if texto.startswith("bot.command"):
+                    prefixo.append(no.name)
+                elif "app_commands.command" in texto or texto.startswith("bot.tree.command"):
+                    slash.append(no.name)
+    if len(prefixo) != len(set(prefixo)):
+        raise ValueError("Comando prefixo duplicado.")
+    if len(slash) > 100 or len(slash) != len(set(slash)):
+        raise ValueError(f"Slash invalido: {len(slash)} (max 100, sem duplicar).")
+    return novo
+
+def _ultron_trechos(fonte, pedido):
+    """Trechos relevantes do bot.py pro Gemini nao precisar do arquivo todo."""
+    import re
+    palavras = [w for w in re.findall(r"[a-zA-Z_]{4,}", pedido.lower()) if w not in
+                ("para", "como", "quando", "quero", "fazer", "bot", "comando", "comandos")]
+    linhas = fonte.splitlines()
+    marcados = set()
+    for i, linha in enumerate(linhas):
+        baixo = linha.lower()
+        if any(w in baixo for w in palavras[:12]):
+            for j in range(max(0, i - 6), min(len(linhas), i + 7)):
+                marcados.add(j)
+    trechos, atual = [], []
+    for i in sorted(marcados):
+        if atual and i - atual[-1] > 1:
+            trechos.append("\n".join(linhas[j] for j in atual)); atual = []
+        atual.append(i)
+    if atual:
+        trechos.append("\n".join(linhas[j] for j in atual))
+    # Ponto de insercao de comando novo + exemplo de handler existente.
+    idx = fonte.find("@bot.event\nasync def on_ready")
+    if idx > 0:
+        trechos.append(fonte[max(0, idx - 1200):idx + 200])
+    return "\n\n# ---- trecho ----\n".join(trechos)[:45000]
+
+async def _ultron_gerar_patch(pedido):
+    fonte = open(__file__, encoding="utf-8").read()
+    trechos = _ultron_trechos(fonte, pedido)
+    prompt = (
+        "Voce e o Ultron, dev do bot Discord Brasil Origins (discord.py, arquivo unico bot.py). "
+        "Pedido do dono: " + pedido + "\n\n"
+        "Responda SO JSON: {\"resumo\": \"...\", \"substituicoes\": [{\"buscar\": \"trecho EXATO do codigo\", \"trocar\": \"trecho novo\"}]} "
+        "ou {\"erro\": \"motivo\"} se nao der. Regras: buscar precisa existir EXATAMENTE uma vez nos trechos; "
+        "max 6 substituicoes, diff pequeno; nao mexa em tokens/segredos/permissoes do dono/trava do confirma; "
+        "nao apague dados nem comandos existentes; slash max 100 (novo comando = prefixo ! se nao tiver certeza); "
+        "frases falando normal aceitam sem acento, da/pra; handler deterministico antes da IA; "
+        "nunca afirme acao nao executada. Trechos atuais do bot.py:\n\n" + trechos
+    )
+    texto = await _responder_ia_texto(prompt) if "_responder_ia_texto" in globals() else None
+    if not texto:
+        # Fallback: modelo direto, sem instrucao de conversa.
+        import google.generativeai as genai
+        modelo = genai.GenerativeModel(IA_MODELO)
+        resp = await asyncio.to_thread(modelo.generate_content, prompt)
+        texto = getattr(resp, "text", "") or ""
+    inicio, fim = texto.find("{"), texto.rfind("}")
+    if inicio < 0 or fim <= inicio:
+        raise ValueError("IA nao devolveu patch em JSON.")
+    dados = json.loads(texto[inicio:fim + 1])
+    if dados.get("erro"):
+        raise ValueError(str(dados["erro"])[:500])
+    substituicoes = dados.get("substituicoes") or []
+    _ultron_validar(fonte, substituicoes)
+    import difflib, hashlib
+    novo = fonte
+    for sub in substituicoes:
+        novo = novo.replace(sub["buscar"], sub["trocar"], 1)
+    diff = "\n".join(list(difflib.unified_diff(
+        fonte.splitlines(), novo.splitlines(), "bot.py antes", "bot.py depois", lineterm=""))[:300])
+    return {
+        "resumo": str(dados.get("resumo") or pedido)[:500],
+        "substituicoes": substituicoes,
+        "diff": diff[:20000],
+        "baseHash": hashlib.sha256(fonte.encode()).hexdigest(),
+    }
+
+async def _loop_ultron():
+    if not ULTRON_SECRET:
+        print("Ultron desligado: falta ULTRON_BOT_SECRET no Railway.")
+        return
+    print("Ultron ligado: vigiando pedidos do painel do site.")
+    while True:
+        try:
+            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/heartbeat", {"hash": _ultron_hash_fonte()})
+            dados = await asyncio.to_thread(_ultron_http, "GET", "/api/ultron/fila")
+            job = dados.get("job")
+            if job:
+                if job.get("status") == "aprovado":
+                    await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar", {"id": job["id"]})
+                else:
+                    await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
+                                            {"id": job["id"], "status": "processando"})
+                    try:
+                        patch = await _ultron_gerar_patch(job["pedido"])
+                    except Exception as erro:
+                        await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
+                                                {"id": job["id"], "status": "erro", "erro": str(erro)[:1000]})
+                    else:
+                        if job.get("modo") == "automatico":
+                            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar",
+                                                    {"id": job["id"], **patch})
+                        else:
+                            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
+                                                    {"id": job["id"], "status": "aguardando_aprovacao", **patch})
+        except Exception as erro:
+            print(f"Erro loop Ultron: {erro}")
+        await asyncio.sleep(45)
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -5740,6 +5913,9 @@ async def on_ready():
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
+    if not getattr(bot, "_loop_ultron_iniciado", False):
+        bot._loop_ultron_iniciado = True
+        asyncio.create_task(_loop_ultron())
     if not getattr(bot, "_loop_formularios_iniciado", False):
         bot._loop_formularios_iniciado = True
         asyncio.create_task(_loop_formularios_staff())
