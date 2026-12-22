@@ -512,7 +512,7 @@ PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "refaz", "refazer", "dá", "dar", "tira", "tirar", "adiciona", "adicionar",
                   "deixa", "deixar", "tranca", "trancar", "destranca", "destrancar",
                   "move", "mover", "coloca", "colocar", "slowmode", "tópico", "topico",
-                  "da cargo", "de cargo", "acesso", "deleta", "deletar", "copia", "copiar", "retire", "retira", "retirar", "remove", "remover", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
+                  "da cargo", "de cargo", "acesso", "deleta", "deletar", "copia", "copiar", "inspira", "inspirado", "inspirada", "retire", "retira", "retirar", "remove", "remover", "give", "retirou", " da ", " de ", "adciona", "permissao", "permissão", "bota")
 
 
 def pode_administrar(member, acao):
@@ -526,6 +526,8 @@ def pode_administrar(member, acao):
     perms = member.guild_permissions
     if perms.administrator:
         return True
+    if acao == "inspirar_servidor":
+        return perms.manage_guild or (perms.manage_channels and perms.manage_roles)
     if acao in ("criar_canal", "renomear_canal", "refazer_canal", "apagar_canal",
                 "criar_categoria", "mover_canal", "topico_canal", "slowmode_canal",
                 "trancar_canal", "destrancar_canal", "criar_canais_massa",
@@ -727,6 +729,22 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\b(?:n[aã]o\s+retirou|retire|retira|retirar|tira|tirar|remove|remover)\s+(?:o\s+|esse\s+)?cargo\s+(.+?)\s+d[eo]s?\s+(.+)$", texto, re.I)
     if m and "id do cargo" not in m.group(1).lower():
         return {"acao": "tirar_cargo", "nome": limpa(m.group(1)), "membro": limpa(m.group(2))}
+    # Inspirar != copiar: pega so os TEMAS de servidores de referencia
+    # (ou da foto) e cria estrutura original, nomes proprios, sem apagar
+    # nada — por isso nao pede "confirma".
+    _norm_insp = _normalizar_texto(texto)
+    if "inspir" in _norm_insp and any(w in _norm_insp for w in ("servidor", "server", "estrutura", "foto", "estilo", "chat", "canal", "categoria")):
+        _fonte = ""
+        _m_fonte = re.search(r"inspir\w*\s+(?:no|na|nos|nas|em|de|do|da|desse|deste|dessa|desta)\s+(?:servidor\s+|server\s+)?(.+)$", _norm_insp)
+        if _m_fonte:
+            _fonte = limpa(_m_fonte.group(1))
+            _fonte = re.sub(r"\s+(confirm\w*|por favor|pfv|ai)$", "", _fonte)
+            if _fonte in ("servidores", "servidor", "server", "foto", "essa foto", "nessa foto", "dessa foto", "estilo", "esse estilo"):
+                _fonte = ""
+        _m_qtd = re.search(r"\b(\d+)\s*(?:chats?|canais)\b", _norm_insp)
+        return {"acao": "inspirar_servidor", "nome": _fonte,
+                "quantidade": int(_m_qtd.group(1)) if _m_qtd else 0,
+                "foto": "foto" in _norm_insp}
     if re.search(r"copia(r)?\s+(o\s+)?(servidor|server|chats|canais|estrutura)", texto, re.I):
         return {"acao": "copiar_servidor", "nome": ""}
     # Criacao organizada vem ANTES do organizar generico: e criar chats
@@ -1041,6 +1059,212 @@ async def _embelezar_todos_canais(guild, autor, estilo=""):
     return "\n".join(partes)
 
 
+
+# --- Inspirar em servidores (nao copiar) -----------------------------------
+# Catalogo de temas: cada tema tem variantes ORIGINAIS de categoria/canais/
+# cargos. A referencia (servidor onde o bot esta, ou foto) so diz QUAIS
+# temas usar; os nomes criados nunca sao os nomes exatos da referencia.
+_TEMAS_INSPIRACAO = {
+    "entrada": {"chaves": ("boas-vindas", "bem-vindo", "regras", "verificacao", "portaria", "entrada", "comeco"),
+                "categorias": ["🚪┃PORTAL", "🌱┃COMEÇO", "🧭┃PRIMEIROS PASSOS"],
+                "canais": [("👋", "cheguei-agora"), ("📜", "combinados"), ("✅", "liberar-acesso"), ("🧭", "por-onde-comecar"), ("🗺️", "mapa-do-server")],
+                "cargos": [("🌱 Novato", 0x2ecc71), ("🧭 Explorador", 0x1abc9c)]},
+    "anuncios": {"chaves": ("anuncio", "novidade", "aviso", "atualizac", "update", "noticias"),
+                 "categorias": ["📣┃MURAL", "🗞️┃JORNALZINHO", "🔔┃FIQUE-LIGADO"],
+                 "canais": [("📣", "mural-oficial"), ("🆕", "o-que-mudou"), ("📌", "avisos-rapidos"), ("🗓️", "agenda-da-semana"), ("🚀", "lancamentos")],
+                 "cargos": [("📣 Porta-voz", 0xe67e22)]},
+    "comunidade": {"chaves": ("geral", "conversa", "chat", "comunidade", "bate-papo", "resenha", "off-topic"),
+                   "categorias": ["💬┃PRAÇA", "☕┃RESENHA", "🌳┃QUINTAL"],
+                   "canais": [("💬", "praca-central"), ("☕", "cafe-e-resenha"), ("🌙", "madrugada"), ("🎲", "assunto-aleatorio"), ("🤝", "conheca-a-galera")],
+                   "cargos": [("💬 Morador", 0x3498db), ("☕ Resenheiro", 0x9b59b6)]},
+    "jogos": {"chaves": ("minecraft", "jogo", "pvp", "raid", "minerac", "construc", "sobreviv", "gameplay"),
+              "categorias": ["🎮┃ARENA", "⛏️┃MUNDO", "🏹┃AVENTURA"],
+              "canais": [("🎮", "partidas"), ("⛏️", "cavando-junto"), ("🏰", "suas-construcoes"), ("⚔️", "desafios"), ("🐉", "chefao-da-semana")],
+              "cargos": [("🎮 Jogador", 0xe74c3c), ("🏆 Campeão", 0xf1c40f)]},
+    "midia": {"chaves": ("midia", "arte", "video", "meme", "musica", "foto", "clips", "desenho"),
+              "categorias": ["🎨┃GALERIA", "📸┃VITRINE", "🎬┃CINEMINHA"],
+              "canais": [("🎨", "galeria-da-galera"), ("😂", "memes-do-dia"), ("🎥", "clips-e-videos"), ("🎵", "som-do-momento"), ("📸", "prints")],
+              "cargos": [("🎨 Artista", 0xe91e63), ("😂 Memeiro", 0xffeb3b)]},
+    "suporte": {"chaves": ("suporte", "atendimento", "ticket", "duvida", "ajuda", "denuncia"),
+                "categorias": ["🛟┃AJUDA", "🧰┃RESOLVE-AÍ", "📬┃BALCÃO"],
+                "canais": [("🛟", "preciso-de-ajuda"), ("🎫", "abrir-chamado"), ("❓", "perguntas-frequentes"), ("🐛", "achei-um-bug"), ("💡", "ideias-e-sugestoes")],
+                "cargos": [("🛟 Ajudante", 0x00bcd4)]},
+    "economia": {"chaves": ("economia", "loja", "coins", "ranking", "sorteio", "vip", "mercado", "banco"),
+                 "categorias": ["💰┃BOLSO", "🏪┃FEIRINHA", "🎁┃PRÊMIOS"],
+                 "canais": [("💰", "meu-saldo"), ("🏪", "feirinha"), ("🏆", "placar-geral"), ("🎁", "premios-e-sorteios"), ("⭐", "clube-vip")],
+                 "cargos": [("💰 Comerciante", 0xf39c12), ("⭐ VIP", 0xffd700)]},
+    "bots": {"chaves": ("bot", "comando", "logs", "verificacao", "automacao"),
+             "categorias": ["🤖┃ROBÔS", "⚙️┃ENGRENAGEM", "🛰️┃CENTRAL"],
+             "canais": [("🤖", "comandos-aqui"), ("🎖️", "pegar-cargos"), ("📋", "registro"), ("🛠️", "ferramentas"), ("🎮", "brincar-com-bots")],
+             "cargos": [("🤖 Robô Amigo", 0x95a5a6)]},
+    "clas": {"chaves": ("cla", "clan", "guilda", "time", "faccao", "alianca", "guerra"),
+             "categorias": ["🏰┃FORTALEZA", "🛡️┃ALIADOS", "⚔️┃CAMPO-DE-BATALHA"],
+             "canais": [("🏰", "quartel-general"), ("🛡️", "recrutamento"), ("⚔️", "guerras-marcadas"), ("🗺️", "territorios"), ("🤝", "aliancas")],
+             "cargos": [("🏰 Líder de Clã", 0xc0392b), ("🛡️ Recruta", 0x7f8c8d)]},
+    "voz": {"chaves": ("voz", "call", "audio", "palco", "karaoke"),
+            "categorias": ["🎙️┃CALLS", "🔊┃SOM-ABERTO", "🌙┃NOITE"],
+            "canais": [("🔊", "voz-da-praca"), ("🎧", "ouvindo-junto"), ("🎮", "call-do-jogo"), ("🌙", "call-da-madrugada"), ("🎉", "festa-na-call")],
+            "cargos": [("🎙️ Voz Ativa", 0x8e44ad)], "voz": True},
+    "eventos": {"chaves": ("evento", "festa", "campeonato", "torneio", "competicao", "aniversario"),
+                "categorias": ["🎉┃FESTA", "🏟️┃ESTÁDIO", "🎪┃CIRCO"],
+                "canais": [("🎉", "festa-marcada"), ("🏟️", "torneios"), ("📸", "fotos-do-evento"), ("🏅", "vencedores"), ("🎂", "aniversarios")],
+                "cargos": [("🎉 Animador", 0xff5722)]},
+    "parcerias": {"chaves": ("parceria", "divulgac", "bump", "anuncio-de-servidor"),
+                  "categorias": ["🤝┃PONTES", "🌐┃VIZINHANÇA", "📢┃VITRINE"],
+                  "canais": [("🤝", "parceiros"), ("🌐", "servidores-amigos"), ("🔝", "empurrar-o-server"), ("📩", "quero-parceria")],
+                  "cargos": [("🤝 Parceiro", 0x16a085)]},
+    "staff": {"chaves": ("staff", "equipe", "moderac", "admin", "logs-da-equipe"),
+              "categorias": ["🛡️┃BASTIDORES", "🧭┃TORRE", "🔐┃SALA-DA-EQUIPE"],
+              "canais": [("🛡️", "sala-da-equipe"), ("📋", "ocorrencias"), ("🧭", "planejamento"), ("🔐", "assuntos-internos")],
+              "cargos": [("🛡️ Equipe", 0x2c3e50), ("🧭 Coordenador", 0x34495e)]},
+}
+_TEMAS_PADRAO_INSPIRACAO = ["entrada", "anuncios", "comunidade", "jogos", "midia", "suporte", "economia", "voz"]
+
+
+def _temas_de_nomes(nomes):
+    """Temas detectados numa lista de nomes (referencia ou foto)."""
+    achados = []
+    texto = " | ".join(_chave_nome_discord(n) for n in nomes if n)
+    for tema, dados in _TEMAS_INSPIRACAO.items():
+        if any(chave in texto for chave in dados["chaves"]):
+            achados.append(tema)
+    return achados
+
+
+def _temas_de_guilds(guilds):
+    temas = []
+    for g in guilds:
+        nomes = [c.name for c in g.channels] + [r.name for r in g.roles]
+        for tema in _temas_de_nomes(nomes):
+            if tema not in temas:
+                temas.append(tema)
+    return temas
+
+
+async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_desc, quantidade=0, nomes_referencia=None):
+    """Cria estrutura ORIGINAL a partir de temas. Nao apaga/renomeia nada,
+    nao usa nome exato da referencia, idempotente, teto 500, background
+    com progresso e cancelavel com 'para'. Devolve texto inicial/erro."""
+    temas = [t for t in (temas or []) if t in _TEMAS_INSPIRACAO]
+    if len(temas) < 3:
+        for t in _TEMAS_PADRAO_INSPIRACAO:
+            if t not in temas:
+                temas.append(t)
+            if len(temas) >= 8:
+                break
+    perms_bot = guild.me.guild_permissions if guild.me else None
+    if perms_bot is not None and not perms_bot.administrator:
+        faltando = []
+        if not perms_bot.manage_channels:
+            faltando.append("Gerenciar canais")
+        if not perms_bot.manage_roles:
+            faltando.append("Gerenciar cargos")
+        if faltando:
+            return ("⚠️ Não comecei: nesse servidor eu não tenho " + " nem ".join(faltando) +
+                    ", então ia fazer só parte. Liga **Administrador** no meu cargo "
+                    "(Configurações do servidor > Cargos > Brasil Origins), arrasta ele pra perto do topo e manda de novo.")
+    livres = 500 - len(guild.channels)
+    if livres <= 0:
+        return f"O Discord limita o servidor a 500 canais no total e esse já tem {len(guild.channels)}. Não dá pra criar mais sem apagar."
+    # Plano: categorias + canais (quantidade = teto de chats, se pedida).
+    plano = []  # (tema, nome_categoria, [(emoji, base, eh_voz)])
+    semente = guild.id % 997
+    for i, tema in enumerate(temas):
+        dados = _TEMAS_INSPIRACAO[tema]
+        nome_cat = dados["categorias"][(semente + i) % len(dados["categorias"])]
+        canais = [(emoji, base, bool(dados.get("voz"))) for emoji, base in dados["canais"]]
+        plano.append((tema, nome_cat, canais))
+    total_chats = sum(len(c) for _t, _n, c in plano)
+    if quantidade and quantidade > total_chats:
+        # Pediu mais chats: repete os temas com variantes numeradas.
+        rodada = 2
+        while total_chats < quantidade and rodada <= 20:
+            for tema, nome_cat, canais in list(plano):
+                if total_chats >= quantidade:
+                    break
+                plano.append((tema, f"{nome_cat} {rodada}",
+                              [(e, f"{b}-{rodada}", v) for e, b, v in canais]))
+                total_chats += len(canais)
+            rodada += 1
+    if quantidade:
+        total_chats = min(total_chats, quantidade)
+    chaves_referencia = {_chave_nome_discord(n) for n in (nomes_referencia or []) if n}
+    async def _inspirar():
+        feitos_cat = feitos_chats = feitos_cargos = pulados = falhas = 0
+        existentes = {_chave_nome_discord(c.name) for c in guild.channels}
+        try:
+            for tema, nome_cat, canais in plano:
+                if feitos_chats >= total_chats or len(guild.channels) >= 500:
+                    break
+                cat = _achar_categoria(guild, nome_cat)
+                if cat is None:
+                    try:
+                        cat = await guild.create_category(nome_cat[:100], reason=f"Estrutura inspirada pedida por {autor}")
+                        feitos_cat += 1
+                        existentes.add(_chave_nome_discord(nome_cat))
+                    except Exception:
+                        falhas += 1
+                        continue
+                for emoji, base, eh_voz in canais:
+                    if feitos_chats >= total_chats or len(guild.channels) >= 500:
+                        break
+                    if len(getattr(cat, "channels", []) or []) >= 50:
+                        break
+                    nome_c = f"{emoji}┃{base}"
+                    # Ja existe aqui: pula (idempotente, nao duplica).
+                    if _chave_nome_discord(nome_c) in existentes:
+                        pulados += 1
+                        continue
+                    # Nunca nome exato da referencia: varia o nome.
+                    tentativas = 0
+                    while _chave_nome_discord(nome_c) in chaves_referencia and tentativas < 5:
+                        tentativas += 1
+                        nome_c = f"{emoji}┃{base}-{'hub' if tentativas == 1 else tentativas}"
+                    if _chave_nome_discord(nome_c) in existentes:
+                        pulados += 1
+                        continue
+                    try:
+                        if eh_voz:
+                            await guild.create_voice_channel(nome_c[:100], category=cat, reason=f"Estrutura inspirada pedida por {autor}")
+                        else:
+                            await guild.create_text_channel(nome_c[:100], category=cat, reason=f"Estrutura inspirada pedida por {autor}")
+                        existentes.add(_chave_nome_discord(nome_c))
+                        feitos_chats += 1
+                    except Exception:
+                        falhas += 1
+                    if feitos_chats and feitos_chats % 10 == 0 and canal_atual is not None:
+                        try: await canal_atual.send(f"Criando estrutura inspirada... {feitos_chats}/{total_chats} chats ⏳")
+                        except Exception: pass
+            for tema in temas:
+                for nome_cargo, cor in _TEMAS_INSPIRACAO[tema]["cargos"]:
+                    if _achar_cargo(guild, nome_cargo):
+                        pulados += 1
+                        continue
+                    try:
+                        await guild.create_role(name=nome_cargo[:100], colour=discord.Colour(cor),
+                                                hoist=True, mentionable=True,
+                                                permissions=discord.Permissions.none(),
+                                                reason=f"Estrutura inspirada pedida por {autor}")
+                        feitos_cargos += 1
+                    except Exception:
+                        falhas += 1
+        except asyncio.CancelledError:
+            raise
+        if canal_atual is not None:
+            partes = [f"✅ Estrutura inspirada pronta{fonte_desc}: {feitos_cat} categoria(s), {feitos_chats} chat(s) e {feitos_cargos} cargo(s) novos, com nomes próprios (não copiei nome igual da referência)."]
+            if pulados:
+                partes.append(f"{pulados} já existiam e ficaram como estavam.")
+            if falhas:
+                partes.append(f"⚠️ {falhas} falharam (permissão do bot ou limite do Discord) — confere se meu cargo tem Administrador e tá perto do topo.")
+            partes.append("Não apaguei nem renomeei nada que já existia.")
+            try: await canal_atual.send(" ".join(partes))
+            except Exception: pass
+    _registrar_acao(guild.id, _inspirar())
+    return (f"Criando estrutura **inspirada**{fonte_desc} — temas: {', '.join(temas)}. "
+            f"Vou criar categorias, chats e cargos com nomes próprios, sem copiar igual e sem apagar nada... "
+            f"pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
+
+
 async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, message=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
@@ -1074,7 +1298,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         return await _embelezar_todos_canais(guild, autor, estilo)
     if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
         return None
-    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick", "servidor", "server", "canais", "chats")):
+    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick", "servidor", "server", "canais", "chats", "inspir", "estrutura", "foto")):
         return None
     pedido = _interpretar_pedido_admin_local(pergunta, canal_atual)
     if pedido is None:
@@ -1307,6 +1531,31 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             setattr(overwrite, perm, dar)
             await canal.set_permissions(cargo, overwrite=overwrite)
             return f"Permissão **{pedido.get('permissao')}** {'dada pro' if dar else 'tirada do'} cargo {cargo.mention} no chat {canal.mention} ✅"
+        if acao == "inspirar_servidor":
+            if pedido.get("foto") and not (message is not None and message.attachments):
+                return "Manda a foto do servidor junto com 'se inspira nessa foto' que eu leio os temas dela e crio uma estrutura inspirada, sem copiar os nomes 📸"
+            fonte_nome = _normalizar_texto(nome).strip()
+            referencias = []
+            fonte_desc = ""
+            if fonte_nome:
+                for g in bot.guilds:
+                    if fonte_nome in _normalizar_texto(g.name) or _normalizar_texto(g.name) in fonte_nome:
+                        referencias = [g]
+                        break
+            if not referencias:
+                oficial = bot.get_guild(1532107539280564335)
+                referencias = [oficial] if oficial is not None and oficial.id != guild.id else [g for g in bot.guilds if g.id != guild.id][:3]
+            if referencias:
+                fonte_desc = " em **" + ", ".join(g.name for g in referencias) + "**"
+            temas = _temas_de_guilds(referencias)
+            # Tema livre na frase ("inspirado em minecraft/clas/eventos"):
+            for tema in _temas_de_nomes([fonte_nome]):
+                if tema not in temas:
+                    temas.insert(0, tema)
+            nomes_ref = [c.name for g in referencias for c in g.channels] + [r.name for g in referencias for r in g.roles]
+            return await _criar_estrutura_inspirada(
+                guild, autor, canal_atual, temas, fonte_desc,
+                quantidade=int(pedido.get("quantidade") or 0), nomes_referencia=nomes_ref)
         if acao == "copiar_servidor":
             origem = bot.get_guild(GUILD_OFICIAL_ID)
             if origem is None or origem.id == guild.id:
@@ -9018,6 +9267,32 @@ async def on_message(message):
         )
         return
 
+
+    if "inspir" in _normalizar_texto(message.content) and message.attachments:
+        if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
+            await message.channel.send("Só dono/Administrador pode pedir pra inspirar na foto 🙂")
+            return
+        fotos = [a for a in message.attachments if (a.content_type or "").startswith("image/")]
+        if not fotos:
+            await message.channel.send("Manda a foto do servidor junto com 'se inspira nessa foto' que eu leio os temas dela 📸")
+            return
+        await message.channel.send(f"Lendo os temas de {len(fotos)} foto(s) pra criar estrutura inspirada (sem copiar nomes)... ⏳")
+        try:
+            dados_fotos = [(f.content_type, await f.read()) for f in fotos[:10]]
+            prompt_temas = ("Olhe a foto de um servidor Discord. NÃO copie nomes exatos. Extraia só os TEMAS/assuntos das categorias, canais e cargos visíveis (ex.: anuncios, comunidade, jogos, midia, suporte, economia, bots, clas, voz, eventos, parcerias, entrada, staff) e o clima/estilo geral. Responda SÓ JSON válido: {\"temas\":[\"...\"],\"clima\":\"...\"}.")
+            def _chamar_temas(modelo):
+                return modelo.generate_content([prompt_temas] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
+            texto_temas = await asyncio.to_thread(_gerar_com_fallback, _chamar_temas)
+            m_json = re.search(r"\{.*\}", texto_temas or "", re.S)
+            dados_temas = json.loads(m_json.group(0)) if m_json else {}
+        except Exception as erro:
+            await message.channel.send(f"Não consegui ler a foto: {erro}")
+            return
+        temas_foto = _temas_de_nomes([str(t) for t in dados_temas.get("temas", [])] + [str(dados_temas.get("clima") or "")])
+        resposta_insp = await _criar_estrutura_inspirada(
+            message.guild, message.author, message.channel, temas_foto, " na foto")
+        await message.channel.send(resposta_insp)
+        return
     if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto)|servidor\s+da\s+foto", _normalizar_texto(message.content)) and message.attachments:
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
