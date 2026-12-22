@@ -5744,67 +5744,156 @@ def _ultron_hash_fonte():
     except Exception:
         return ""
 
+def _ultron_normalizar_ops(substituicoes):
+    """Aceita substituicao {buscar,trocar} e insercao {tipo,ancora,codigo}
+    (inserir_depois/inserir_antes) — sistema inteiro entra como insercoes
+    grandes ancoradas, sem precisar reescrever trecho existente."""
+    ops=[]
+    for sub in substituicoes or []:
+        if not isinstance(sub,dict): continue
+        tipo=str(sub.get("tipo") or "").strip().lower()
+        if tipo in ("inserir_depois","inserir_antes","insert_after","insert_before"):
+            ancora=str(sub.get("ancora") or sub.get("buscar") or "")
+            codigo=str(sub.get("codigo") or sub.get("trocar") or "")
+            if not ancora or not codigo: continue
+            if tipo in ("inserir_depois","insert_after"):
+                sep="" if ancora.endswith("\n") else "\n"
+                ops.append({"buscar":ancora,"trocar":ancora+sep+codigo})
+            else:
+                sep="" if codigo.endswith("\n") else "\n"
+                ops.append({"buscar":ancora,"trocar":codigo+sep+ancora})
+        else:
+            ops.append({"buscar":str(sub.get("buscar") or ""),"trocar":str(sub.get("trocar") or "")})
+    return ops
+
 def _ultron_validar(fonte, substituicoes):
-    """Valida patch: ancora unica, proibidos, tamanho, sintaxe, comandos."""
-    import ast
-    if not substituicoes or len(substituicoes) > 6:
-        raise ValueError("Patch precisa de 1 a 6 substituicoes.")
-    total = 0
-    novo = fonte
+    """Valida patch de sistema inteiro: ate 24 ops, diff ate ~120 mil
+    caracteres, ancora unica, proibidos so no codigo NOVO (contexto que ja
+    existia na ancora nao bloqueia), sintaxe, comandos preservados sem
+    duplicar, slash <=100, sem funcao/classe duplicada, custom_id novo
+    sem repetir existente."""
+    import ast, collections
+    substituicoes=_ultron_normalizar_ops(substituicoes)
+    if not substituicoes or len(substituicoes)>24:
+        raise ValueError("Patch precisa de 1 a 24 operacoes.")
+    total=0; novo=fonte
     for sub in substituicoes:
-        buscar, trocar = str(sub.get("buscar") or ""), str(sub.get("trocar") or "")
-        if not buscar or len(buscar) > 8000 or len(trocar) > 12000:
-            raise ValueError("Substituicao grande demais.")
-        total += abs(len(trocar) - len(buscar)) + min(len(buscar), len(trocar)) // 4
-        if novo.count(buscar) != 1:
-            raise ValueError("Trecho nao encontrado ou duplicado no bot.py.")
+        buscar,trocar=sub["buscar"],sub["trocar"]
+        if not buscar or len(buscar)>12000 or len(trocar)>40000:
+            raise ValueError("Operacao grande demais (ancora max 12 mil, codigo max 40 mil por operacao).")
+        total+=abs(len(trocar)-len(buscar))+min(len(buscar),len(trocar))//8
+        if novo.count(buscar)!=1:
+            raise ValueError("Ancora nao encontrada ou duplicada no bot.py: "+buscar[:120].replace("\n"," "))
         for proibido in _ULTRON_PROIBIDO:
-            if proibido in trocar or proibido in buscar:
+            # So bloqueia se o termo AUMENTA (codigo novo mexe nisso).
+            if trocar.count(proibido)>buscar.count(proibido):
                 raise ValueError(f"Patch tenta mexer em parte protegida ({proibido}).")
-        novo = novo.replace(buscar, trocar, 1)
-    if total > 20000:
-        raise ValueError("Diff grande demais pro Ultron (max ~20 mil caracteres).")
-    compile(novo, "bot.py", "exec")
-    arvore = ast.parse(novo)
-    prefixo, slash = [], []
-    for no in ast.walk(arvore):
-        if isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for dec in no.decorator_list:
-                texto = ast.unparse(dec)
-                if texto.startswith("bot.command"):
-                    prefixo.append(no.name)
-                elif "app_commands.command" in texto or texto.startswith("bot.tree.command"):
-                    slash.append(no.name)
-    if len(prefixo) != len(set(prefixo)):
-        raise ValueError("Comando prefixo duplicado.")
-    if len(slash) > 100 or len(slash) != len(set(slash)):
-        raise ValueError(f"Slash invalido: {len(slash)} (max 100, sem duplicar).")
+        novo=novo.replace(buscar,trocar,1)
+    if total>120000:
+        raise ValueError("Diff grande demais pro Ultron (max ~120 mil caracteres). Divide o sistema em 2 pedidos.")
+    compile(novo,"bot.py","exec")
+    def _inventario(texto):
+        arvore=ast.parse(texto); prefixo=[];slash=[];defs=[];classes=[]
+        for no in arvore.body:  # so topo: metodo __init__ repete legitimo
+            if isinstance(no,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                defs.append(no.name)
+                for dec in no.decorator_list:
+                    t=ast.unparse(dec)
+                    if t.startswith("bot.command"): prefixo.append(no.name)
+                    elif "app_commands.command" in t or t.startswith("bot.tree.command"): slash.append(no.name)
+            elif isinstance(no,ast.ClassDef): classes.append(no.name)
+        return prefixo,slash,defs,classes
+    p0,s0,d0,c0=_inventario(fonte); p1,s1,d1,c1=_inventario(novo)
+    if len(p1)!=len(set(p1)): raise ValueError("Comando prefixo duplicado.")
+    if len(s1)>100 or len(s1)!=len(set(s1)):
+        raise ValueError(f"Slash invalido: {len(s1)} (max 100, sem duplicar). Novo comando usa prefixo !.")
+    faltando=[n for n in p0 if n not in p1]
+    if faltando: raise ValueError("Patch apaga comando existente: "+", ".join(faltando[:5]))
+    for rotulo,antes,depois in (("funcao",d0,d1),("classe",c0,c1)):
+        dup=[n for n,q in collections.Counter(depois).items() if q>1 and collections.Counter(antes)[n]<q]
+        if dup: raise ValueError(f"{rotulo} duplicada pelo patch: "+", ".join(dup[:5]))
+    ids0=set(re.findall(r'custom_id\s*=\s*f?"([^"{]+)',fonte))
+    ids1=re.findall(r'custom_id\s*=\s*f?"([^"{]+)',novo)
+    dup_ids=[i for i,q in collections.Counter(ids1).items() if q>1 and i not in ids0]
+    if dup_ids: raise ValueError("custom_id duplicado: "+", ".join(dup_ids[:5]))
     return novo
 
+def _ultron_mapa(fonte):
+    """Mapa dos sistemas existentes: secoes, classes/Views, loops, comandos,
+    chaves de config e ancoras de insercao — pra IA plugar sistema novo no
+    lugar certo sem ler o arquivo inteiro."""
+    linhas=fonte.splitlines(); mapa=[]
+    for i,l in enumerate(linhas):
+        ls=l.strip()
+        if ls.startswith("# ----") or ls.startswith("# --- "):
+            mapa.append(f"L{i+1} {ls[:100]}")
+        elif re.match(r"class \w+\(discord\.ui\.View\)",ls):
+            mapa.append(f"L{i+1} VIEW {ls[:100]}")
+        elif re.match(r"async def _loop_\w+",ls):
+            mapa.append(f"L{i+1} LOOP {ls[:80]}")
+        elif re.match(r"def _cfg_\w+",ls):
+            mapa.append(f"L{i+1} CONFIG {ls[:80]}")
+    cmds=re.findall(r'@bot\.command\(name="([^"]+)"',fonte)
+    if cmds: mapa.append("Comandos prefixo existentes ("+str(len(cmds))+"): "+", ".join(cmds))
+    slash=re.findall(r'@bot\.tree\.command\(name="([^"]+)"',fonte)
+    mapa.append(f"Slash existentes: {len(slash)}/100 — comando novo = prefixo ! (slash so se remover outro).")
+    chaves=sorted(set(re.findall(r'config\["([a-z_]+)"\]',fonte)))
+    if chaves: mapa.append("Chaves config ja usadas: "+", ".join(chaves))
+    return "\n".join(mapa)[:12000]
+
+def _ultron_ancoras(fonte):
+    """Ancoras garantidas de insercao (sempre no prompt, nunca cortadas)."""
+    partes=[]
+    for rotulo,marca,antes,depois in (
+        ("ANTES do on_ready = lugar de sistema novo (helpers, Views, loops, comandos prefixo)",
+         "@bot.event\nasync def on_ready",400,300),
+        ("Inicio do on_ready = registrar loop/View persistente do sistema novo",
+         "async def on_ready():",0,900),
+        ("Persistencia: config + salvar_json(ARQUIVO_CONFIG, config)",
+         "def salvar_json",0,500),
+        ("Exemplo View persistente com botoes (formulario staff)",
+         "class PainelFormularioView",0,1400),
+        ("Exemplo config de sistema (_cfg_formularios)",
+         "def _cfg_formularios",0,700),
+    ):
+        idx=fonte.find(marca)
+        if idx>=0:
+            partes.append(f"# ANCORA {rotulo}:\n"+fonte[max(0,idx-antes):idx+depois])
+    return "\n\n".join(partes)
+
 def _ultron_trechos(fonte, pedido):
-    """Trechos relevantes do bot.py pro Gemini nao precisar do arquivo todo."""
-    import re
-    palavras = [w for w in re.findall(r"[a-zA-Z_]{4,}", pedido.lower()) if w not in
-                ("para", "como", "quando", "quero", "fazer", "bot", "comando", "comandos")]
-    linhas = fonte.splitlines()
-    marcados = set()
-    for i, linha in enumerate(linhas):
-        baixo = linha.lower()
-        if any(w in baixo for w in palavras[:12]):
-            for j in range(max(0, i - 6), min(len(linhas), i + 7)):
-                marcados.add(j)
-    trechos, atual = [], []
-    for i in sorted(marcados):
-        if atual and i - atual[-1] > 1:
-            trechos.append("\n".join(linhas[j] for j in atual)); atual = []
+    """Trechos relevantes pontuados (palavra rara vale mais), com ancoras
+    garantidas primeiro — antes o corte de 45 mil comia a ancora no fim."""
+    import unicodedata
+    def norm(t):
+        return "".join(c for c in unicodedata.normalize("NFKD",t.lower()) if not unicodedata.combining(c))
+    parar={"para","como","quando","quero","fazer","bot","comando","comandos","sistema","novo","nova","poder","deixa","manda","cria","criar","adiciona","coloca","faz"}
+    palavras=[]
+    for w in re.findall(r"[a-z_]{4,}",norm(pedido)):
+        if w not in parar and w not in palavras: palavras.append(w)
+    palavras=palavras[:20]
+    linhas=fonte.splitlines(); normadas=[norm(l) for l in linhas]
+    freq={w:sum(1 for l in normadas if w in l) for w in palavras}
+    pontos={}
+    for i,l in enumerate(normadas):
+        p=sum(1.0/max(1,freq[w]) for w in palavras if w in l)
+        if p>0:
+            for j in range(max(0,i-5),min(len(linhas),i+6)):
+                pontos[j]=max(pontos.get(j,0),p)
+    # Blocos contiguos ordenados por pontuacao, teto de tamanho.
+    blocos=[]; atual=[]
+    for i in sorted(pontos):
+        if atual and i-atual[-1]>1: blocos.append(atual); atual=[]
         atual.append(i)
-    if atual:
-        trechos.append("\n".join(linhas[j] for j in atual))
-    # Ponto de insercao de comando novo + exemplo de handler existente.
-    idx = fonte.find("@bot.event\nasync def on_ready")
-    if idx > 0:
-        trechos.append(fonte[max(0, idx - 1200):idx + 200])
-    return "\n\n# ---- trecho ----\n".join(trechos)[:45000]
+    if atual: blocos.append(atual)
+    blocos.sort(key=lambda b:-max(pontos[j] for j in b))
+    trechos=[]; total=0
+    for b in blocos:
+        texto="\n".join(linhas[j] for j in b[:60])
+        if total+len(texto)>70000: continue
+        trechos.append(texto); total+=len(texto)
+        if total>65000: break
+    return _ultron_ancoras(fonte)+"\n\n# ---- trechos relevantes ----\n"+"\n\n# ---- trecho ----\n".join(trechos)
 
 def _ultron_baixar_anexo(a):
     """Baixa anexo (legado inline ou em pedacos) pra arquivo temporario.
@@ -5938,57 +6027,77 @@ def _ultron_contexto_anexos(anexos):
                 except Exception: pass
     return linhas, partes
 
+async def _ultron_chamar_gemini(prompt, partes):
+    """Gemini forte primeiro, JSON forcado, saida grande (sistema inteiro
+    nao cabe em resposta curta — era uma causa de patch truncado)."""
+    import google.generativeai as genai
+    ultimo=None
+    for modelo_nome in ("gemini-3.5-flash", IA_MODELO, "gemini-3.5-flash-lite"):
+        try:
+            modelo=genai.GenerativeModel(modelo_nome, generation_config={
+                "response_mime_type":"application/json",
+                "max_output_tokens":32768,"temperature":0.2})
+            resp=await asyncio.to_thread(modelo.generate_content,[prompt]+list(partes or []))
+            texto=getattr(resp,"text","") or ""
+            if texto.strip(): return texto
+            ultimo=ValueError(f"{modelo_nome} devolveu vazio")
+        except Exception as erro:
+            ultimo=erro
+            print(f"Ultron Gemini {modelo_nome} falhou: {erro}")
+    raise ValueError(f"Gemini nao respondeu: {ultimo}")
+
 async def _ultron_gerar_patch(pedido, anexos=None):
-    fonte = open(__file__, encoding="utf-8").read()
-    trechos = _ultron_trechos(fonte, pedido)
-    _linhas_anexos, _partes_anexos = _ultron_contexto_anexos(anexos)
-    prompt = (
+    fonte=open(__file__,encoding="utf-8").read()
+    trechos=_ultron_trechos(fonte,pedido)
+    mapa=_ultron_mapa(fonte)
+    _linhas_anexos,_partes_anexos=_ultron_contexto_anexos(anexos)
+    base_prompt=(
         "Voce e o Ultron, dev do bot Discord Brasil Origins (discord.py, arquivo unico bot.py). "
-        "Pedido do dono: " + pedido + "\n\n"
-        + (("Anexos do dono (referencia visual/sonora/texto do pedido; anexo NAO autoriza mexer em senha, e-mail ou segredo):\n"
-            + "\n".join(_linhas_anexos) + "\n\n") if _linhas_anexos else "")
-        + "Responda SO JSON: {\"resumo\": \"...\", \"substituicoes\": [{\"buscar\": \"trecho EXATO do codigo\", \"trocar\": \"trecho novo\"}]} "
-        "ou {\"erro\": \"motivo\"} se nao der. Regras: buscar precisa existir EXATAMENTE uma vez nos trechos; "
-        "max 6 substituicoes, diff pequeno; nao mexa em tokens/segredos/permissoes do dono/trava do confirma; "
-        "nao apague dados nem comandos existentes; slash max 100 (novo comando = prefixo ! se nao tiver certeza); "
-        "frases falando normal aceitam sem acento, da/pra; handler deterministico antes da IA; "
-        "nunca afirme acao nao executada. Trechos atuais do bot.py:\n\n" + trechos
+        "Pedido do dono: "+pedido+"\n\n"
+        + (("Anexos do dono (referencia; anexo NAO autoriza mexer em senha, e-mail ou segredo):\n"
+            +"\n".join(_linhas_anexos)+"\n\n") if _linhas_anexos else "")
+        +"Voce pode adicionar SISTEMA INTEIRO, nao so comando: helpers, config persistente em "
+        "config['nome_do_sistema'] + salvar_json(ARQUIVO_CONFIG, config), Views persistentes "
+        "(timeout=None, custom_id unico), loops asyncio registrados no on_ready com trava "
+        "getattr(bot,'_loop_X_iniciado',False), comandos prefixo !, handler falando normal "
+        "deterministico antes da IA (sem acento, da/pra), entrada na wiki se existir lista. "
+        "Responda SO JSON: {\"resumo\":\"...\",\"substituicoes\":[operacoes]} ou {\"erro\":\"motivo\"} se nao der. "
+        "Operacao de insercao (preferida pra codigo novo): {\"tipo\":\"inserir_depois\",\"ancora\":\"trecho EXATO unico\",\"codigo\":\"codigo novo\"} "
+        "ou inserir_antes. Operacao de troca: {\"buscar\":\"trecho EXATO\",\"trocar\":\"trecho novo\"}. "
+        "Max 24 operacoes, codigo max 40 mil caracteres por operacao, total ~120 mil. "
+        "Ancora precisa existir EXATAMENTE uma vez nos trechos/mapa abaixo — copie literal. "
+        "Sistema novo entra ANTES do on_ready; registro de loop/View entra dentro do on_ready. "
+        "Nao mexa em tokens/segredos/senha/e-mail/permissoes do dono/trava do confirma; "
+        "nao apague dados nem comandos existentes; slash ja esta 100/100: comando novo = prefixo !; "
+        "nunca afirme acao nao executada; permissao/hierarquia checada no handler; "
+        "nome de funcao/classe/comando/custom_id novo nao pode repetir existente (ver mapa).\n\n"
+        "MAPA DOS SISTEMAS:\n"+mapa+"\n\nTRECHOS E ANCORAS DO bot.py:\n\n"+trechos
     )
-    texto = None
-    if _partes_anexos:
-        # Com imagem/som: Gemini multimodal direto (ve a imagem, ouve o audio).
-        import google.generativeai as genai
-        modelo = genai.GenerativeModel(IA_MODELO)
-        resp = await asyncio.to_thread(modelo.generate_content, [prompt] + _partes_anexos)
-        texto = getattr(resp, "text", "") or ""
-    if not texto:
-        texto = await _responder_ia_texto(prompt) if "_responder_ia_texto" in globals() else None
-    if not texto:
-        # Fallback: modelo direto, sem instrucao de conversa.
-        import google.generativeai as genai
-        modelo = genai.GenerativeModel(IA_MODELO)
-        resp = await asyncio.to_thread(modelo.generate_content, prompt)
-        texto = getattr(resp, "text", "") or ""
-    inicio, fim = texto.find("{"), texto.rfind("}")
-    if inicio < 0 or fim <= inicio:
-        raise ValueError("IA nao devolveu patch em JSON.")
-    dados = json.loads(texto[inicio:fim + 1])
-    if dados.get("erro"):
-        raise ValueError(str(dados["erro"])[:500])
-    substituicoes = dados.get("substituicoes") or []
-    _ultron_validar(fonte, substituicoes)
-    import difflib, hashlib
-    novo = fonte
-    for sub in substituicoes:
-        novo = novo.replace(sub["buscar"], sub["trocar"], 1)
-    diff = "\n".join(list(difflib.unified_diff(
-        fonte.splitlines(), novo.splitlines(), "bot.py antes", "bot.py depois", lineterm=""))[:300])
-    return {
-        "resumo": str(dados.get("resumo") or pedido)[:500],
-        "substituicoes": substituicoes,
-        "diff": diff[:20000],
-        "baseHash": hashlib.sha256(fonte.encode()).hexdigest(),
-    }
+    ultimo_erro=None
+    for tentativa in range(3):
+        prompt=base_prompt
+        if ultimo_erro:
+            prompt+=("\n\nA tentativa anterior FALHOU na validacao: "+str(ultimo_erro)[:600]
+                     +"\nCorrija e devolva o JSON completo de novo, sem repetir o erro.")
+        try:
+            texto=await _ultron_chamar_gemini(prompt,_partes_anexos)
+            inicio,fim=texto.find("{"),texto.rfind("}")
+            if inicio<0 or fim<=inicio: raise ValueError("IA nao devolveu patch em JSON.")
+            dados=json.loads(texto[inicio:fim+1])
+            if dados.get("erro"): raise ValueError(str(dados["erro"])[:500])
+            substituicoes=_ultron_normalizar_ops(dados.get("substituicoes") or [])
+            novo=_ultron_validar(fonte,substituicoes)
+        except Exception as erro:
+            ultimo_erro=erro
+            print(f"Ultron tentativa {tentativa+1}/3 falhou: {erro}")
+            continue
+        import difflib,hashlib
+        diff="\n".join(list(difflib.unified_diff(
+            fonte.splitlines(),novo.splitlines(),"bot.py antes","bot.py depois",lineterm=""))[:1200])
+        return {"resumo":str(dados.get("resumo") or pedido)[:500],
+                "substituicoes":substituicoes,"diff":diff[:60000],
+                "baseHash":hashlib.sha256(fonte.encode()).hexdigest()}
+    raise ValueError(f"Nao consegui gerar patch valido em 3 tentativas. Ultimo erro: {ultimo_erro}")
 
 async def _loop_ultron():
     if not ULTRON_SECRET:
@@ -6007,7 +6116,7 @@ async def _loop_ultron():
                     await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                             {"id": job["id"], "status": "processando"})
                     try:
-                        patch = await _ultron_gerar_patch(job["pedido"], job.get("anexos"))
+                        patch = await asyncio.wait_for(_ultron_gerar_patch(job["pedido"], job.get("anexos")), timeout=900)
                     except Exception as erro:
                         await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                                 {"id": job["id"], "status": "erro", "erro": str(erro)[:1000]})
