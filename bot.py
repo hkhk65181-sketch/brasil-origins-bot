@@ -5110,6 +5110,574 @@ async def _limpar_slash_global():
                     pass
 
 
+# --- Formulário de staff (atendente) ---------------------------------------
+# Painel com botão / !candidatar abre canal privado e o bot entrevista o
+# player pergunta por pergunta. No fim dá nota 0-10 com rubrica transparente
+# (Gemini + âncora determinística), manda pra #formularios-pendentes com
+# botões Aprovar/Reprovar (só staff) e fecha o canal do formulário.
+# Estado em config["formularios_staff"] (vai no snapshot, sobrevive deploy);
+# botões pendentes são re-registrados no on_ready a partir dos registros.
+
+PERGUNTAS_FORMULARIO_STAFF = [
+    ("nick", "Qual é o seu **nick no Minecraft**?"),
+    ("idade", "Quantos **anos** você tem? (manda só o número, ex: `16`)"),
+    ("cargo", "Qual **cargo** você quer? (ex: Helper, Moderador, Administrador...)"),
+    ("experiencia", "Você já foi **staff em algum servidor**? Conta onde, por quanto tempo e o que você fazia. Se nunca foi, fala isso também, sem problema."),
+    ("tempo", "Quanto **tempo por dia** você consegue ficar online ajudando? E em quais horários mais ou menos?"),
+    ("por_que", "**Por que** você quer entrar pra staff do Brasil Origins?"),
+    ("situacao", "Situação real: dois players estão **brigando no chat** e um terceiro tá usando **hack**. O que você faz, passo a passo?"),
+    ("ja_foi_staff", "Você já foi **punido** (mute/kick/ban) em algum servidor ou já teve cargo retirado? Conta com sinceridade."),
+    ("algo_mais", "Quer falar **mais alguma coisa** pra staff saber de você? (se não, manda `não`)"),
+]
+TEMPO_RESPOSTA_FORMULARIO = 10 * 60  # 10 min por pergunta
+
+
+def _cfg_formularios():
+    cfg = config.get("formularios_staff")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["formularios_staff"] = cfg
+    if not isinstance(cfg.get("registros"), dict):
+        cfg["registros"] = {}
+    cfg.setdefault("contador", 0)
+    return cfg
+
+
+def _salvar_formularios():
+    config["formularios_staff"] = _cfg_formularios()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+def _eh_staff_formulario(member):
+    if member is None or getattr(member, "guild", None) is None:
+        return False
+    guild = member.guild
+    if member.id == guild.owner_id:
+        return True
+    perms = getattr(member, "guild_permissions", None)
+    if perms and (perms.administrator or perms.manage_guild):
+        return True
+    cargo_id = config_ticket().get("cargo_suporte_id")
+    if cargo_id and any(c.id == cargo_id for c in getattr(member, "roles", [])):
+        return True
+    nomes_staff = ("staff", "moderador", "administrador", "admin", "gerente", "suporte", "dono")
+    return any(any(n in _normalizar_texto(c.name) for n in nomes_staff)
+               for c in getattr(member, "roles", []))
+
+
+def _overwrites_staff(guild, membro=None):
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(read_messages=False),
+        guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True),
+    }
+    if membro is not None:
+        overwrites[membro] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+    cargo_id = config_ticket().get("cargo_suporte_id")
+    if cargo_id:
+        cargo = guild.get_role(cargo_id)
+        if cargo:
+            overwrites[cargo] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+    for cargo in guild.roles:
+        nome = _normalizar_texto(cargo.name)
+        if cargo.permissions.administrator or cargo.permissions.manage_guild or any(
+                n in nome for n in ("staff", "moderador", "administrador", "gerente", "suporte")):
+            overwrites[cargo] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+    return overwrites
+
+
+async def _canal_formularios(guild, nome, topico):
+    for canal in guild.text_channels:
+        if _normalizar_texto(canal.name).replace(" ", "-") == nome:
+            return canal
+    categoria = discord.utils.get(guild.categories, name="Formulários Staff")
+    if categoria is None:
+        categoria = await guild.create_category(
+            "Formulários Staff", overwrites=_overwrites_staff(guild),
+            reason="Categoria dos formulários de staff")
+    return await guild.create_text_channel(
+        nome, category=categoria, overwrites=_overwrites_staff(guild),
+        topic=topico, reason="Canal dos formulários de staff")
+
+
+def _registro_formulario_ativo(guild_id, autor_id):
+    for fid, reg in _cfg_formularios()["registros"].items():
+        if (reg.get("guild_id") == guild_id and reg.get("autor_id") == autor_id
+                and reg.get("status") in ("em_andamento", "avaliando", "pendente")):
+            return fid, reg
+    return None, None
+
+
+def _idade_formulario(texto):
+    m = re.search(r"\b(\d{1,3})\b", texto or "")
+    if not m:
+        return None
+    idade = int(m.group(1))
+    return idade if 5 <= idade <= 99 else None
+
+
+def _nota_deterministica_formulario(respostas):
+    """Rubrica transparente, total 10: completude 2, experiência 2,
+    disponibilidade 2, situações 3, idade 1 (fator menor)."""
+    respostas = respostas or {}
+    esperado = {"nick": 3, "idade": 2, "cargo": 5, "experiencia": 60,
+                "tempo": 30, "por_que": 60, "situacao": 100,
+                "ja_foi_staff": 30, "algo_mais": 10}
+    qualidades = []
+    for chave, _pergunta in PERGUNTAS_FORMULARIO_STAFF:
+        texto = str(respostas.get(chave) or "").strip()
+        if not texto:
+            qualidades.append(0.0)
+        elif chave == "algo_mais" and _normalizar_texto(texto) in ("nao", "nada", "so isso"):
+            qualidades.append(0.7)
+        else:
+            qualidades.append(min(len(texto) / esperado.get(chave, 40), 1.0))
+    completude = round(2 * sum(qualidades) / max(len(qualidades), 1), 2)
+
+    exp = _normalizar_texto(respostas.get("experiencia"))
+    if not exp or any(p in exp for p in ("nunca fui", "nunca", "nenhuma", "nao tenho experiencia", "primeira vez")):
+        experiencia = 0.4 if exp else 0.0
+    else:
+        experiencia = 0.8
+        if any(p in exp for p in ("staff", "moderador", "helper", "admin", "suporte", "atendimento")):
+            experiencia += 0.5
+        if re.search(r"\d+\s*(ano|mes|semana)", exp) or any(p in exp for p in ("ano", "meses", "muito tempo")):
+            experiencia += 0.4
+        if any(p in exp for p in ("servidor", "discord", "minecraft", "ticket", "punir", "ajudar")):
+            experiencia += 0.3
+        experiencia = min(experiencia, 2.0)
+
+    tempo = _normalizar_texto(respostas.get("tempo"))
+    if not tempo:
+        disponibilidade = 0.0
+    else:
+        disponibilidade = 0.6
+        horas = re.search(r"(\d+(?:[.,]\d+)?)\s*(h\b|hora)", tempo)
+        if horas:
+            disponibilidade += min(float(horas.group(1).replace(",", ".")) / 4, 1.0)
+        if any(p in tempo for p in ("todo dia", "todos os dias", "diariamente", "segunda", "fim de semana", "final de semana")):
+            disponibilidade += 0.3
+        if re.search(r"\d{1,2}\s*(h|:|as|ate|-|a)\s*\d{1,2}", tempo) or any(
+                p in tempo for p in ("manha", "tarde", "noite", "madrugada")):
+            disponibilidade += 0.2
+        disponibilidade = min(disponibilidade, 2.0)
+
+    sit = _normalizar_texto(respostas.get("situacao"))
+    if not sit:
+        situacoes = 0.0
+    else:
+        situacoes = min(len(sit) / 200, 1.0)  # resposta desenvolvida
+        grupos = [
+            ("acalmar", "separar", "conversar", "ouvir os dois", "nao xingar", "respeito"),
+            ("prova", "print", "video", "gravar", "observar", "confirmar", "verificar"),
+            ("reportar", "avisar", "chamar", "staff superior", "admin", "superior"),
+            ("mute", "kick", "ban", "punir", "advertir", "warn", "regra"),
+            ("hack", "cheat", "trapaça", "trapaca"),
+        ]
+        situacoes += 0.4 * sum(1 for g in grupos if any(p in sit for p in g))
+        if any(p in sit for p in ("xingo de volta", "banir todo mundo", "apago tudo sem")):
+            situacoes -= 0.5
+        situacoes = max(0.0, min(situacoes, 3.0))
+
+    idade = _idade_formulario(str(respostas.get("idade") or ""))
+    if idade is None:
+        nota_idade = 0.0
+    elif idade >= 16:
+        nota_idade = 1.0
+    elif idade >= 13:
+        nota_idade = 0.7
+    elif idade >= 10:
+        nota_idade = 0.4
+    else:
+        nota_idade = 0.2
+
+    criterios = {
+        "Completude e capricho": completude,
+        "Experiência": round(experiencia, 2),
+        "Disponibilidade": round(disponibilidade, 2),
+        "Resposta às situações": round(situacoes, 2),
+        "Idade (fator menor)": nota_idade,
+    }
+    return round(min(sum(criterios.values()), 10.0), 1), criterios
+
+
+async def _avaliar_formulario(respostas):
+    """Nota final: média entre rubrica determinística e Gemini (mesma
+    rubrica). Se a IA falhar, vale só a determinística."""
+    nota_base, criterios = _nota_deterministica_formulario(respostas)
+    resumo = ""
+    fortes, atencao = [], []
+    nota = nota_base
+    fonte = "rubrica do bot"
+    if ia_modelo is not None:
+        linhas = "\n".join(
+            f"- {pergunta}: {str(respostas.get(chave) or '(sem resposta)')[:800]}"
+            for chave, pergunta in PERGUNTAS_FORMULARIO_STAFF)
+        prompt = (
+            "Avalie esta candidatura a staff de um servidor Minecraft com JUSTIÇA, "
+            "usando SÓ esta rubrica (total 10): completude e capricho 0-2, "
+            "experiência 0-2, disponibilidade 0-2, resposta às situações "
+            "(conflito/hacker) 0-3, idade 0-1 como fator MENOR (não discrimine "
+            "por idade: menor de idade com boas respostas pode tirar nota alta; "
+            "idade só tira um pouco). Resposta curta/vaga perde ponto; resposta "
+            "concreta, calma, com provas e chamando superior ganha. Não invente "
+            "nada que não esteja nas respostas.\n\nRESPOSTAS:\n" + linhas +
+            "\n\nResponda SÓ JSON válido: {\"nota\": 0.0, \"resumo\": \"2-3 frases\", "
+            "\"pontos_fortes\": [\"...\"], \"pontos_atencao\": [\"...\"]}")
+        try:
+            texto = await asyncio.wait_for(
+                asyncio.to_thread(_gerar_com_fallback,
+                                  lambda modelo: modelo.generate_content(prompt).text),
+                timeout=60)
+            m = re.search(r"\{.*\}", texto or "", re.S)
+            dados = json.loads(m.group(0)) if m else {}
+            nota_ia = float(dados.get("nota"))
+            nota_ia = max(0.0, min(nota_ia, 10.0))
+            nota = round((nota_base + nota_ia) / 2, 1)
+            resumo = str(dados.get("resumo") or "")[:800]
+            fortes = [str(x)[:200] for x in (dados.get("pontos_fortes") or [])][:4]
+            atencao = [str(x)[:200] for x in (dados.get("pontos_atencao") or [])][:4]
+            fonte = "rubrica do bot + Gemini"
+        except Exception as erro:
+            print(f"Formulário staff: Gemini falhou, usando rubrica ({erro})")
+    if not resumo:
+        resumo = (f"Candidatura avaliada pela rubrica: nota {nota}/10. "
+                  "Veja os critérios e as respostas completas abaixo.")
+    return {"nota": nota, "criterios": criterios, "resumo": resumo,
+            "pontos_fortes": fortes, "pontos_atencao": atencao, "fonte": fonte}
+
+
+def _embed_formulario(fid, reg):
+    status = reg.get("status", "pendente")
+    rotulos = {"pendente": ("⏳ Pendente", discord.Color.gold()),
+               "aprovado": ("✅ Aprovado", discord.Color.green()),
+               "reprovado": ("❌ Reprovado", discord.Color.red())}
+    rotulo, cor = rotulos.get(status, (status, discord.Color.blurple()))
+    respostas = reg.get("respostas") or {}
+    embed = discord.Embed(
+        title=f"📋 Formulário de staff #{fid} — {rotulo}",
+        description=(f"**Player:** <@{reg.get('autor_id')}> (`{reg.get('autor_nome', '?')}`)\n"
+                     f"**Nota: {reg.get('nota', '?')}/10** ({reg.get('fonte_nota', 'rubrica')})\n"
+                     f"{reg.get('resumo', '')}"),
+        color=cor)
+    criterios = reg.get("criterios") or {}
+    if criterios:
+        embed.add_field(
+            name="📊 Critérios",
+            value="\n".join(f"• {nome}: **{valor}**" for nome, valor in criterios.items()),
+            inline=False)
+    if reg.get("pontos_fortes"):
+        embed.add_field(name="💪 Pontos fortes",
+                        value="\n".join(f"• {p}" for p in reg["pontos_fortes"]), inline=False)
+    if reg.get("pontos_atencao"):
+        embed.add_field(name="⚠️ Pontos de atenção",
+                        value="\n".join(f"• {p}" for p in reg["pontos_atencao"]), inline=False)
+    for chave, pergunta in PERGUNTAS_FORMULARIO_STAFF:
+        valor = str(respostas.get(chave) or "(sem resposta)").strip() or "(sem resposta)"
+        embed.add_field(name=re.sub(r"\*\*", "", pergunta)[:256],
+                        value=valor[:1024], inline=False)
+    if reg.get("avaliador_id"):
+        embed.set_footer(text=f"Decisão de {reg.get('avaliador_nome', reg['avaliador_id'])}")
+    return embed
+
+
+class PainelFormularioView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📋 Abrir formulário", style=discord.ButtonStyle.primary,
+                       custom_id="formulario_staff_abrir")
+    async def abrir(self, interaction, button):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            canal = await _abrir_formulario_staff(interaction.guild, interaction.user)
+            await interaction.followup.send(
+                f"Formulário aberto: {canal.mention} ✅ Vai lá que eu te faço as perguntas!", ephemeral=True)
+        except ValueError as erro:
+            await interaction.followup.send(str(erro), ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Não tenho permissão de criar canais. Me dá 'Gerenciar Canais' 🙂", ephemeral=True)
+        except Exception as erro:
+            await interaction.followup.send(f"Não consegui abrir o formulário: {erro}", ephemeral=True)
+
+
+class DecisaoFormularioView(discord.ui.View):
+    def __init__(self, fid="0"):
+        super().__init__(timeout=None)
+        self.fid = str(fid)
+        aprovar = discord.ui.Button(label="✅ Aprovar", style=discord.ButtonStyle.success,
+                                    custom_id=f"formulario_staff_aprovar:{self.fid}")
+        reprovar = discord.ui.Button(label="❌ Reprovar", style=discord.ButtonStyle.danger,
+                                     custom_id=f"formulario_staff_reprovar:{self.fid}")
+        aprovar.callback = self._decidir(True)
+        reprovar.callback = self._decidir(False)
+        self.add_item(aprovar)
+        self.add_item(reprovar)
+
+    def _decidir(self, aprovado):
+        async def callback(interaction):
+            await _decidir_formulario(interaction, self.fid, aprovado)
+        return callback
+
+
+async def _decidir_formulario(interaction, fid, aprovado):
+    if not _eh_staff_formulario(interaction.user):
+        await interaction.response.send_message("Só a staff pode decidir o formulário 🙂", ephemeral=True)
+        return
+    cfg = _cfg_formularios()
+    reg = cfg["registros"].get(str(fid))
+    if not reg or reg.get("status") != "pendente":
+        await interaction.response.send_message("Esse formulário já foi decidido 🙂", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    reg["status"] = "aprovado" if aprovado else "reprovado"
+    reg["avaliador_id"] = interaction.user.id
+    reg["avaliador_nome"] = interaction.user.display_name
+    reg["decidido_em"] = time.time()
+    _salvar_formularios()
+    guild = interaction.guild
+    destino_nome = "formularios-aprovados" if aprovado else "formularios-reprovados"
+    try:
+        destino = await _canal_formularios(
+            guild, destino_nome, "Formulários de staff decididos — só staff.")
+        await destino.send(embed=_embed_formulario(str(fid), reg))
+    except Exception as erro:
+        print(f"Formulário staff: não consegui mandar pra {destino_nome}: {erro}")
+    try:
+        await interaction.message.edit(embed=_embed_formulario(str(fid), reg), view=None)
+    except Exception:
+        pass
+    membro = guild.get_member(reg.get("autor_id")) if guild else None
+    if membro is not None:
+        try:
+            if aprovado:
+                await membro.send(
+                    f"🎉 **Você foi aprovado(a) no formulário de staff do Brasil Origins!** "
+                    f"Sua nota foi **{reg.get('nota')}/10**. A staff vai falar com você sobre os próximos passos 🙂")
+            else:
+                await membro.send(
+                    f"📋 Seu formulário de staff do Brasil Origins foi avaliado (nota **{reg.get('nota')}/10**) "
+                    "e dessa vez não foi aprovado. Obrigado por se candidatar — pode tentar de novo depois 🙂")
+        except Exception:
+            pass
+    await interaction.followup.send(
+        f"Formulário #{fid} {'aprovado ✅' if aprovado else 'reprovado ❌'} e movido pra #{destino_nome}.",
+        ephemeral=True)
+
+
+async def _abrir_formulario_staff(guild, membro):
+    if guild is None:
+        raise ValueError("Usa isso dentro do servidor 🙂")
+    if not guild.me.guild_permissions.manage_channels:
+        raise ValueError("Não tenho permissão de criar canais. Me dá 'Gerenciar Canais' 🙂")
+    fid_ativo, reg_ativo = _registro_formulario_ativo(guild.id, membro.id)
+    if reg_ativo is not None:
+        if reg_ativo.get("status") == "pendente":
+            raise ValueError("Você já tem um formulário aguardando decisão da staff 🙂 Espera eles avaliarem.")
+        canal_ativo = guild.get_channel(reg_ativo.get("canal_id") or 0)
+        if canal_ativo is not None:
+            raise ValueError(f"Você já tem um formulário aberto: {canal_ativo.mention} 🙂")
+        reg_ativo["status"] = "cancelado"
+        _salvar_formularios()
+    cfg = _cfg_formularios()
+    cfg["contador"] = int(cfg.get("contador") or 0) + 1
+    fid = str(cfg["contador"])
+    nome_base = re.sub(r"[^a-z0-9-]", "-", _normalizar_texto(membro.name)).strip("-") or "player"
+    nome = f"formulario-{nome_base}"[:90]
+    if discord.utils.get(guild.text_channels, name=nome):
+        nome = f"{nome}-{fid}"[:90]
+    categoria = discord.utils.get(guild.categories, name="Formulários Staff")
+    if categoria is None:
+        categoria = await guild.create_category(
+            "Formulários Staff", overwrites=_overwrites_staff(guild),
+            reason="Categoria dos formulários de staff")
+    canal = await guild.create_text_channel(
+        nome, category=categoria, overwrites=_overwrites_staff(guild, membro),
+        topic=f"Formulário de staff #{fid} de {membro.display_name} ({membro.id})",
+        reason=f"Formulário de staff de {membro}")
+    reg = {
+        "guild_id": guild.id, "autor_id": membro.id, "autor_nome": membro.display_name,
+        "canal_id": canal.id, "status": "em_andamento", "etapa": 0, "respostas": {},
+        "criado_em": time.time(), "prazo": time.time() + TEMPO_RESPOSTA_FORMULARIO,
+    }
+    cfg["registros"][fid] = reg
+    _salvar_formularios()
+    try:
+        await canal.send(
+            f"📋 Oi {membro.mention}! Eu sou o atendente do formulário de staff do Brasil Origins 🙂\n"
+            f"Vou te fazer **{len(PERGUNTAS_FORMULARIO_STAFF)} perguntas**, uma de cada vez. "
+            "Responde com calma e sinceridade — no fim eu dou uma nota justa de 0 a 10 "
+            "e mando tudo pra staff decidir.\n"
+            f"Você tem **{TEMPO_RESPOSTA_FORMULARIO // 60} minutos** pra responder cada pergunta. "
+            "Se quiser desistir, manda `cancelar`.\n\n"
+            f"**Pergunta 1/{len(PERGUNTAS_FORMULARIO_STAFF)}:** {PERGUNTAS_FORMULARIO_STAFF[0][1]}")
+    except Exception:
+        reg["status"] = "cancelado"
+        _salvar_formularios()
+        try:
+            await canal.delete(reason="Formulário de staff não conseguiu começar")
+        except Exception:
+            pass
+        raise
+    return canal
+
+
+async def _finalizar_formulario(guild, canal, fid, reg):
+    reg["status"] = "avaliando"
+    _salvar_formularios()
+    await canal.send("✅ **Formulário completo!** Avaliando suas respostas e mandando pra staff... ⏳")
+    avaliacao = await _avaliar_formulario(reg.get("respostas") or {})
+    reg.update({"nota": avaliacao["nota"], "criterios": avaliacao["criterios"],
+                "resumo": avaliacao["resumo"], "pontos_fortes": avaliacao["pontos_fortes"],
+                "pontos_atencao": avaliacao["pontos_atencao"], "fonte_nota": avaliacao["fonte"]})
+    linhas = [f"Formulário de staff #{fid} — {reg.get('autor_nome')} ({reg.get('autor_id')})",
+              f"Nota: {reg['nota']}/10 ({reg['fonte_nota']})", ""]
+    for chave, pergunta in PERGUNTAS_FORMULARIO_STAFF:
+        linhas.append(f"{re.sub(r'[*]', '', pergunta)}\n{reg['respostas'].get(chave, '(sem resposta)')}\n")
+    transcript = discord.File(io.BytesIO("\n".join(linhas).encode("utf-8")),
+                              filename=f"formulario-{fid}.txt")
+    try:
+        pendentes = await _canal_formularios(
+            guild, "formularios-pendentes",
+            "Formulários de staff aguardando decisão — só staff. Botões Aprovar/Reprovar.")
+        reg["status"] = "pendente"
+        msg = await pendentes.send(embed=_embed_formulario(fid, reg),
+                                   view=DecisaoFormularioView(fid), file=transcript)
+        reg["pendente_canal_id"] = pendentes.id
+        reg["pendente_msg_id"] = msg.id
+        _salvar_formularios()
+    except Exception as erro:
+        reg["status"] = "em_andamento"
+        reg["etapa"] = len(PERGUNTAS_FORMULARIO_STAFF)
+        _salvar_formularios()
+        await canal.send(
+            f"⚠️ Não consegui mandar pra staff ({erro}). "
+            "Manda qualquer mensagem aqui que eu tento de novo, ou avisa a staff.")
+        return
+    await canal.send(
+        f"🎉 Pronto! Sua nota foi **{reg['nota']}/10** e o formulário já foi pra staff decidir. "
+        "Te aviso no privado quando decidirem. Este canal fecha em 10 segundos 👋")
+    await asyncio.sleep(10)
+    try:
+        await canal.delete(reason=f"Formulário de staff #{fid} enviado pra staff")
+    except Exception:
+        pass
+
+
+async def _processar_mensagem_formulario(message):
+    """True se a mensagem é de um canal de formulário (consome a mensagem)."""
+    cfg = _cfg_formularios()
+    fid = reg = None
+    for f, r in cfg["registros"].items():
+        if r.get("canal_id") == message.channel.id and r.get("status") in ("em_andamento", "avaliando"):
+            fid, reg = f, r
+            break
+    if reg is None:
+        return False
+    if message.author.id != reg.get("autor_id"):
+        return True  # staff pode falar no canal; bot fica quieto
+    if reg.get("status") == "avaliando":
+        return True
+    texto = message.content.strip()
+    if _normalizar_texto(texto) in ("cancelar", "cancela", "desistir", "desisto"):
+        reg["status"] = "cancelado"
+        _salvar_formularios()
+        await message.channel.send("Formulário cancelado 👋 Se mudar de ideia, é só abrir outro. Fechando em 5 segundos...")
+        await asyncio.sleep(5)
+        try:
+            await message.channel.delete(reason=f"Formulário de staff #{fid} cancelado pelo player")
+        except Exception:
+            pass
+        return True
+    etapa = int(reg.get("etapa") or 0)
+    if etapa >= len(PERGUNTAS_FORMULARIO_STAFF):
+        await _finalizar_formulario(message.guild, message.channel, fid, reg)
+        return True
+    chave, _pergunta = PERGUNTAS_FORMULARIO_STAFF[etapa]
+    if not texto:
+        await message.channel.send("Manda a resposta em texto pra eu anotar 🙂")
+        return True
+    if chave == "idade" and _idade_formulario(texto) is None:
+        await message.channel.send("Preciso da sua idade em número, tipo `16` 🙂 Quantos anos você tem?")
+        return True
+    reg.setdefault("respostas", {})[chave] = texto[:1000]
+    reg["etapa"] = etapa + 1
+    reg["prazo"] = time.time() + TEMPO_RESPOSTA_FORMULARIO
+    _salvar_formularios()
+    if reg["etapa"] >= len(PERGUNTAS_FORMULARIO_STAFF):
+        await _finalizar_formulario(message.guild, message.channel, fid, reg)
+    else:
+        proxima = PERGUNTAS_FORMULARIO_STAFF[reg["etapa"]][1]
+        await message.channel.send(
+            f"Anotado ✅\n\n**Pergunta {reg['etapa'] + 1}/{len(PERGUNTAS_FORMULARIO_STAFF)}:** {proxima}")
+    return True
+
+
+async def _loop_formularios_staff():
+    while True:
+        await asyncio.sleep(60)
+        try:
+            agora = time.time()
+            for fid, reg in list(_cfg_formularios()["registros"].items()):
+                if reg.get("status") != "em_andamento" or agora < float(reg.get("prazo") or 0):
+                    continue
+                reg["status"] = "cancelado"
+                _salvar_formularios()
+                guild = bot.get_guild(reg.get("guild_id") or 0)
+                if guild is None:
+                    continue
+                canal = guild.get_channel(reg.get("canal_id") or 0)
+                if canal is not None:
+                    try:
+                        await canal.send("⏰ Tempo esgotado, formulário cancelado. Pode abrir outro quando quiser 👋")
+                        await asyncio.sleep(5)
+                        await canal.delete(reason=f"Formulário de staff #{fid} expirou")
+                    except Exception:
+                        pass
+                membro = guild.get_member(reg.get("autor_id") or 0)
+                if membro is not None:
+                    try:
+                        await membro.send("⏰ Seu formulário de staff expirou por falta de resposta. Pode abrir outro quando quiser 🙂")
+                    except Exception:
+                        pass
+        except Exception as erro:
+            print(f"Loop formulários staff: {erro}")
+
+
+@bot.command(name="formulario_staff", aliases=["formulario", "painel_staff"])
+async def formulario_staff_cmd(ctx):
+    """!formulario_staff — staff posta o painel do formulário de staff."""
+    if ctx.guild is None or not _eh_staff_formulario(ctx.author):
+        await ctx.send("Só a staff pode postar o painel do formulário 🙂")
+        return
+    embed = discord.Embed(
+        title="📋 Formulário de staff — Brasil Origins",
+        description=(
+            "Quer entrar pra **staff** do servidor?\n\n"
+            "Clica no botão abaixo: eu abro um canal privado só pra você "
+            "e te faço as perguntas uma de cada vez (nick, idade, experiência, "
+            "tempo disponível e situações reais).\n\n"
+            "No fim eu dou uma **nota justa de 0 a 10** e mando pra staff "
+            "aprovar ou reprovar. Responde com sinceridade! 🙂"),
+        color=discord.Color.blue())
+    await ctx.send(embed=embed, view=PainelFormularioView())
+
+
+@bot.command(name="candidatar", aliases=["candidatura", "ser_staff"])
+async def candidatar_cmd(ctx):
+    """!candidatar — abre seu formulário de staff."""
+    if ctx.guild is None:
+        await ctx.send("Usa isso dentro do servidor 🙂")
+        return
+    try:
+        canal = await _abrir_formulario_staff(ctx.guild, ctx.author)
+        await ctx.send(f"Formulário aberto: {canal.mention} ✅ Vai lá que eu te faço as perguntas!")
+    except ValueError as erro:
+        await ctx.send(str(erro))
+    except discord.Forbidden:
+        await ctx.send("Não tenho permissão de criar canais. Me dá 'Gerenciar Canais' 🙂")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -5140,6 +5708,13 @@ async def on_ready():
         bot.add_view(FecharTicketView())
         bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
+        bot.add_view(PainelFormularioView())
+        for _fid, _reg in list(_cfg_formularios()["registros"].items()):
+            if _reg.get("status") == "pendente":
+                bot.add_view(DecisaoFormularioView(_fid))
+    if not getattr(bot, "_loop_formularios_iniciado", False):
+        bot._loop_formularios_iniciado = True
+        asyncio.create_task(_loop_formularios_staff())
     try:
         await bot.change_presence(activity=discord.Game(name="Brasil Origins | !ajuda"))
     except Exception as erro:
@@ -5294,6 +5869,7 @@ def texto_ajuda():
         "`!ip` — IP e porta do servidor\n"
         "`!site` — site do servidor | `!app` — baixar o aplicativo\n"
         "`!login` — tutorial de como fazer login e entrar no servidor\n"
+        "`!candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` — staff posta o painel do formulário\n"
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
         "`!ia <pergunta>` — pergunta para a IA do bot\n"
@@ -5378,6 +5954,8 @@ WIKI_CATEGORIAS = [
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "app", "uso": "!app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": False},
         {"nome": "login", "uso": "!login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": False},
+        {"nome": "candidatar", "uso": "!candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": False},
+        {"nome": "formulario_staff", "uso": "!formulario_staff", "desc": "Posta o painel com botão pra abrir o formulário de staff", "quem": "Staff", "slash": False},
         {"nome": "discord", "uso": "!discord", "desc": "Manda o convite do Discord", "quem": "Todo mundo", "slash": True},
         {"nome": "regras", "uso": "!regras", "desc": "Mostra as regras básicas do servidor", "quem": "Todo mundo", "slash": True},
         {"nome": "player", "uso": "!player <nick>", "desc": "Mostra as infos de um player (vale parte do nome, ex: lotuz)", "quem": "Todo mundo", "slash": True},
@@ -9341,6 +9919,10 @@ async def on_message(message):
     if message.guild.id != 1532107539280564335 and message.guild.owner_id != 813942802341560332:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        return
+
+    # Formulário de staff: canal privado consome as respostas do player.
+    if await _processar_mensagem_formulario(message):
         return
 
     # Pedido do tutorial de login falando normal, antes da IA.
