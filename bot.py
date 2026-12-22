@@ -5806,30 +5806,136 @@ def _ultron_trechos(fonte, pedido):
         trechos.append(fonte[max(0, idx - 1200):idx + 200])
     return "\n\n# ---- trecho ----\n".join(trechos)[:45000]
 
+def _ultron_baixar_anexo(a):
+    """Baixa anexo (legado inline ou em pedacos) pra arquivo temporario.
+    Retorna caminho; quem chama apaga. Nunca carrega 500 MB na memoria."""
+    import base64, os, tempfile, urllib.request
+    fd, caminho = tempfile.mkstemp(prefix="ultron-anexo-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            if a.get("uploadId"):
+                total = 0
+                for n in range(int(a.get("chunks") or 0)):
+                    req = urllib.request.Request(
+                        f"{EFEITO_BACKEND}/api/ultron/anexo-chunk?uploadId={a['uploadId']}&n={n}",
+                        headers={"User-Agent": "BrasilOriginsBot", "x-ultron-secret": ULTRON_SECRET})
+                    with urllib.request.urlopen(req, timeout=120) as r:
+                        while True:
+                            bloco = r.read(262144)
+                            if not bloco:
+                                break
+                            f.write(bloco); total += len(bloco)
+                esperado = int(a.get("tamanho") or 0)
+                if esperado and total != esperado:
+                    raise ValueError(f"anexo baixou incompleto ({total}/{esperado} bytes)")
+            else:
+                f.write(base64.b64decode(a.get("dados") or ""))
+    except Exception:
+        try: os.unlink(caminho)
+        except Exception: pass
+        raise
+    return caminho
+
+def _ultron_amostra_ffmpeg(caminho, args, extensao, limite=12_000_000):
+    """Extrai amostra pequena (frame/trecho) com ffmpeg; None se falhar."""
+    import os, subprocess, tempfile
+    fd, saida = tempfile.mkstemp(prefix="ultron-amostra-", suffix=extensao)
+    os.close(fd)
+    try:
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", caminho] + args + [saida],
+                           capture_output=True, timeout=120)
+        if r.returncode == 0 and 0 < os.path.getsize(saida) <= limite:
+            with open(saida, "rb") as f:
+                return f.read()
+    except Exception:
+        pass
+    finally:
+        try: os.unlink(saida)
+        except Exception: pass
+    return None
+
 def _ultron_contexto_anexos(anexos):
-    """Texto + partes multimodais dos anexos do pedido (imagem/som/texto/zip)."""
-    import base64, io, zipfile
+    """Texto + partes multimodais dos anexos. Arquivo grande (ate 500 MB)
+    vira trechos/resumo: texto inicio/meio/fim, zip lista+textos de dentro,
+    imagem reduzida, som/video trecho inicial. Temp apagado no fim."""
+    import io, os, zipfile
     linhas, partes = [], []
     for a in (anexos or [])[:4]:
         nome = str(a.get("nome") or "anexo")[:120]
         tipo = str(a.get("tipo") or "")
+        tamanho = int(a.get("tamanho") or 0)
+        linhas.append(f"- {nome} ({tipo or 'arquivo'}, {tamanho} bytes)")
+        caminho = None
         try:
-            bruto = base64.b64decode(a.get("dados") or "")
-        except Exception:
-            bruto = b""
-        linhas.append(f"- {nome} ({tipo or 'arquivo'}, {len(bruto)} bytes)")
-        if not bruto:
-            continue
-        if tipo.startswith("image/") or tipo.startswith("audio/"):
-            partes.append({"mime_type": tipo, "data": bruto})
-        elif tipo.startswith("text/") or tipo == "application/json" or nome.lower().endswith((".txt", ".md", ".json", ".py", ".js")):
-            linhas.append("Conteudo de " + nome + ":\n" + bruto.decode("utf-8", "replace")[:4000])
-        elif nome.lower().endswith(".zip"):
-            try:
-                nomes = zipfile.ZipFile(io.BytesIO(bruto)).namelist()[:60]
-                linhas.append("Arquivos dentro de " + nome + ": " + ", ".join(nomes))
-            except Exception:
-                linhas.append("(zip nao abriu: " + nome + ")")
+            caminho = _ultron_baixar_anexo(a)
+            tam = os.path.getsize(caminho)
+            if not tam:
+                continue
+            baixo = nome.lower()
+            if tipo.startswith("image/"):
+                if tam <= 15_000_000:
+                    with open(caminho, "rb") as f: partes.append({"mime_type": tipo, "data": f.read()})
+                else:
+                    amostra = _ultron_amostra_ffmpeg(caminho, ["-vf", "scale='min(1280,iw)':-2", "-frames:v", "1"], ".jpg")
+                    if amostra: partes.append({"mime_type": "image/jpeg", "data": amostra})
+                    linhas.append(f"(imagem grande {tam} bytes: mandei versao reduzida)")
+            elif tipo.startswith("audio/"):
+                if tam <= 15_000_000:
+                    with open(caminho, "rb") as f: partes.append({"mime_type": tipo, "data": f.read()})
+                else:
+                    amostra = _ultron_amostra_ffmpeg(caminho, ["-t", "90", "-vn", "-b:a", "64k"], ".mp3")
+                    if amostra: partes.append({"mime_type": "audio/mpeg", "data": amostra})
+                    linhas.append(f"(som grande {tam} bytes: mandei os primeiros 90s)")
+            elif tipo.startswith("video/"):
+                frame = _ultron_amostra_ffmpeg(caminho, ["-ss", "1", "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2"], ".jpg")
+                if frame: partes.append({"mime_type": "image/jpeg", "data": frame})
+                som = _ultron_amostra_ffmpeg(caminho, ["-t", "60", "-vn", "-b:a", "64k"], ".mp3")
+                if som: partes.append({"mime_type": "audio/mpeg", "data": som})
+                linhas.append(f"(video {tam} bytes: mandei 1 frame + primeiros 60s de som)")
+            elif tipo == "application/pdf" or baixo.endswith(".pdf"):
+                if tam <= 15_000_000:
+                    with open(caminho, "rb") as f: partes.append({"mime_type": "application/pdf", "data": f.read()})
+                else:
+                    linhas.append(f"(pdf grande {tam} bytes: nao coube inteiro, so o nome/tamanho)")
+            elif baixo.endswith((".zip", ".mcaddon", ".mcpack")):
+                try:
+                    with zipfile.ZipFile(caminho) as z:
+                        infos = z.infolist()
+                        linhas.append(f"Arquivos dentro de {nome} ({len(infos)}): "
+                                      + ", ".join(i.filename for i in infos[:80]))
+                        lidos = 0
+                        for info in infos:
+                            if lidos >= 6: break
+                            if info.file_size > 2_000_000: continue
+                            if not info.filename.lower().endswith((".txt", ".md", ".json", ".py", ".js", ".lang", ".properties")): continue
+                            try:
+                                texto = z.read(info).decode("utf-8", "replace")[:3000]
+                            except Exception:
+                                continue
+                            linhas.append(f"--- {info.filename} ---\n{texto}")
+                            lidos += 1
+                except Exception:
+                    linhas.append("(zip nao abriu: " + nome + ")")
+            elif tipo.startswith("text/") or tipo == "application/json" or baixo.endswith((".txt", ".md", ".json", ".py", ".js")):
+                with open(caminho, "rb") as f:
+                    if tam <= 12000:
+                        linhas.append("Conteudo de " + nome + ":\n" + f.read().decode("utf-8", "replace"))
+                    else:
+                        ini = f.read(4000)
+                        f.seek(max(0, tam // 2 - 2000)); meio = f.read(4000)
+                        f.seek(max(0, tam - 4000)); fim = f.read(4000)
+                        linhas.append(f"Trechos de {nome} (inicio/meio/fim de {tam} bytes):\n"
+                                      + ini.decode("utf-8", "replace") + "\n[...]\n"
+                                      + meio.decode("utf-8", "replace") + "\n[...]\n"
+                                      + fim.decode("utf-8", "replace"))
+            else:
+                linhas.append(f"(arquivo {tam} bytes sem leitura direta: so nome/tipo/tamanho)")
+        except Exception as erro:
+            linhas.append(f"(nao consegui baixar/ler {nome}: {erro})")
+        finally:
+            if caminho:
+                try: os.unlink(caminho)
+                except Exception: pass
     return linhas, partes
 
 async def _ultron_gerar_patch(pedido, anexos=None):
