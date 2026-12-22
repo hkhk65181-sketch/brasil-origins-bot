@@ -5121,7 +5121,6 @@ async def _limpar_slash_global():
 PERGUNTAS_FORMULARIO_STAFF = [
     ("nick", "Qual é o seu **nick no Minecraft**?"),
     ("idade", "Quantos **anos** você tem? (manda só o número, ex: `16`)"),
-    ("cargo", "Qual **cargo** você quer? (ex: Helper, Moderador, Administrador...)"),
     ("experiencia", "Você já foi **staff em algum servidor**? Conta onde, por quanto tempo e o que você fazia. Se nunca foi, fala isso também, sem problema."),
     ("tempo", "Quanto **tempo por dia** você consegue ficar online ajudando? E em quais horários mais ou menos?"),
     ("por_que", "**Por que** você quer entrar pra staff do Brasil Origins?"),
@@ -5215,11 +5214,25 @@ def _idade_formulario(texto):
     return idade if 5 <= idade <= 99 else None
 
 
+def _cargo_recomendado_formulario(nota):
+    """Cargo pela nota (decisão final é dos donos): <5 não recomendado,
+    5-7.4 suporte (mediano), >=7.5 mod (bom)."""
+    try:
+        nota = float(nota)
+    except (TypeError, ValueError):
+        return "Sem recomendação (sem nota)"
+    if nota >= 7.5:
+        return "🛡️ Moderador (nota boa)"
+    if nota >= 5:
+        return "💬 Suporte (nota mediana)"
+    return "❌ Não recomendado pra staff (nota baixa)"
+
+
 def _nota_deterministica_formulario(respostas):
     """Rubrica transparente, total 10: completude 2, experiência 2,
     disponibilidade 2, situações 3, idade 1 (fator menor)."""
     respostas = respostas or {}
-    esperado = {"nick": 3, "idade": 2, "cargo": 5, "experiencia": 60,
+    esperado = {"nick": 3, "idade": 2, "experiencia": 60,
                 "tempo": 30, "por_que": 60, "situacao": 100,
                 "ja_foi_staff": 30, "algo_mais": 10}
     qualidades = []
@@ -5357,6 +5370,8 @@ def _embed_formulario(fid, reg):
         title=f"📋 Formulário de staff #{fid} — {rotulo}",
         description=(f"**Player:** <@{reg.get('autor_id')}> (`{reg.get('autor_nome', '?')}`)\n"
                      f"**Nota: {reg.get('nota', '?')}/10** ({reg.get('fonte_nota', 'rubrica')})\n"
+                     f"**Cargo recomendado pela nota:** {_cargo_recomendado_formulario(reg.get('nota'))} "
+                     f"— decisão final dos donos\n"
                      f"{reg.get('resumo', '')}"),
         color=cor)
     criterios = reg.get("criterios") or {}
@@ -5453,10 +5468,13 @@ async def _decidir_formulario(interaction, fid, aprovado):
             if aprovado:
                 await membro.send(
                     f"🎉 **Você foi aprovado(a) no formulário de staff do Brasil Origins!** "
-                    f"Sua nota foi **{reg.get('nota')}/10**. A staff vai falar com você sobre os próximos passos 🙂")
+                    f"Sua nota foi **{reg.get('nota')}/10** e o cargo recomendado pela nota é "
+                    f"**{_cargo_recomendado_formulario(reg.get('nota'))}**. "
+                    "Os donos aprovaram — a staff vai falar com você sobre os próximos passos 🙂")
             else:
                 await membro.send(
-                    f"📋 Seu formulário de staff do Brasil Origins foi avaliado (nota **{reg.get('nota')}/10**) "
+                    f"📋 Seu formulário de staff do Brasil Origins foi avaliado (nota **{reg.get('nota')}/10**, "
+                    f"recomendação: {_cargo_recomendado_formulario(reg.get('nota'))}) "
                     "e dessa vez não foi aprovado. Obrigado por se candidatar — pode tentar de novo depois 🙂")
         except Exception:
             pass
@@ -5508,6 +5526,8 @@ async def _abrir_formulario_staff(guild, membro):
             f"Vou te fazer **{len(PERGUNTAS_FORMULARIO_STAFF)} perguntas**, uma de cada vez. "
             "Responde com calma e sinceridade — no fim eu dou uma nota justa de 0 a 10 "
             "e mando tudo pra staff decidir.\n"
+            "⚠️ **Seu cargo depende da nota que você tirar:** nota mediana pode ser **suporte**, "
+            "nota boa pode ser **mod** — e tudo depende da **aprovação dos donos**.\n"
             f"Você tem **{TEMPO_RESPOSTA_FORMULARIO // 60} minutos** pra responder cada pergunta. "
             "Se quiser desistir, manda `cancelar`.\n\n"
             f"**Pergunta 1/{len(PERGUNTAS_FORMULARIO_STAFF)}:** {PERGUNTAS_FORMULARIO_STAFF[0][1]}")
@@ -5531,7 +5551,8 @@ async def _finalizar_formulario(guild, canal, fid, reg):
                 "resumo": avaliacao["resumo"], "pontos_fortes": avaliacao["pontos_fortes"],
                 "pontos_atencao": avaliacao["pontos_atencao"], "fonte_nota": avaliacao["fonte"]})
     linhas = [f"Formulário de staff #{fid} — {reg.get('autor_nome')} ({reg.get('autor_id')})",
-              f"Nota: {reg['nota']}/10 ({reg['fonte_nota']})", ""]
+              f"Nota: {reg['nota']}/10 ({reg['fonte_nota']})",
+              f"Cargo recomendado pela nota: {_cargo_recomendado_formulario(reg['nota'])} (decisão final dos donos)", ""]
     for chave, pergunta in PERGUNTAS_FORMULARIO_STAFF:
         linhas.append(f"{re.sub(r'[*]', '', pergunta)}\n{reg['respostas'].get(chave, '(sem resposta)')}\n")
     transcript = discord.File(io.BytesIO("\n".join(linhas).encode("utf-8")),
@@ -5555,7 +5576,8 @@ async def _finalizar_formulario(guild, canal, fid, reg):
             "Manda qualquer mensagem aqui que eu tento de novo, ou avisa a staff.")
         return
     await canal.send(
-        f"🎉 Pronto! Sua nota foi **{reg['nota']}/10** e o formulário já foi pra staff decidir. "
+        f"🎉 Pronto! Sua nota foi **{reg['nota']}/10** (recomendação: "
+        f"{_cargo_recomendado_formulario(reg['nota'])}) e o formulário já foi pra staff decidir. "
         "Te aviso no privado quando decidirem. Este canal fecha em 10 segundos 👋")
     await asyncio.sleep(10)
     try:
@@ -5589,6 +5611,11 @@ async def _processar_mensagem_formulario(message):
         except Exception:
             pass
         return True
+    if "cargo" in (reg.get("respostas") or {}):  # formulário antigo, pergunta removida
+        del reg["respostas"]["cargo"]
+        if int(reg.get("etapa") or 0) > 2:
+            reg["etapa"] = int(reg["etapa"]) - 1
+        _salvar_formularios()
     etapa = int(reg.get("etapa") or 0)
     if etapa >= len(PERGUNTAS_FORMULARIO_STAFF):
         await _finalizar_formulario(message.guild, message.channel, fid, reg)
@@ -5657,8 +5684,9 @@ async def formulario_staff_cmd(ctx):
             "Clica no botão abaixo: eu abro um canal privado só pra você "
             "e te faço as perguntas uma de cada vez (nick, idade, experiência, "
             "tempo disponível e situações reais).\n\n"
-            "No fim eu dou uma **nota justa de 0 a 10** e mando pra staff "
-            "aprovar ou reprovar. Responde com sinceridade! 🙂"),
+            "No fim eu dou uma **nota justa de 0 a 10**: nota mediana pode ser "
+            "**suporte**, nota boa pode ser **mod** — e tudo depende da "
+            "**aprovação dos donos**. Responde com sinceridade! 🙂"),
         color=discord.Color.blue())
     await ctx.send(embed=embed, view=PainelFormularioView())
 
