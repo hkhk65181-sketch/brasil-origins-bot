@@ -4935,19 +4935,23 @@ class ModificarCargoView(discord.ui.View):
 class ModificarCargoSelect(discord.ui.RoleSelect):
     def __init__(self, guild):
         self.guild = guild
-        super().__init__(placeholder="Digita e escolhe o cargo para modificar")
+        super().__init__(placeholder="Digita e escolhe até 10 cargos para modificar", min_values=1, max_values=10)
 
     async def callback(self, interaction):
         if not await _checar_permissao_interacao(interaction, "manage_roles"):
             return
-        cargo = interaction.guild.get_role(self.values[0].id) if self.values else None
-        if not cargo:
-            await interaction.response.send_message("Não achei esse cargo.", ephemeral=True)
+        if not self.values:
+            await interaction.response.send_message("Nenhum cargo selecionado.", ephemeral=True)
             return
-        if cargo.is_default() or cargo.managed or cargo >= interaction.guild.me.top_role or (interaction.user.id != interaction.guild.owner_id and cargo >= interaction.user.top_role):
-            await interaction.response.send_message("Esse cargo está acima de você ou de mim, não posso mexer nele 🙂", ephemeral=True)
+        cargos = [interaction.guild.get_role(v.id) for v in self.values if interaction.guild.get_role(v.id)]
+        validos = [c for c in cargos if not (c.is_default() or c.managed or c >= interaction.guild.me.top_role or (interaction.user.id != interaction.guild.owner_id and c >= interaction.user.top_role))]
+        if not validos:
+            await interaction.response.send_message("Todos os cargos selecionados estão acima de você/mim ou são do sistema 🙂", ephemeral=True)
             return
-        await interaction.response.send_modal(ModificarCargoModal(interaction.guild, cargo))
+        if len(validos) == 1:
+            await interaction.response.send_modal(ModificarCargoModal(interaction.guild, validos[0]))
+        else:
+            await interaction.response.send_modal(ModificarVariosCargosModal(interaction.guild, validos))
 
 
 class ModificarCargoModal(discord.ui.Modal, title="Modificar cargo"):
@@ -6213,9 +6217,150 @@ async def _loop_ultron():
             print(f"Erro loop Ultron: {erro}")
         await asyncio.sleep(45)
 
+
+# --- Sistema de Modificação de Múltiplos Cargos -----------------------------
+def _cfg_modificar_cargos():
+    cfg = config.get("modificar_cargos")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["modificar_cargos"] = cfg
+    cfg.setdefault("historico", [])
+    return cfg
+
+def _salvar_modificar_cargos():
+    config["modificar_cargos"] = _cfg_modificar_cargos()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+async def _loop_modificar_cargos():
+    while not bot.is_closed():
+        try:
+            await asyncio.sleep(3600)
+        except Exception:
+            await asyncio.sleep(60)
+
+class PainelModificarCargosView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✏️ Modificar Vários Cargos", style=discord.ButtonStyle.primary, custom_id="painel_modificar_varios_cargos")
+    async def btn_modificar_cargos(self, interaction, button):
+        if not await _checar_permissao_interacao(interaction, "manage_roles"):
+            return
+        await interaction.response.send_message(
+            "Escolhe até 10 cargos para modificar juntos:",
+            view=ModificarCargoView(interaction.guild),
+            ephemeral=True
+        )
+
+class ModificarVariosCargosModal(discord.ui.Modal, title="Modificar múltiplos cargos"):
+    cor = discord.ui.TextInput(label="Nova cor para todos (opcional)", placeholder="ex: #ff00aa ou azul (deixe em branco para manter)", required=False, max_length=20)
+    hoist = discord.ui.TextInput(label="Exibir separado na lista? (sim/nao)", placeholder="sim / nao / manter", required=False, max_length=10)
+    mencionavel = discord.ui.TextInput(label="Mencionável por todos? (sim/nao)", placeholder="sim / nao / manter", required=False, max_length=10)
+
+    def __init__(self, guild, cargos):
+        super().__init__()
+        self.guild = guild
+        self.cargos = cargos
+
+    async def on_submit(self, interaction):
+        if not await _checar_permissao_interacao(interaction, "manage_roles"):
+            return
+        cor_val = cor_de_texto(str(self.cor)) if str(self.cor).strip() else None
+        hoist_val = None
+        if str(self.hoist).strip().lower() in ("sim", "s", "true", "1"):
+            hoist_val = True
+        elif str(self.hoist).strip().lower() in ("nao", "não", "n", "false", "0"):
+            hoist_val = False
+        menc_val = None
+        if str(self.mencionavel).strip().lower() in ("sim", "s", "true", "1"):
+            menc_val = True
+        elif str(self.mencionavel).strip().lower() in ("nao", "não", "n", "false", "0"):
+            menc_val = False
+
+        modificados, falhas = [], []
+        for c in self.cargos:
+            cargo_obj = interaction.guild.get_role(c.id)
+            if not cargo_obj or cargo_obj.is_default() or cargo_obj.managed or cargo_obj >= interaction.guild.me.top_role:
+                falhas.append(c.name)
+                continue
+            kwargs = {}
+            if cor_val is not None:
+                kwargs["colour"] = cor_val
+            if hoist_val is not None:
+                kwargs["hoist"] = hoist_val
+            if menc_val is not None:
+                kwargs["mentionable"] = menc_val
+            if not kwargs:
+                continue
+            try:
+                await cargo_obj.edit(reason=f"Modificado em massa por {interaction.user}", **kwargs)
+                modificados.append(cargo_obj.mention)
+            except Exception:
+                falhas.append(cargo_obj.name)
+
+        _salvar_modificar_cargos()
+        txt = f"Modifiquei **{len(modificados)}** cargo(s): {', '.join(modificados)} ✅" if modificados else "Nenhum cargo alterado."
+        if falhas:
+            txt += f"\n⚠️ Não consegui alterar: {', '.join(falhas)}"
+        await interaction.response.send_message(txt, ephemeral=True)
+
+@bot.command(name="modificar_cargos")
+@commands.has_permissions(manage_roles=True)
+async def modificar_cargos_cmd(ctx, *, args: str = ""):
+    """!modificar_cargos @cargo1 @cargo2 ... [cor:<cor>] [hoist:sim|nao] [mention:sim|nao] — Modifica múltiplos cargos."""
+    cargos = list(ctx.message.role_mentions)
+    if not cargos and args:
+        for p in args.split():
+            if ":" in p:
+                break
+            c = _achar_cargo(ctx.guild, p)
+            if c and c not in cargos:
+                cargos.append(c)
+    if not cargos:
+        await ctx.send("Mencione os cargos que deseja modificar! Ex: `!modificar_cargos @VIP @Staff cor:azul hoist:sim`")
+        return
+    cor_val = None
+    m_cor = re.search(r"cor:(\S+)", args, re.I)
+    if m_cor:
+        cor_val = cor_de_texto(m_cor.group(1))
+    hoist_val = None
+    m_h = re.search(r"hoist:(sim|nao|não|true|false)", args, re.I)
+    if m_h:
+        hoist_val = m_h.group(1).lower() in ("sim", "true")
+    menc_val = None
+    m_m = re.search(r"mention:(sim|nao|não|true|false)", args, re.I)
+    if m_m:
+        menc_val = m_m.group(1).lower() in ("sim", "true")
+
+    modificados, falhas = [], []
+    for c in cargos:
+        if c.is_default() or c.managed or c >= ctx.guild.me.top_role or (ctx.author.id != ctx.guild.owner_id and c >= ctx.author.top_role):
+            falhas.append(c.name)
+            continue
+        kwargs = {}
+        if cor_val is not None: kwargs["colour"] = cor_val
+        if hoist_val is not None: kwargs["hoist"] = hoist_val
+        if menc_val is not None: kwargs["mentionable"] = menc_val
+        if kwargs:
+            try:
+                await c.edit(reason=f"Modificado em massa por {ctx.author}", **kwargs)
+                modificados.append(c.mention)
+            except Exception:
+                falhas.append(c.name)
+    _salvar_modificar_cargos()
+    res = f"✨ Modifiquei **{len(modificados)}** cargo(s): {', '.join(modificados)} ✅" if modificados else "Nenhum cargo alterado."
+    if falhas:
+        res += f"\n⚠️ Não consegui alterar: {', '.join(falhas)}"
+    await ctx.send(res)
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    if not getattr(bot, "_loop_modificar_cargos_iniciado", False):
+        setattr(bot, "_loop_modificar_cargos_iniciado", True)
+        bot.loop.create_task(_loop_modificar_cargos())
+    bot.add_view(PainelModificarCargosView())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
