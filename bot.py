@@ -2294,6 +2294,7 @@ bot = _BotBrasilOrigins(
 # esquecido. O bot guarda um snapshot privado num canal só dele no Discord
 # e recarrega ao ligar. Se houver volume /data, os JSONs também persistem.
 GUILD_OFICIAL_ID = 1532107539280564335
+DONO_PESSOAL_ID = 813942802341560332
 CANAL_MEMORIA_NOME = "memoria-do-bot"
 MARCADOR_SNAPSHOT = "BRASIL_ORIGINS_MEMORY_V1"
 _snapshot_task = None
@@ -5021,6 +5022,94 @@ class EscolherCanalSetupSelect(discord.ui.ChannelSelect):
         await postar_painel_setup(interaction.guild, canal)
 
 
+
+def _guild_permitida(guild):
+    """BOSMP + servidores do dono pessoal: onde o bot funciona e tem slash."""
+    return guild is not None and (
+        guild.id == GUILD_OFICIAL_ID or guild.owner_id == DONO_PESSOAL_ID
+    )
+
+
+_slash_lock = asyncio.Lock()
+
+
+def _assinatura_slash(comandos):
+    def opcoes(cmd):
+        opts = getattr(cmd, "options", None) or getattr(cmd, "parameters", None) or []
+        return tuple(
+            (o.name, o.description or "", bool(getattr(o, "required", False)))
+            for o in opts
+        )
+    return tuple(sorted(
+        (c.name, c.description or "", opcoes(c)) for c in comandos
+    ))
+
+
+async def _sincronizar_slash_guild(guild):
+    """Copia os slash globais pra guild permitida e sincroniza só nela.
+
+    Sem sync global (duplicaria). Uma vez por guild por processo; se os
+    comandos já estão iguais lá, nem sincroniza (poupa rate limit a cada
+    deploy). Falha numa guild não bloqueia as outras nem marca como feita,
+    então a próxima reconexão tenta de novo.
+    """
+    if not _guild_permitida(guild):
+        print(f"Slash: guild {guild.id} ({guild.name}) não permitida, sem sincronizar")
+        return False
+    async with _slash_lock:
+        feitas = getattr(bot, "_slash_guilds_sincronizadas", None)
+        if feitas is None:
+            feitas = bot._slash_guilds_sincronizadas = set()
+        if guild.id in feitas:
+            return True
+        alvo = discord.Object(id=guild.id)
+        try:
+            try:
+                existentes = await bot.tree.fetch_commands(guild=alvo)
+            except Exception:
+                existentes = None
+            if existentes is not None and _assinatura_slash(existentes) == _assinatura_slash(bot.tree.get_commands()):
+                feitas.add(guild.id)
+                print(f"Slash já sincronizados em {guild.name} ({guild.id}): {len(existentes)}")
+                return True
+            bot.tree.copy_global_to(guild=alvo)
+            sincronizados = await bot.tree.sync(guild=alvo)
+            feitas.add(guild.id)
+            print(f"Comandos slash sincronizados em {guild.name} ({guild.id}): {len(sincronizados)}")
+            await asyncio.sleep(1)  # espaça syncs pra não bater rate limit
+            return True
+        except Exception as erro:
+            print(f"Não consegui sincronizar slash em {guild.name} ({guild.id}): {erro}")
+            return False
+
+
+async def _limpar_slash_global():
+    """Remove os slash globais do Discord (senão duplicam com os da guild).
+
+    Guarda e restaura a lista local depois: ela é a fonte do
+    copy_global_to quando o bot entra numa guild nova.
+    """
+    if getattr(bot, "_slash_global_limpo", False):
+        return
+    async with _slash_lock:
+        if getattr(bot, "_slash_global_limpo", False):
+            return
+        salvos = list(bot.tree.get_commands())
+        try:
+            bot.tree.clear_commands(guild=None)
+            await bot.tree.sync()
+            bot._slash_global_limpo = True
+            print("Comandos slash globais removidos (sem duplicados)")
+        except Exception as erro:
+            print("Não consegui limpar os comandos slash globais:", erro)
+        finally:
+            for cmd in salvos:
+                try:
+                    bot.tree.add_command(cmd)
+                except Exception:
+                    pass
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -5055,24 +5144,27 @@ async def on_ready():
         await bot.change_presence(activity=discord.Game(name="Brasil Origins | !ajuda"))
     except Exception as erro:
         print("Não consegui mudar a presença:", erro)
-    # Slash só no servidor. Etapas separadas: se limpar o global e falhar
-    # depois, uma reconexão não copia a lista global vazia para o servidor.
-    if getattr(bot, "_slash_sincronizado", False):
-        return
-    try:
-        guild = discord.Object(id=1532107539280564335)
-        if not getattr(bot, "_slash_guild_sincronizado", False):
-            bot.tree.copy_global_to(guild=guild)
-            sincronizados = await bot.tree.sync(guild=guild)
-            bot._slash_guild_sincronizado = True
-            print(f"Comandos slash sincronizados no servidor: {len(sincronizados)}")
-        bot.tree.clear_commands(guild=None)
-        await bot.tree.sync()
-        print("Comandos slash globais removidos (sem duplicados)")
-        bot._slash_sincronizado = True
-    except Exception as erro:
-        print("Não consegui sincronizar os comandos slash:", erro)
+    # Slash em toda guild permitida (BOSMP + servidores do dono pessoal),
+    # nunca global (duplicaria). Guild nova sincroniza no on_guild_join.
+    for guild in list(bot.guilds):
+        if _guild_permitida(guild):
+            await _sincronizar_slash_guild(guild)
+    await _limpar_slash_global()
 
+
+
+@bot.event
+async def on_guild_join(guild):
+    print(f"Bot entrou na guild {guild.name} ({guild.id}), dono {guild.owner_id}")
+    if _guild_permitida(guild):
+        await _sincronizar_slash_guild(guild)
+
+
+@bot.event
+async def on_guild_remove(guild):
+    feitas = getattr(bot, "_slash_guilds_sincronizadas", None)
+    if feitas is not None:
+        feitas.discard(guild.id)
 
 @bot.event
 async def on_member_join(member):
