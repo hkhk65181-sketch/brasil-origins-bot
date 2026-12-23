@@ -619,6 +619,17 @@ def _resolver_mencoes_cargo(guild, texto):
     return texto
 
 
+# Cor de cargo falando normal (chat-br 2026-12-23): "coloca/deixa cargo
+# furry tímido rosa" era interpretado como criar cargo (já existe) ou
+# hierarquia. Recolorir cargo EXISTENTE tem parser próprio, antes de
+# criar/dar, aceitando cor no fim, "na cor X", cor antes do cargo,
+# menção de verdade <@&id> e nome com/sem acento (tímido/timido).
+_CORES_CARGO = (r"vermelh[oa]|azul(?:\s+claro|\s+escuro)?|verde(?:\s+claro|\s+escuro)?|"
+                r"amarel[oa]|rox[oa]|rosa(?:\s+claro|\s+escuro|\s+choque)?|laranja|"
+                r"pret[oa]|branc[oa]|cinza|dourad[oa]|marrom|bege|turquesa|ciano|"
+                r"magenta|violeta|lil[aá]s|#[0-9a-fA-F]{6}")
+
+
 def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     """Parser determinístico dos pedidos comuns de canal/cargo.
     Funciona mesmo com a cota do Gemini estourada; a IA só entra no resto."""
@@ -658,6 +669,24 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\bmove(?:r)?\s+(?:o\s+)?(?:canal|chat)\s+(.+?)\s+para\s+(?:a\s+)?categoria\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "mover_canal", "nome": limpa(m.group(1)), "categoria": limpa(m.group(2))}
+    # Recolorir cargo existente: "coloca cargo furry tímido rosa",
+    # "deixa o cargo furry timido na cor rosa", "coloca rosa no cargo X",
+    # "muda a cor do cargo @X pra rosa", "pinta o cargo <@&id> de azul".
+    m = re.search(r"\b(?:muda|troca|coloca|deixa|pinta|faz|define)\s+(?:a\s+)?cor\s+(?:do|da|no|na)\s+cargo\s+(.+?)\s+(?:para|pra|pro|de)\s+(" + _CORES_CARGO + r")$", texto, re.I)
+    if m:
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(1)), "cor": limpa(m.group(2))}
+    m = re.search(r"\b(?:coloca|deixa|pinta|muda|troca|define)\s+(?:a\s+)?cor\s+(" + _CORES_CARGO + r")\s+(?:no|na|do|da)\s+cargo\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(2)), "cor": limpa(m.group(1))}
+    m = re.search(r"\b(?:coloca|deixa|pinta|muda|troca|define)\s+(" + _CORES_CARGO + r")\s+(?:no|na|do|da)\s+cargo\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(2)), "cor": limpa(m.group(1))}
+    m = re.search(r"\b(?:coloca|deixa|muda|troca|pinta|faz|define)\s+(?:o\s+|a\s+)?cargo\s+(.+?)\s+(?:na\s+cor|cor|de)\s+(" + _CORES_CARGO + r")$", texto, re.I)
+    if m:
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(1)), "cor": limpa(m.group(2))}
+    m = re.search(r"\b(?:coloca|deixa|muda|troca|pinta|faz|define)\s+(?:o\s+|a\s+)?cargo\s+(.+?)\s+(" + _CORES_CARGO + r")$", texto, re.I)
+    if m and not re.search(r"\b(?:pro|pra|para)\b", m.group(1), re.I):
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(1)), "cor": limpa(m.group(2))}
     # "Cria um cargo de tester pro cruel faz verde" (frase real 2026-12-21):
     # criar E dar pra pessoa, com cor — nao so criar.
     # Cor antes da pessoa: "cria cargo tester verde pro cruel"
@@ -1265,6 +1294,24 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
             f"pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
 
 
+def _relatorio_cargo(nome_cargo, acao, mudaram, ja_estavam, falhas):
+    """Conta separada (chat-br 2026-12-23): dizer só o total (332) quando
+    250 já tinham o cargo gerou contestação. Nome em texto puro, sem
+    menção: nomear o cargo não é pingar quem tem ele."""
+    falhas = list(falhas or [])
+    if acao == "dar_cargo":
+        partes = [f"**{mudaram}** receberam agora", f"**{ja_estavam}** já tinham"]
+    else:
+        partes = [f"**{mudaram}** tirados agora", f"**{ja_estavam}** já estavam sem"]
+    partes.append(f"**{len(falhas)}** falharam")
+    texto = f"Cargo **{nome_cargo}**: " + ", ".join(partes) + " ✅"
+    if falhas:
+        texto += f" — não consegui em: {'; '.join(falhas[:5])}"
+        if len(falhas) > 5:
+            texto += f" e mais {len(falhas) - 5}"
+    return texto
+
+
 async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, message=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
@@ -1411,7 +1458,13 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         if acao == "criar_cargo":
             existente = _achar_cargo(guild, nome)
             if existente is not None:
-                return f"O cargo {existente.mention} já existe 🙂"
+                cor_pedida = cor_de_texto(str(pedido.get("cor") or ""))
+                if cor_pedida and cargo_mexivel(existente):
+                    await existente.edit(colour=cor_pedida, reason=f"Pedido por {autor}")
+                    config["ultimo_cargo_id"] = existente.id
+                    salvar_json(ARQUIVO_CONFIG, config)
+                    return f"O cargo **{existente.name}** já existia — mudei a cor dele pra **{pedido.get('cor')}** ✅"
+                return f"O cargo **{existente.name}** já existe 🙂"
             cor = cor_de_texto(str(pedido.get("cor") or "")) or discord.Color.default()
             cargo = await guild.create_role(name=nome[:100], colour=cor, mentionable=True,
                                             permissions=discord.Permissions.none(), reason=f"Pedido por {autor}")
@@ -1459,22 +1512,40 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             salvar_json(ARQUIVO_CONFIG, config)
             return (f"Cargo {cargo.mention} {'criado' if criou else 'já existia'} e dado pra {alvo.mention} ✅")
         if acao == "modificar_cargo":
-            cargo = _achar_cargo(guild, nome)
+            cargo = None
+            if message is not None and getattr(message, "role_mentions", None):
+                cargo = message.role_mentions[0]
+            if cargo is None:
+                cargo = _achar_cargo(guild, nome)
             if not cargo:
                 candidatos = _candidatos_cargo(guild, nome)
+                if len(candidatos) > 1:
+                    nomes = ", ".join(c.name for c in candidatos[:5])
+                    return f"Achei mais de um cargo parecido com '{nome}': {nomes} — marca o certo com @."
                 cargo = candidatos[0] if len(candidatos) == 1 else None
             if not cargo:
-                return f"Não achei o cargo {nome}."
-            if not cargo_mexivel(cargo):
-                return "Não posso mexer nesse cargo — ele é maior/igual ao seu ou ao meu, ou é cargo do sistema."
+                return f"Não achei o cargo {nome}. Confere o nome ou marca ele com @."
+            if cargo.is_default() or cargo.managed:
+                return f"O cargo **{cargo.name}** é do sistema, não dá pra mudar a cor dele."
+            if not cargo < guild.me.top_role:
+                return (f"Não consigo mudar o cargo **{cargo.name}** porque ele tá acima do meu cargo. "
+                        "Arrasta meu cargo pra cima dele na lista de cargos e manda de novo.")
+            if autor.id != guild.owner_id and not cargo < autor.top_role:
+                return f"Não posso mudar o cargo **{cargo.name}** porque ele é maior/igual ao seu."
             novo_nome = (pedido.get("novo_nome") or "").strip()
             cor = cor_de_texto(str(pedido.get("cor") or ""))
+            if pedido.get("cor") and not cor:
+                return f"Não conheço a cor '{pedido.get('cor')}'. Ex: rosa, roxo, azul, verde, #ff69b4."
             await cargo.edit(name=(novo_nome or cargo.name)[:100],
                              colour=cor if cor else cargo.colour,
                              hoist=bool(pedido["hoist"]) if "hoist" in pedido else cargo.hoist,
                              mentionable=bool(pedido["mentionable"]) if "mentionable" in pedido else cargo.mentionable,
                              reason=f"Pedido por {autor}")
-            return f"Cargo modificado: {cargo.mention} ✅"
+            config["ultimo_cargo_id"] = cargo.id
+            salvar_json(ARQUIVO_CONFIG, config)
+            if cor:
+                return f"Pronto: cargo **{cargo.name}** agora tá **{pedido.get('cor')}** ✅"
+            return f"Cargo modificado: **{cargo.name}** ✅"
         if acao == "apagar_cargo":
             cargo = _achar_cargo(guild, nome)
             if not cargo:
@@ -1975,14 +2046,17 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                                 + " — marca o certo com @ na mensagem que eu mexo no cargo dele ✅")
                     return "Não achei esse membro. Marca ele com @ na mensagem."
             feitos = 0
+            ja_estavam = 0
             falhas = []
             # Pula quem já tá no estado certo e faz em paralelo (8 por vez):
-            # dar cargo pra todos um por um demorava demais.
+            # dar cargo pra todos um por um demorava demais. Quem já tinha
+            # conta SEPARADO: somar no total (332 com 250 que já tinham)
+            # fez parecer que 332 receberam na hora.
             pendentes = []
             for membro in alvos:
                 tem = cargo in membro.roles
                 if (acao == "dar_cargo" and tem) or (acao == "tirar_cargo" and not tem):
-                    feitos += 1
+                    ja_estavam += 1
                 elif not pode_agir_sobre(autor, membro):
                     falhas.append(f"{membro.display_name} (cargo dele é maior/igual ao seu)")
                 else:
@@ -2007,15 +2081,11 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     feitos += 1
             config["ultimo_cargo_id"] = cargo.id
             salvar_json(ARQUIVO_CONFIG, config)
-            verbo = "dado para" if acao == "dar_cargo" else "tirado de"
-            if feitos == 0:
+            if feitos == 0 and ja_estavam == 0:
                 detalhe = "; ".join(falhas[:5]) if falhas else "nenhum player foi alterado"
-                return (f"Não consegui {'dar' if acao == 'dar_cargo' else 'tirar'} o cargo {cargo.mention} pra ninguém: {detalhe}. "
+                return (f"Não consegui {'dar' if acao == 'dar_cargo' else 'tirar'} o cargo **{cargo.name}** pra ninguém: {detalhe}. "
                         "Confere se o cargo do bot tá acima do cargo do player na lista de cargos 🙂")
-            if falhas:
-                return (f"Cargo {cargo.mention} {verbo} **{feitos}** player(s) ✅ — "
-                        f"não consegui em: {'; '.join(falhas[:5])}")
-            return f"Cargo {cargo.mention} {verbo} **{feitos}** player(s) ✅"
+            return _relatorio_cargo(cargo.name, acao, feitos, ja_estavam, falhas)
     except discord.Forbidden:
         return ("Não consegui fazer isso — meu cargo está abaixo do cargo/canal "
                 "que eu tentei mexer, ou falta permissão. Sobe o cargo do bot "
@@ -3874,14 +3944,21 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
 
 def cor_de_texto(texto):
     """' #ff00aa ' ou 'vermelho' vira discord.Color. Volta None se não der."""
-    texto = (texto or "").strip().lower()
+    texto = _normalizar_texto(texto or "").strip()
     if not texto:
         return None
     nomes = {
-        "vermelho": 0xFF0000, "azul": 0x0000FF, "verde": 0x00FF00,
-        "amarelo": 0xFFFF00, "roxo": 0x800080, "rosa": 0xFF69B4,
-        "laranja": 0xFFA500, "preto": 0x000000, "branco": 0xFFFFFF,
-        "cinza": 0x808080, "dourado": 0xFFD700,
+        "vermelho": 0xFF0000, "vermelha": 0xFF0000, "azul": 0x0000FF,
+        "azul claro": 0x87CEEB, "azul escuro": 0x00008B, "verde": 0x00FF00,
+        "verde claro": 0x90EE90, "verde escuro": 0x006400,
+        "amarelo": 0xFFFF00, "amarela": 0xFFFF00, "roxo": 0x800080,
+        "roxa": 0x800080, "rosa": 0xFF69B4, "rosa claro": 0xFFB6C1,
+        "rosa escuro": 0xFF1493, "rosa choque": 0xFF00AA,
+        "laranja": 0xFFA500, "preto": 0x000000, "preta": 0x000000,
+        "branco": 0xFFFFFF, "branca": 0xFFFFFF, "cinza": 0x808080,
+        "dourado": 0xFFD700, "dourada": 0xFFD700, "marrom": 0x8B4513,
+        "bege": 0xF5F5DC, "turquesa": 0x40E0D0, "ciano": 0x00FFFF,
+        "magenta": 0xFF00FF, "violeta": 0xEE82EE, "lilas": 0xC8A2C8,
     }
     if texto in nomes:
         return discord.Color(nomes[texto])
@@ -4935,23 +5012,19 @@ class ModificarCargoView(discord.ui.View):
 class ModificarCargoSelect(discord.ui.RoleSelect):
     def __init__(self, guild):
         self.guild = guild
-        super().__init__(placeholder="Digita e escolhe até 10 cargos para modificar", min_values=1, max_values=10)
+        super().__init__(placeholder="Digita e escolhe o cargo para modificar")
 
     async def callback(self, interaction):
         if not await _checar_permissao_interacao(interaction, "manage_roles"):
             return
-        if not self.values:
-            await interaction.response.send_message("Nenhum cargo selecionado.", ephemeral=True)
+        cargo = interaction.guild.get_role(self.values[0].id) if self.values else None
+        if not cargo:
+            await interaction.response.send_message("Não achei esse cargo.", ephemeral=True)
             return
-        cargos = [interaction.guild.get_role(v.id) for v in self.values if interaction.guild.get_role(v.id)]
-        validos = [c for c in cargos if not (c.is_default() or c.managed or c >= interaction.guild.me.top_role or (interaction.user.id != interaction.guild.owner_id and c >= interaction.user.top_role))]
-        if not validos:
-            await interaction.response.send_message("Todos os cargos selecionados estão acima de você/mim ou são do sistema 🙂", ephemeral=True)
+        if cargo.is_default() or cargo.managed or cargo >= interaction.guild.me.top_role or (interaction.user.id != interaction.guild.owner_id and cargo >= interaction.user.top_role):
+            await interaction.response.send_message("Esse cargo está acima de você ou de mim, não posso mexer nele 🙂", ephemeral=True)
             return
-        if len(validos) == 1:
-            await interaction.response.send_modal(ModificarCargoModal(interaction.guild, validos[0]))
-        else:
-            await interaction.response.send_modal(ModificarVariosCargosModal(interaction.guild, validos))
+        await interaction.response.send_modal(ModificarCargoModal(interaction.guild, cargo))
 
 
 class ModificarCargoModal(discord.ui.Modal, title="Modificar cargo"):
@@ -6217,150 +6290,9 @@ async def _loop_ultron():
             print(f"Erro loop Ultron: {erro}")
         await asyncio.sleep(45)
 
-
-# --- Sistema de Modificação de Múltiplos Cargos -----------------------------
-def _cfg_modificar_cargos():
-    cfg = config.get("modificar_cargos")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["modificar_cargos"] = cfg
-    cfg.setdefault("historico", [])
-    return cfg
-
-def _salvar_modificar_cargos():
-    config["modificar_cargos"] = _cfg_modificar_cargos()
-    salvar_json(ARQUIVO_CONFIG, config)
-
-async def _loop_modificar_cargos():
-    while not bot.is_closed():
-        try:
-            await asyncio.sleep(3600)
-        except Exception:
-            await asyncio.sleep(60)
-
-class PainelModificarCargosView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="✏️ Modificar Vários Cargos", style=discord.ButtonStyle.primary, custom_id="painel_modificar_varios_cargos")
-    async def btn_modificar_cargos(self, interaction, button):
-        if not await _checar_permissao_interacao(interaction, "manage_roles"):
-            return
-        await interaction.response.send_message(
-            "Escolhe até 10 cargos para modificar juntos:",
-            view=ModificarCargoView(interaction.guild),
-            ephemeral=True
-        )
-
-class ModificarVariosCargosModal(discord.ui.Modal, title="Modificar múltiplos cargos"):
-    cor = discord.ui.TextInput(label="Nova cor para todos (opcional)", placeholder="ex: #ff00aa ou azul (deixe em branco para manter)", required=False, max_length=20)
-    hoist = discord.ui.TextInput(label="Exibir separado na lista? (sim/nao)", placeholder="sim / nao / manter", required=False, max_length=10)
-    mencionavel = discord.ui.TextInput(label="Mencionável por todos? (sim/nao)", placeholder="sim / nao / manter", required=False, max_length=10)
-
-    def __init__(self, guild, cargos):
-        super().__init__()
-        self.guild = guild
-        self.cargos = cargos
-
-    async def on_submit(self, interaction):
-        if not await _checar_permissao_interacao(interaction, "manage_roles"):
-            return
-        cor_val = cor_de_texto(str(self.cor)) if str(self.cor).strip() else None
-        hoist_val = None
-        if str(self.hoist).strip().lower() in ("sim", "s", "true", "1"):
-            hoist_val = True
-        elif str(self.hoist).strip().lower() in ("nao", "não", "n", "false", "0"):
-            hoist_val = False
-        menc_val = None
-        if str(self.mencionavel).strip().lower() in ("sim", "s", "true", "1"):
-            menc_val = True
-        elif str(self.mencionavel).strip().lower() in ("nao", "não", "n", "false", "0"):
-            menc_val = False
-
-        modificados, falhas = [], []
-        for c in self.cargos:
-            cargo_obj = interaction.guild.get_role(c.id)
-            if not cargo_obj or cargo_obj.is_default() or cargo_obj.managed or cargo_obj >= interaction.guild.me.top_role:
-                falhas.append(c.name)
-                continue
-            kwargs = {}
-            if cor_val is not None:
-                kwargs["colour"] = cor_val
-            if hoist_val is not None:
-                kwargs["hoist"] = hoist_val
-            if menc_val is not None:
-                kwargs["mentionable"] = menc_val
-            if not kwargs:
-                continue
-            try:
-                await cargo_obj.edit(reason=f"Modificado em massa por {interaction.user}", **kwargs)
-                modificados.append(cargo_obj.mention)
-            except Exception:
-                falhas.append(cargo_obj.name)
-
-        _salvar_modificar_cargos()
-        txt = f"Modifiquei **{len(modificados)}** cargo(s): {', '.join(modificados)} ✅" if modificados else "Nenhum cargo alterado."
-        if falhas:
-            txt += f"\n⚠️ Não consegui alterar: {', '.join(falhas)}"
-        await interaction.response.send_message(txt, ephemeral=True)
-
-@bot.command(name="modificar_cargos")
-@commands.has_permissions(manage_roles=True)
-async def modificar_cargos_cmd(ctx, *, args: str = ""):
-    """!modificar_cargos @cargo1 @cargo2 ... [cor:<cor>] [hoist:sim|nao] [mention:sim|nao] — Modifica múltiplos cargos."""
-    cargos = list(ctx.message.role_mentions)
-    if not cargos and args:
-        for p in args.split():
-            if ":" in p:
-                break
-            c = _achar_cargo(ctx.guild, p)
-            if c and c not in cargos:
-                cargos.append(c)
-    if not cargos:
-        await ctx.send("Mencione os cargos que deseja modificar! Ex: `!modificar_cargos @VIP @Staff cor:azul hoist:sim`")
-        return
-    cor_val = None
-    m_cor = re.search(r"cor:(\S+)", args, re.I)
-    if m_cor:
-        cor_val = cor_de_texto(m_cor.group(1))
-    hoist_val = None
-    m_h = re.search(r"hoist:(sim|nao|não|true|false)", args, re.I)
-    if m_h:
-        hoist_val = m_h.group(1).lower() in ("sim", "true")
-    menc_val = None
-    m_m = re.search(r"mention:(sim|nao|não|true|false)", args, re.I)
-    if m_m:
-        menc_val = m_m.group(1).lower() in ("sim", "true")
-
-    modificados, falhas = [], []
-    for c in cargos:
-        if c.is_default() or c.managed or c >= ctx.guild.me.top_role or (ctx.author.id != ctx.guild.owner_id and c >= ctx.author.top_role):
-            falhas.append(c.name)
-            continue
-        kwargs = {}
-        if cor_val is not None: kwargs["colour"] = cor_val
-        if hoist_val is not None: kwargs["hoist"] = hoist_val
-        if menc_val is not None: kwargs["mentionable"] = menc_val
-        if kwargs:
-            try:
-                await c.edit(reason=f"Modificado em massa por {ctx.author}", **kwargs)
-                modificados.append(c.mention)
-            except Exception:
-                falhas.append(c.name)
-    _salvar_modificar_cargos()
-    res = f"✨ Modifiquei **{len(modificados)}** cargo(s): {', '.join(modificados)} ✅" if modificados else "Nenhum cargo alterado."
-    if falhas:
-        res += f"\n⚠️ Não consegui alterar: {', '.join(falhas)}"
-    await ctx.send(res)
-
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
-
-    if not getattr(bot, "_loop_modificar_cargos_iniciado", False):
-        setattr(bot, "_loop_modificar_cargos_iniciado", True)
-        bot.loop.create_task(_loop_modificar_cargos())
-    bot.add_view(PainelModificarCargosView())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -7833,14 +7765,18 @@ async def dar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[disco
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo dar esse cargo — ele precisa estar abaixo do seu cargo e do meu 🙂")
         return
-    feitos = 0
+    feitos = ja_tinham = 0
+    falhas = []
     for membro in membros:
+        if cargo in membro.roles:
+            ja_tinham += 1
+            continue
         try:
             await membro.add_roles(cargo)
             feitos += 1
-        except Exception:
-            pass
-    await ctx.send(f"✅ Cargo {cargo.mention} dado para **{feitos}** player(s)!")
+        except Exception as erro:
+            falhas.append(f"{membro.display_name} ({erro})")
+    await ctx.send(_relatorio_cargo(cargo.name, "dar_cargo", feitos, ja_tinham, falhas))
 
 
 @bot.command(name="tirar_cargo")
@@ -7853,14 +7789,18 @@ async def tirar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[dis
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo tirar esse cargo — ele precisa estar abaixo do seu cargo e do meu 🙂")
         return
-    feitos = 0
+    feitos = ja_sem = 0
+    falhas = []
     for membro in membros:
+        if cargo not in membro.roles:
+            ja_sem += 1
+            continue
         try:
             await membro.remove_roles(cargo)
             feitos += 1
-        except Exception:
-            pass
-    await ctx.send(f"✅ Cargo {cargo.mention} tirado de **{feitos}** player(s)!")
+        except Exception as erro:
+            falhas.append(f"{membro.display_name} ({erro})")
+    await ctx.send(_relatorio_cargo(cargo.name, "tirar_cargo", feitos, ja_sem, falhas))
 
 
 @bot.command(name="dar_cargo_todos")
@@ -7870,16 +7810,21 @@ async def dar_cargo_todos_cmd(ctx, cargo: discord.Role):
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo dar esse cargo — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
         return
-    await ctx.send(f"Dando {cargo.mention} pra todo mundo... pode demorar um pouco ⏳")
-    feitos = 0
-    for membro in ctx.guild.members:
-        if cargo not in membro.roles:
+    await ctx.send(f"Dando o cargo **{cargo.name}** pra todo mundo... pode demorar um pouco ⏳")
+    ja_tinham = sum(1 for m in ctx.guild.members if cargo in m.roles)
+    pendentes = [m for m in ctx.guild.members if cargo not in m.roles]
+    semaforo = asyncio.Semaphore(8)
+    async def _dar(membro):
+        async with semaforo:
             try:
                 await membro.add_roles(cargo)
-                feitos += 1
-            except Exception:
-                pass
-    await ctx.send(f"✅ Cargo {cargo.mention} dado para {feitos} membros!")
+                return None
+            except Exception as erro:
+                return f"{membro.display_name} ({erro})"
+    resultados = await asyncio.gather(*[_dar(m) for m in pendentes])
+    falhas = [r for r in resultados if r]
+    await ctx.send(_relatorio_cargo(cargo.name, "dar_cargo",
+                                     len(pendentes) - len(falhas), ja_tinham, falhas))
 
 
 @bot.command(name="tirar_cargo_todos")
@@ -7889,16 +7834,21 @@ async def tirar_cargo_todos_cmd(ctx, cargo: discord.Role):
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo tirar esse cargo — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
         return
-    await ctx.send(f"Tirando {cargo.mention} de todo mundo... ⏳")
-    feitos = 0
-    for membro in ctx.guild.members:
-        if cargo in membro.roles:
+    await ctx.send(f"Tirando o cargo **{cargo.name}** de todo mundo... ⏳")
+    ja_sem = sum(1 for m in ctx.guild.members if cargo not in m.roles)
+    pendentes = [m for m in ctx.guild.members if cargo in m.roles]
+    semaforo = asyncio.Semaphore(8)
+    async def _tirar(membro):
+        async with semaforo:
             try:
                 await membro.remove_roles(cargo)
-                feitos += 1
-            except Exception:
-                pass
-    await ctx.send(f"✅ Cargo {cargo.mention} tirado de {feitos} membros!")
+                return None
+            except Exception as erro:
+                return f"{membro.display_name} ({erro})"
+    resultados = await asyncio.gather(*[_tirar(m) for m in pendentes])
+    falhas = [r for r in resultados if r]
+    await ctx.send(_relatorio_cargo(cargo.name, "tirar_cargo",
+                                     len(pendentes) - len(falhas), ja_sem, falhas))
 
 
 @bot.command(name="say")
@@ -8899,6 +8849,86 @@ async def executar_agendamento_natural(guild, autor, pergunta, canal):
             f"neste canal:\n{mensagem}")
 
 
+async def executar_recado_natural(guild, autor, pergunta, canal, mensagem=None):
+    """'Manda Caine parar de pingar', 'fala pra Caine parar de me pingar',
+    'pede pro Caine vir aqui', 'avisa o Caine que a call começou'.
+
+    Antes caía na IA / no marcar e respondia que não achou o player
+    (o nome vinha grudado no resto da frase e a menção era apagada do
+    texto). Agora separa alvo e recado, resolve menção de verdade pelo
+    id e manda a menção real com o recado. Devolve texto ou None.
+    """
+    texto = re.sub(r"\s+", " ", (pergunta or "").strip().strip(".!?"))
+    m = re.match(r"(?:manda|mandar|fala|falar|pede|pedir|avisa|avisar|diz|dizer)\s+"
+                 r"(?:pro|pra|para|ao|a)?\s*(.+)$", texto, re.I)
+    if not m:
+        return None
+    resto = m.group(1).strip()
+    # Não rouba pedidos que são de outro sistema.
+    if re.match(r"(?:um\s+|uma\s+|o\s+|a\s+)?(meme|gif|audio|áudio|download|app|aplicativo|"
+                r"ip|site|tutorial|login|regras|foto|imagem)\b", resto, re.I):
+        return None
+    if re.match(r"(?:o\s+|a\s+)?cargo\b", resto, re.I):
+        return None
+    # Menção de verdade na mensagem: alvo pelo id, recado é o resto da
+    # frase depois do nome escrito (a menção some do texto limpo).
+    alvo_mencao = None
+    if mensagem is not None:
+        mencoes = [x for x in getattr(mensagem, "mentions", [])
+                   if not x.bot and x.id != autor.id]
+        alvo_mencao = mencoes[0] if mencoes else None
+    alvo_texto, recado = "", ""
+    # "Caine parar/para/pare de (me) pingar/marcar/mencionar ..."
+    m_parar = re.match(r"(.+?)\s+(?:pra\s+|para\s+)?(?:parar|para|pare)\s+de\s+"
+                       r"(me\s+|nos\s+|a\s+gente\s+)?(pingar|marcar|mencionar|ping)\b\s*(.*)$",
+                       resto, re.I)
+    if m_parar:
+        alvo_texto = m_parar.group(1)
+        quem = (m_parar.group(2) or "").strip()
+        recado = "para de " + (quem + " " if quem else "") + "pingar"
+        if m_parar.group(4):
+            recado += " " + m_parar.group(4).strip()
+    else:
+        m_que = re.match(r"(.+?)\s+que\s+(.+)$", resto, re.I)
+        if m_que and len(m_que.group(1).split()) <= 4:
+            alvo_texto, recado = m_que.group(1), m_que.group(2)
+    alvo_texto = re.sub(r"^(?:o|a|pro|pra|para)\s+", "", alvo_texto.strip(), flags=re.I)
+    if alvo_mencao is not None:
+        membro = alvo_mencao
+        if not recado:
+            # Tira o nome escrito do começo e o resto é o recado.
+            palavras = resto.split()
+            for qtd in range(min(4, len(palavras)), 0, -1):
+                if _candidatos_membro(guild, " ".join(palavras[:qtd])):
+                    recado = " ".join(palavras[qtd:]).strip()
+                    break
+            if not recado:
+                recado = "chega mais aqui"
+    else:
+        if not alvo_texto:
+            # Genérico: "manda Caine vir aqui" — maior prefixo que é player.
+            palavras = resto.split()
+            for qtd in range(min(4, len(palavras) - 1), 0, -1):
+                tentativa = re.sub(r"^(?:o|a)\s+", "", " ".join(palavras[:qtd]), flags=re.I)
+                if _candidatos_membro(guild, tentativa):
+                    alvo_texto = tentativa
+                    recado = " ".join(palavras[qtd:]).strip()
+                    break
+            if not alvo_texto:
+                return None  # não é recado pra player conhecido; IA decide
+        candidatos = _candidatos_membro(guild, alvo_texto)
+        if not candidatos:
+            return f"Não achei nenhum player chamado '{alvo_texto}' no servidor. Marca ele com @ que eu mando o recado."
+        if len(candidatos) > 1:
+            nomes = ", ".join(f"{x.display_name} (@{x.name})" for x in candidatos[:5])
+            return f"Achei mais de um player parecido com '{alvo_texto}': {nomes} — marca o certo com @ que eu mando o recado."
+        membro = candidatos[0]
+    if membro.id == autor.id:
+        return "Você mesmo? Aí é só falar direto 😅"
+    recado = (recado or "").strip(" .!?") or "chega mais aqui"
+    return f"{membro.mention} {autor.display_name} pediu: {recado}"
+
+
 async def executar_marcar_natural(guild, autor, pergunta, canal, mensagem=None):
     """'Marca o luan', 'mencione o luan', 'chama o luan', 'dá um ping nele'.
 
@@ -9468,6 +9498,10 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     feito = await executar_apagar_natural(ctx.guild, ctx.author, pergunta, ctx.channel, ctx.message)
     if feito:
         await ctx.send(feito)
+        return
+    feito = await executar_recado_natural(ctx.guild, ctx.author, pergunta, ctx.channel, ctx.message)
+    if feito:
+        await ctx.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True))
         return
     feito = await executar_aprendizado_natural(ctx.guild, ctx.author, pergunta, ctx.channel)
     if feito:
@@ -10934,6 +10968,11 @@ async def on_message(message):
             await message.channel.send(f"🌐 Site: {SITE}")
             return
 
+        # Recado funciona sem IA: "manda Caine parar de pingar".
+        feito = await executar_recado_natural(message.guild, message.author, pergunta, message.channel, message)
+        if feito:
+            await message.channel.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True))
+            return
         if ia_modelo is None:
             await message.channel.send(
                 f"Oi {message.author.mention}! Minha IA tá desligada por enquanto. "
