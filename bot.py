@@ -10458,6 +10458,38 @@ async def bloqueados_cmd(ctx):
     await _enviar_em_partes(ctx.send, "🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
 
 
+
+@bot.command(name="ficha")
+async def ficha_cmd(ctx, membro: discord.Member = None):
+    """!ficha [@membro] — exibe a ficha consolidada de dados e estatísticas do membro."""
+    alvo = membro or ctx.author
+    uid = str(alvo.id)
+    eco = _eco(alvo.id)
+    saldo = eco.get("saldo", 0)
+    job = eco.get("job") or "Nenhum"
+    dados_xp = xp_dados.get(uid, {}) if isinstance(xp_dados, dict) else {}
+    xp_total = dados_xp.get("xp", 0) if isinstance(dados_xp, dict) else 0
+    nivel, resto, preciso = nivel_por_xp(xp_total)
+    num_aut, nome_aut = nivel_autoridade(alvo)
+    lista_adv = avisos_dados.get(uid, []) if isinstance(avisos_dados, dict) else []
+    qtd_adv = len(lista_adv) if isinstance(lista_adv, list) else 0
+    info_afk = afk_dados.get(uid) if isinstance(afk_dados, dict) else None
+    status_afk = f"Sim ({str(info_afk.get('motivo', 'sem motivo'))[:40]})" if isinstance(info_afk, dict) else "Não"
+    bloq = "Sim" if esta_bloqueado(alvo.id) else "Não"
+    apelidos_map = aprendizado.get("apelidos", {}) if isinstance(aprendizado, dict) else {}
+    apelido_salvo = apelidos_map.get(uid) or "Nenhum"
+    msg = (
+        f"📋 **Ficha do Membro — {alvo.display_name}**\n"
+        f"🪙 **Origins Coins:** {saldo} | **Trabalho:** {job}\n"
+        f"🏆 **Nível:** {nivel} (XP: {resto}/{preciso} | Total: {xp_total})\n"
+        f"👑 **Autoridade:** {nome_aut} (Nível {num_aut})\n"
+        f"⚠️ **Advertências:** {qtd_adv}\n"
+        f"🌙 **AFK:** {status_afk} | 🔇 **IA Bloqueado:** {bloq}\n"
+        f"🏷️ **Apelido na IA:** {apelido_salvo}"
+    )
+    await ctx.send(msg)
+
+
 @bot.command(name="apagar")
 @commands.has_permissions(manage_messages=True)
 async def apagar_cmd(ctx, *, alvo: str = ""):
