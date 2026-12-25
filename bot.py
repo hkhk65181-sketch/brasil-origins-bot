@@ -11776,6 +11776,7 @@ async def executar_comando_natural(message, pergunta):
         (("faz backup", "backup dos chats", "backup de todos"), "backup"),
         (("meu perfil",), "perfil"),
         (("minha ficha", "ver minha ficha", "mostrar minha ficha"), "ficha"),
+        (("meu saldo", "ver meu saldo", "mostrar meu saldo", "meus coins"), "saldo"),
         (("trabalhar", "quero trabalhar"), "trabalhar"),
         (("minerar", "quero minerar"), "minerar"),
     ]
