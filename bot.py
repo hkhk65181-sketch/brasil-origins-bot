@@ -9362,9 +9362,172 @@ async def resumo_social_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+# --- Sistema de Status / Humor Pessoal dos Players (!humor, !ver_humor, !limpar_humor, !painel_humor) ---
+def _cfg_humor():
+    cfg = config.get("humor_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["humor_players"] = cfg
+    return cfg
+
+
+def _salvar_humor():
+    config["humor_players"] = _cfg_humor()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+def _pediu_ver_humor(texto):
+    t = _normalizar_texto(texto or "")
+    return any(p in t for p in ("meu humor", "ver meu humor", "mostrar meu humor", "qual meu humor", "status de humor", "meu status de humor"))
+
+
+class DefinirHumorModal(discord.ui.Modal, title="🎭 Definir Status / Humor"):
+    texto_humor = discord.ui.TextInput(
+        label="Como você está se sentindo / seu status?",
+        style=discord.TextStyle.short,
+        placeholder="Ex: Animado para jogar, Focado, Cansado...",
+        max_length=100,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        t = self.texto_humor.value.strip()
+        if not t:
+            await interaction.followup.send("O status não pode ser vazio 🙂", ephemeral=True)
+            return
+        cfg = _cfg_humor()
+        uid = str(interaction.user.id)
+        cfg[uid] = {"humor": t[:100], "atualizado_em": _agora_br().strftime("%d/%m/%Y %H:%M")}
+        _salvar_humor()
+        embed = discord.Embed(
+            title="🎭 Status / Humor Definido",
+            description=f"Seu humor foi atualizado para:\n**\"{t[:100]}\"**",
+            color=discord.Color.magenta()
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+class PainelHumorView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🎭 Definir Humor", style=discord.ButtonStyle.primary, custom_id="humor_definir_btn")
+    async def definir_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(DefinirHumorModal())
+
+    @discord.ui.button(label="👀 Ver Meu Humor", style=discord.ButtonStyle.secondary, custom_id="humor_ver_btn")
+    async def ver_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_humor()
+        dados = cfg.get(str(interaction.user.id))
+        if not dados or not dados.get("humor"):
+            await interaction.response.send_message("Você ainda não definiu seu humor. Clique em **Definir Humor** 🙂", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title=f"🎭 Humor de {interaction.user.display_name}",
+            description=f"**\"{dados['humor']}\"**\n\n*Atualizado em: {dados.get('atualizado_em', 'Recente')}*",
+            color=discord.Color.magenta()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🧹 Limpar Humor", style=discord.ButtonStyle.danger, custom_id="humor_limpar_btn")
+    async def limpar_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_humor()
+        uid = str(interaction.user.id)
+        if uid in cfg:
+            del cfg[uid]
+            _salvar_humor()
+            await interaction.response.send_message("Seu status de humor foi removido com sucesso! ✅", ephemeral=True)
+        else:
+            await interaction.response.send_message("Você não possui humor cadastrado 🙂", ephemeral=True)
+
+
+@bot.command(name="humor")
+async def humor_cmd(ctx, *, texto: str = ""):
+    """!humor <texto> — define seu status de humor pessoal."""
+    texto = texto.strip()
+    if not texto:
+        embed = discord.Embed(
+            title="🎭 Como usar !humor",
+            description="Use `!humor <texto>` para definir seu status de humor ou `!painel_humor` para abrir o painel interativo.\n\n**Exemplo:** `!humor Empolgado criando mods!`",
+            color=discord.Color.magenta()
+        )
+        await ctx.send(embed=embed)
+        return
+    cfg = _cfg_humor()
+    uid = str(ctx.author.id)
+    cfg[uid] = {"humor": texto[:100], "atualizado_em": _agora_br().strftime("%d/%m/%Y %H:%M")}
+    _salvar_humor()
+    embed = discord.Embed(
+        title="🎭 Humor Atualizado",
+        description=f"Seu status de humor foi definido para:\n**\"{texto[:100]}\"**",
+        color=discord.Color.magenta()
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="ver_humor")
+async def ver_humor_cmd(ctx, membro: discord.Member = None):
+    """!ver_humor [@membro] — visualiza o status de humor de um membro ou o seu."""
+    target = membro or ctx.author
+    cfg = _cfg_humor()
+    dados = cfg.get(str(target.id))
+    if not dados or not dados.get("humor"):
+        msg = f"{target.mention} ainda não definiu um status de humor 🙂" if target != ctx.author else "Você ainda não definiu seu humor. Use `!humor <texto>` para definir 🙂"
+        await ctx.send(msg)
+        return
+    embed = discord.Embed(
+        title=f"🎭 Status / Humor de {target.display_name}",
+        description=f"**\"{dados['humor']}\"**",
+        color=discord.Color.magenta()
+    )
+    if dados.get("atualizado_em"):
+        embed.set_footer(text=f"Atualizado em {dados['atualizado_em']}")
+    if getattr(target, "display_avatar", None):
+        embed.set_thumbnail(url=target.display_avatar.url)
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="limpar_humor")
+async def limpar_humor_cmd(ctx):
+    """!limpar_humor — remove seu status de humor cadastrado."""
+    cfg = _cfg_humor()
+    uid = str(ctx.author.id)
+    if uid in cfg:
+        del cfg[uid]
+        _salvar_humor()
+        embed = discord.Embed(
+            title="🧹 Humor Removido",
+            description="Seu status de humor pessoal foi removido com sucesso!",
+            color=discord.Color.green()
+        )
+        await ctx.send(embed=embed)
+    else:
+        await ctx.send("Você não tem nenhum status de humor cadastrado para remover 🙂")
+
+
+@bot.command(name="painel_humor")
+async def painel_humor_cmd(ctx):
+    """!painel_humor — exibe o painel interativo de humor."""
+    embed = discord.Embed(
+        title="🎭 Painel de Humor & Status Pessoal",
+        description="Gerencie seu status de humor exibido para os membros da comunidade.\n\nClique nos botões abaixo para definir, visualizar ou limpar seu humor.",
+        color=discord.Color.magenta()
+    )
+    if ctx.guild and getattr(ctx.guild, "icon", None):
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    embed.set_footer(text="Brasil Origins • Sistema de Humor dos Players")
+    await ctx.send(embed=embed, view=PainelHumorView())
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    try:
+        bot.add_view(PainelHumorView())
+    except Exception:
+        pass
 
     if not getattr(bot, "_loop_lembretes_auto_iniciado", False):
         bot._loop_lembretes_auto_iniciado = True
@@ -9785,6 +9948,8 @@ WIKI_CATEGORIAS = [
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
 
         {"nome": "meta", "uso": "!meta <texto> | !metas | !concluir_meta <n> | !limpar_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor", "quem": "Todo mundo", "slash": False},
+
+        {"nome": "humor", "uso": "!humor <texto> | !ver_humor [@user] | !limpar_humor | !painel_humor", "desc": "Define, visualiza ou limpa seu status de humor pessoal exibido no servidor", "quem": "Todo mundo", "slash": False},
 
         {"nome": "bio", "uso": "!bio <texto> | !ver_bio [@membro] | !limpar_bio", "desc": "Define e exibe sua biografia e apresentação pessoal no servidor", "quem": "Todo mundo", "slash": False},
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
@@ -14281,6 +14446,13 @@ async def on_message(message):
         ctx = await bot.get_context(message)
         if ctx:
             await ver_bio_cmd(ctx)
+            return
+
+
+    if _pediu_ver_humor(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            await ver_humor_cmd(ctx)
             return
 
 
