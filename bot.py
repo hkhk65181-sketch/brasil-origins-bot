@@ -7434,6 +7434,8 @@ WIKI_CATEGORIAS = [
         {"nome": "aprendizado", "uso": "!aprendizado on|off", "desc": "Liga ou desliga o aprendizado do bot", "quem": "Staff", "slash": True},
         {"nome": "aprendizados", "uso": "!aprendizados", "desc": "Lista o que o bot aprendeu com o pessoal", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": True},
+
+        {"nome": "compactar_aprendizados", "uso": "!compactar_aprendizados [limite]", "desc": "Compacta aprendizados antigos e remove duplicados com teto", "quem": "Staff", "slash": False},
         {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
         {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
@@ -8532,6 +8534,54 @@ async def esquecer_aprendizado_cmd(ctx, numero: int = 0):
     removido = fatos.pop(numero - 1)
     salvar_aprendizado()
     await ctx.send(f"Esqueci o aprendizado #{numero} ✅\n> {removido.get('texto', '')}")
+
+
+
+def _compactar_aprendizados_sistema(limite_max=50):
+    """Compacta a lista de fatos aprendidos para nao lotar o banco nem o contexto.
+    Remove duplicatas e mantem no maximo limite_max itens mais recentes."""
+    if not isinstance(aprendizado, dict):
+        return 0, 0
+    fatos = aprendizado.get("fatos")
+    if not isinstance(fatos, list):
+        aprendizado["fatos"] = []
+        return 0, 0
+    total_antes = len(fatos)
+    vistos = set()
+    unicos = []
+    for item in fatos:
+        if isinstance(item, dict):
+            texto = str(item.get("texto") or "").strip()
+        elif isinstance(item, str):
+            texto = item.strip()
+            item = {"texto": texto}
+        else:
+            continue
+        if not texto:
+            continue
+        chave = _normalizar_texto(texto)
+        if chave not in vistos:
+            vistos.add(chave)
+            unicos.append(item)
+    if len(unicos) > limite_max:
+        unicos = unicos[-limite_max:]
+    aprendizado["fatos"] = unicos
+    if total_antes != len(unicos):
+        salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
+    return total_antes, len(unicos)
+
+
+@bot.command(name="compactar_aprendizados")
+@commands.has_permissions(manage_guild=True)
+async def compactar_aprendizados_cmd(ctx, limite: int = 50):
+    """!compactar_aprendizados [limite] — compacta aprendizados antigos e remove duplicados (só staff)."""
+    limite_seguro = max(10, min(limite, 100))
+    antes, depois = _compactar_aprendizados_sistema(limite_seguro)
+    removidos = antes - depois
+    if removidos <= 0:
+        await ctx.send(f"🧠 Aprendizados já estão otimizados! Total atual: **{depois}** (teto: {limite_seguro}).")
+    else:
+        await ctx.send(f"🧹 Compactação concluída: **{removidos}** aprendidos antigos/duplicados limpos. Total atual: **{depois}** (teto: {limite_seguro}) ✅")
 
 
 @bot.command(name="audit")
