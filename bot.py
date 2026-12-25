@@ -6900,7 +6900,7 @@ _PADROES_CARGO_STAFF = [
     (2, r"\b(moderador(?:a|es|as)?|moderacao|moderators?|mods?|"
         r"submod|mini-?mod|head-?mod)\b"),
     (1, r"\b(suportes?|support(?:ers?)?|helpers?|atendentes?|atendimento|"
-        r"ajudantes?|auxiliar(?:es)?|assistente(?:s)?|staffs?|equipe|"
+        r"ajudantes?|auxiliar(?:es)?|staffs?|equipe|"
         r"trial|estagiari[oa]s?|aprendiz(?:es)?|recepcionista(?:s)?|sup)\b"),
 ]
 # Raizes casam tambem grudadas ("suportetecnico", "moderadorchefe",
@@ -6918,7 +6918,7 @@ _RAIZES_CARGO_STAFF = [
          "inspetor", "inspetora", "inspecao", "fiscal", "superv")),
     (2, ("moderador", "moderadora", "moderacao", "moderator", "mod")),
     (1, ("suporte", "supporter", "support", "atendente", "atendimento",
-         "ajudante", "auxiliar", "assistente", "estagiario",
+         "ajudante", "auxiliar", "estagiario",
          "estagiaria", "recepcionista", "helper", "aprendiz", "staff",
          "equipe", "trial", "sup")),
 ]
@@ -6951,10 +6951,32 @@ def _resto_e_modificador_cargo(resto):
     return True
 
 
+# Cargo Assistente NAO conta na promocao de staff, em NENHUMA variacao
+# (ordem do dono): assistente/assitente/asistente/assistant/assist,
+# plural, genero, grudado, espacado, estilizado, com modificador ou
+# combinado com outro cargo ("Assistente Mod", "Mod Assistente",
+# "Assistente de Moderacao", "Subassistente") fica fora da escada,
+# mesmo se tiver permissao de moderacao.
+_RAIZES_CARGO_ASSISTENTE_FORA = (
+    "assistente", "assitente", "asistente", "assistant",
+    "assistencia", "asistencia", "assist",
+)
+
+
+def _cargo_assistente_fora_promocao(nome):
+    """True se o nome do cargo e qualquer variacao de Assistente."""
+    compacto = re.sub(r"[^a-z0-9]+", "", _normalizar_texto(nome or ""))
+    return any(raiz in compacto
+               for raiz in _RAIZES_CARGO_ASSISTENTE_FORA)
+
+
 def _nivel_do_nome_cargo(nome):
     """Nivel staff pelo nome do cargo: TODAS as variantes de
     suporte/mod/supervisor/gerente/adm (plural, genero, abreviacao,
-    grudado, espacado, com numero/modificador)."""
+    grudado, espacado, com numero/modificador). Assistente, em
+    qualquer variacao, nao conta e volta 0."""
+    if _cargo_assistente_fora_promocao(nome):
+        return 0
     norm = _normalizar_texto(nome or "")
     niveis = [nv for nv, padrao in _PADROES_CARGO_STAFF
               if re.search(padrao, norm)]
@@ -7004,6 +7026,8 @@ def _escada_cargos_staff(guild):
             continue
         if getattr(cargo, "is_default", None) and cargo.is_default():
             continue
+        if _cargo_assistente_fora_promocao(getattr(cargo, "name", "")):
+            continue  # Assistente nao conta, nem com permissao staff
         nivel_nome = _nivel_do_nome_cargo(getattr(cargo, "name", ""))
         if not nivel_nome and not _cargo_tem_permissao_staff(cargo):
             continue
@@ -7058,8 +7082,18 @@ def _degrau_staff_membro(membro, escada=None):
         return dict(topo)
     if bool(getattr(getattr(membro, "guild_permissions", None),
                     "administrator", False)):
+        # Administrator vindo SO de cargo Assistente tambem nao conta.
+        cargos_adm = [c for c in getattr(membro, "roles", []) or []
+                      if bool(getattr(getattr(c, "permissions", None),
+                                      "administrator", False))]
+        if cargos_adm and all(
+                _cargo_assistente_fora_promocao(getattr(c, "name", ""))
+                for c in cargos_adm):
+            return None
         cargos = [c for c in getattr(membro, "roles", []) or []
-                  if not (getattr(c, "is_default", None) and c.is_default())]
+                  if not (getattr(c, "is_default", None) and c.is_default())
+                  and not _cargo_assistente_fora_promocao(
+                      getattr(c, "name", ""))]
         topo = max(cargos, key=lambda c: getattr(c, "position", 0),
                    default=None)
         return {"cargo": topo, "id": getattr(topo, "id", None),
@@ -8543,8 +8577,21 @@ async def _decidir_promocao_staff(interaction, pid, acao):
                            "nivel": para_nivel}
             destino = destino or {"id": None, "nome": "sem cargo staff",
                                   "nivel": 0}
+        if _cargo_assistente_fora_promocao(destino.get("nome")):
+            await interaction.followup.send(
+                "Esse destino era cargo Assistente, que não conta na "
+                "promoção; não mexi em nada. Roda a avaliação de novo 🙂",
+                ephemeral=True)
+            return
         cargo_novo = guild.get_role(destino["id"]) \
             if destino.get("id") and guild else None
+        if cargo_novo is not None and \
+                _cargo_assistente_fora_promocao(cargo_novo.name):
+            await interaction.followup.send(
+                "Esse destino era cargo Assistente, que não conta na "
+                "promoção; não mexi em nada. Roda a avaliação de novo 🙂",
+                ephemeral=True)
+            return
         if destino.get("id") and cargo_novo is None:
             await interaction.followup.send(
                 "Não achei o cargo de destino; nada foi mexido. "
@@ -10006,7 +10053,7 @@ def texto_ajuda():
         "`!site` — site do servidor | `!app` ou `/app` — baixar o aplicativo\n"
         "`!login` ou `/login` — tutorial de como fazer login e entrar no servidor\n"
         "`!candidatar` ou `/candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` ou `/formulario_staff` — staff posta o painel do formulário\n"
-        "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff (todas as variantes de cargo, baixo→cima pela posição do Discord; xingamento abreviado conta na nota) e manda no DM botões numerados desde o #1 pra todos: promover/reprovar/rebaixar, só o dono decide\n"
+        "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff (todas as variantes de cargo, menos Assistente em qualquer variação, baixo→cima pela posição do Discord; xingamento abreviado conta na nota) e manda no DM botões numerados desde o #1 pra todos: promover/reprovar/rebaixar, só o dono decide\n"
         "`!cancelar_promocao [@membro|#id]` — só dono/ADM: para a avaliação que tá lendo e cancela as recomendações pendentes (sem mexer em cargo)\n"
         "`!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo]` — só o dono: seleciona quem não entra na lista de promoção/rebaixamento\n"
         "`!discord` — convite do Discord\n"
@@ -10170,7 +10217,7 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: faz a promoção / avalia os mods e suporte pra promoção (pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão inteiro e abreviado tipo crl/pqp/fdp/vsf, ofensa, educação, flood; xingando muito a nota tem teto e não fica alta), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, TODAS as variantes de suporte/mod/supervisor e cargo com permissão de moderação inclusos, ordenados menor→maior/baixo→cima pela posição do Discord, promover sobe um degrau e rebaixar desce um) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho: no DM do dono vão botões numerados desde o #1 pra TODOS os avaliados (⬆️ promover, ❌ reprovar/manter, ⬇️ rebaixar, recomendado ou não), só o dono clica e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: faz a promoção / avalia os mods e suporte pra promoção (pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão inteiro e abreviado tipo crl/pqp/fdp/vsf, ofensa, educação, flood; xingando muito a nota tem teto e não fica alta), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, TODAS as variantes de suporte/mod/supervisor e cargo com permissão de moderação inclusos, menos Assistente em qualquer variação (não conta nem com permissão), ordenados menor→maior/baixo→cima pela posição do Discord, promover sobe um degrau e rebaixar desce um) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho: no DM do dono vão botões numerados desde o #1 pra TODOS os avaliados (⬆️ promover, ❌ reprovar/manter, ⬇️ rebaixar, recomendado ou não), só o dono clica e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
         {"nome": "cancelar_promocao", "uso": "!cancelar_promocao [@membro|#id] (só com !, sem slash) ou falando: cancela a promoção / para a avaliação da staff", "desc": "Para na hora a avaliação de staff que tá lendo as mensagens (sem relatório nem recomendação nova) e cancela as recomendações pendentes de promoção/rebaixamento, então botão antigo de aprovar não vale mais; nenhum cargo é mexido. Com @membro ou #id cancela só aquela pendência. Confirmação no chat só com quantidade, sem nome/nota", "quem": "Só dono/Administrador", "slash": False},
     ]),
