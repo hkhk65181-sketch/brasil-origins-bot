@@ -4661,6 +4661,116 @@ class EditarPainelModal(discord.ui.Modal, title="Editar painel de tickets"):
         await interaction.response.send_message("Painel atualizado ✅ Recria o painel pra ver.", ephemeral=True)
 
 
+# --- Sistema de Verificação nos Tickets (Ultron) -----------------------------
+def _cfg_verificacao_ticket():
+    cfg = config.get("ticket")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["ticket"] = cfg
+    cfg.setdefault("verificacao_ativa", True)
+    cfg.setdefault("tickets_verificados", 0)
+    return cfg
+
+def _salvar_cfg_verificacao_ticket():
+    _cfg_verificacao_ticket()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+class VerificacaoTicketModal(discord.ui.Modal, title="Verificação Anti-Bot / Ticket"):
+    def __init__(self, num_a: int, num_b: int):
+        super().__init__()
+        self.num_a = num_a
+        self.num_b = num_b
+        self.resposta = discord.ui.TextInput(
+            label=f"Quanto é {num_a} + {num_b}?",
+            placeholder="Digite apenas o número da resposta...",
+            max_length=10,
+            required=True
+        )
+        self.add_item(self.resposta)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            val = int(str(self.resposta.value).strip())
+            if val == (self.num_a + self.num_b):
+                cfg = _cfg_verificacao_ticket()
+                cfg["tickets_verificados"] = cfg.get("tickets_verificados", 0) + 1
+                _salvar_cfg_verificacao_ticket()
+                canal = interaction.channel
+                if canal and hasattr(canal, "name") and "ticket" in canal.name:
+                    try:
+                        await canal.send(f"✅ **Verificação concluída por {interaction.user.mention}!** Ticket autenticado com sucesso.")
+                    except Exception:
+                        pass
+                await interaction.response.send_message("✅ Verificação realizada com sucesso! Você foi autenticado.", ephemeral=True)
+            else:
+                await interaction.response.send_message("❌ Resposta incorreta. Tente novamente clicando no botão de verificação.", ephemeral=True)
+        except ValueError:
+            await interaction.response.send_message("❌ Digite apenas números inteiros como resposta.", ephemeral=True)
+        except Exception as e:
+            await interaction.response.send_message(f"⚠️ Erro ao processar verificação: {e}", ephemeral=True)
+
+class VerificacaoTicketView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ Verificar Ticket / Anti-Bot", style=discord.ButtonStyle.success, custom_id="ticket_verificar_membro")
+    async def verificar_botao(self, interaction: discord.Interaction, button: discord.ui.Button):
+        import random
+        num_a = random.randint(1, 9)
+        num_b = random.randint(1, 9)
+        modal = VerificacaoTicketModal(num_a, num_b)
+        await interaction.response.send_modal(modal)
+
+@bot.command(name="ticket_verificacao")
+async def ticket_verificacao_cmd(ctx, estado: str = ""):
+    """!ticket_verificacao [on|off] — Ativa ou desativa a exigência de verificação nos tickets."""
+    if ctx.guild is None:
+        await ctx.send("Este comando só funciona em servidores.")
+        return
+    perms = ctx.author.guild_permissions
+    if not (perms.administrator or perms.manage_guild or ctx.author.id == ctx.guild.owner_id):
+        await ctx.send("Você precisa de permissão de Administrador ou Gerenciar Servidor para configurar a verificação de tickets.")
+        return
+    cfg = _cfg_verificacao_ticket()
+    arg = (estado or "").strip().lower()
+    if arg in ("on", "ligar", "ativar", "true", "1", "sim"):
+        cfg["verificacao_ativa"] = True
+        _salvar_cfg_verificacao_ticket()
+        await ctx.send("✅ **Sistema de verificação nos tickets ATIVADO!**")
+    elif arg in ("off", "desligar", "desativar", "false", "0", "nao", "não"):
+        cfg["verificacao_ativa"] = False
+        _salvar_cfg_verificacao_ticket()
+        await ctx.send("🔒 **Sistema de verificação nos tickets DESATIVADO.**")
+    else:
+        status = "ATIVADO ✅" if cfg.get("verificacao_ativa", True) else "DESATIVADO 🔒"
+        total = cfg.get("tickets_verificados", 0)
+        view = VerificacaoTicketView()
+        await ctx.send(
+            f"📋 **Status da Verificação de Tickets:** {status}\n"
+            f"🔢 **Total de verificações concluídas:** `{total}`\n"
+            f"💡 Use `!ticket_verificacao on` para ativar ou `!ticket_verificacao off` para desativar.",
+            view=view
+        )
+
+@bot.command(name="verificar_ticket")
+async def verificar_ticket_cmd(ctx, membro: discord.Member = None):
+    """!verificar_ticket [@membro] — Envia o painel de verificação no ticket."""
+    if ctx.guild is None:
+        await ctx.send("Este comando só funciona em servidores.")
+        return
+    alvo = membro or ctx.author
+    if not ctx.channel.name.startswith("ticket-") and "ticket" not in ctx.channel.name:
+        await ctx.send("⚠️ Este comando deve ser usado dentro de um canal de ticket.")
+        return
+    perms = ctx.author.guild_permissions
+    if ctx.author != alvo and not (perms.administrator or perms.manage_guild or ctx.author.id == ctx.guild.owner_id):
+        await ctx.send("Apenas a staff pode solicitar verificação manual de outro membro.")
+        return
+    view = VerificacaoTicketView()
+    await ctx.send(f"🔐 **Painel de Verificação do Ticket para {alvo.mention}:**\nClique no botão abaixo para resolver a verificação anti-bot e autenticar o atendimento.", view=view)
+
+
+
 class ConfigurarTicketCanalSelect(discord.ui.ChannelSelect):
     def __init__(self, guild):
         self.guild = guild
@@ -6574,6 +6684,11 @@ async def comando_ultron(ctx, *, pedido: str = ""):
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    try:
+        bot.add_view(VerificacaoTicketView())
+    except Exception:
+        pass
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
