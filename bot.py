@@ -7672,6 +7672,125 @@ class PromocaoStaffView(discord.ui.View):
         return callback
 
 
+def _texto_publicacao_staff(reg, detalhado=False):
+    """Texto pra mandar no chat de origem depois que o dono aceitou no PV.
+    Resumo: sem nota nem pontos (privados). Detalhado: só se o dono escolher,
+    aí vai nota e pontos fortes/fracos."""
+    tipo = reg.get("tipo") or "promocao"
+    nome = reg.get("membro_nome") or "membro da staff"
+    de, para = reg.get("de_nome") or "?", reg.get("para_nome") or "?"
+    if tipo == "rebaixamento":
+        linhas = [f"⬇️ **Rebaixamento de staff:** **{nome}** "
+                  f"{de} → {para}."]
+    else:
+        mencao = f"<@{reg['membro_id']}>" if reg.get("membro_id") else f"**{nome}**"
+        linhas = [f"⬆️ **Promoção de staff:** {mencao} "
+                  f"{de} → **{para}**! Parabéns 🎉"]
+    if detalhado:
+        if reg.get("nota") is not None:
+            linhas.append(f"📊 Nota da avaliação: **{reg['nota']}/10**")
+        fortes = [str(x) for x in (reg.get("fortes") or [])][:4]
+        fracos = [str(x) for x in (reg.get("fracos") or [])][:4]
+        if fortes:
+            linhas.append("💪 Pontos fortes: " + "; ".join(fortes))
+        if fracos:
+            linhas.append("⚠️ Pontos a melhorar: " + "; ".join(fracos))
+    return "\n".join(linhas)[:1900]
+
+
+async def _publicar_promocao_staff(interaction, pid, detalhado):
+    """Dono manda o resultado aceito pro chat onde fez o comando.
+    Só o dono, uma vez só, no canal de origem salvo na avaliação."""
+    cfg = _cfg_promocoes_staff()
+    reg = cfg["pendentes"].get(str(pid))
+    if not reg or reg.get("status") != "aprovado":
+        await interaction.response.send_message(
+            "Só dá pra publicar depois de aceitar no PV 🙂", ephemeral=True)
+        return
+    guild = bot.get_guild(reg.get("guild_id") or 0)
+    if not _eh_dono_staff(interaction.user, guild) and \
+            interaction.user.id != DONO_PESSOAL_ID:
+        await interaction.response.send_message(
+            "Só o dono publica o resultado no chat 🙂", ephemeral=True)
+        return
+    if reg.get("publicado_em"):
+        await interaction.response.send_message(
+            "Esse resultado já foi publicado no chat 🙂", ephemeral=True)
+        return
+    canal_id = reg.get("canal_origem_id")
+    if not canal_id or guild is None:
+        await interaction.response.send_message(
+            "Essa avaliação é antiga e não salvou o chat de origem; "
+            "roda a avaliação de novo 🙂", ephemeral=True)
+        return
+    canal = guild.get_channel(canal_id)
+    if canal is None:
+        try:
+            canal = await guild.fetch_channel(canal_id)
+        except Exception:
+            canal = None
+    if canal is None or not hasattr(canal, "send"):
+        await interaction.response.send_message(
+            "Não achei mais o chat onde você fez o comando; "
+            "nada foi publicado 🙂", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    # Marca antes de enviar pra clique duplo não publicar 2x; desfaz se falhar.
+    reg["publicado_em"] = time.time()
+    reg["publicado_modo"] = "detalhado" if detalhado else "resumo"
+    _salvar_promocoes_staff()
+    try:
+        mencoes = discord.AllowedMentions(
+            everyone=False, roles=False,
+            users=[discord.Object(id=reg["membro_id"])]
+            if (reg.get("tipo") != "rebaixamento" and reg.get("membro_id"))
+            else False)
+        msg = await canal.send(_texto_publicacao_staff(reg, detalhado),
+                               allowed_mentions=mencoes)
+    except Exception as erro:
+        reg.pop("publicado_em", None)
+        reg.pop("publicado_modo", None)
+        _salvar_promocoes_staff()
+        await interaction.followup.send(
+            f"Não consegui publicar no chat: {erro} 🙂", ephemeral=True)
+        return
+    reg["publicado_msg_id"] = msg.id
+    _salvar_promocoes_staff()
+    try:
+        await interaction.message.edit(view=None)
+    except Exception:
+        pass
+    await interaction.followup.send(
+        f"📣 Publicado em {canal.mention} "
+        f"({'detalhado' if detalhado else 'resumo, sem nota'}) ✅",
+        ephemeral=True)
+
+
+class PublicarPromocaoStaffView(discord.ui.View):
+    """Depois de aceitar no PV: dono escolhe publicar resumo (sem nota
+    privada) ou detalhado no chat onde fez o comando."""
+
+    def __init__(self, pid):
+        super().__init__(timeout=None)
+        resumo = discord.ui.Button(
+            label="📣 Publicar resumo no chat",
+            style=discord.ButtonStyle.primary,
+            custom_id=f"promocao_staff_publicar_resumo:{pid}")
+        detalhe = discord.ui.Button(
+            label="📋 Publicar detalhado (com nota)",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"promocao_staff_publicar_detalhe:{pid}")
+        resumo.callback = self._publicar(str(pid), False)
+        detalhe.callback = self._publicar(str(pid), True)
+        self.add_item(resumo)
+        self.add_item(detalhe)
+
+    def _publicar(self, pid, detalhado):
+        async def callback(interaction):
+            await _publicar_promocao_staff(interaction, pid, detalhado)
+        return callback
+
+
 def _cargo_do_nivel_staff(guild, nivel):
     """Cargo existente do nível (maior posição, abaixo do bot, não gerenciado)."""
     candidatos = []
@@ -7794,13 +7913,21 @@ async def _decidir_promocao_staff(interaction, pid, aprovado):
             view=PromocaoStaffView(restantes) if restantes else None)
     except Exception:
         pass
-    await interaction.followup.send(
-        f"{rotulo} #{pid} "
-        f"{'aprovado e cargo mexido ✅' if aprovado else 'recusado ❌'}",
-        ephemeral=True)
+    if aprovado and reg.get("canal_origem_id") and not reg.get("publicado_em"):
+        await interaction.followup.send(
+            f"{rotulo} #{pid} aprovado e cargo mexido ✅\n"
+            "Quer mandar o resultado pro chat onde você fez o comando? "
+            "Resumo vai sem nota; detalhado vai com nota e pontos.",
+            view=PublicarPromocaoStaffView(pid), ephemeral=True)
+    else:
+        await interaction.followup.send(
+            f"{rotulo} #{pid} "
+            f"{'aprovado e cargo mexido ✅' if aprovado else 'recusado ❌'}",
+            ephemeral=True)
 
 
-async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None):
+async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
+                                 canal_origem_id=None):
     """Coleta, avalia, manda relatório privado e cria pendências de aprovação."""
     if guild.id in _promocao_staff_rodando:
         return "Já tem uma avaliação de staff rodando; espera ela terminar 🙂"
@@ -7850,6 +7977,9 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None):
                 "para_nivel": dados["nivel"] + (1 if tipo == "promocao" else -1),
                 "para_nome": av["proximo"] if tipo == "promocao" else av["anterior"],
                 "nota": av["nota"], "status": "pendente",
+                "fortes": list(av.get("fortes") or [])[:4],
+                "fracos": list(av.get("fracos") or [])[:4],
+                "canal_origem_id": canal_origem_id,
                 "criado_em": time.time(), "solicitante_id": solicitante.id,
             }
             pendentes.append(pid)
@@ -7944,7 +8074,8 @@ async def promocao_staff_cmd(ctx, dias: int = 30, membro: discord.Member = None)
         return
     await ctx.send("📈 Avaliando a staff (lendo mensagens e parcerias)... "
                    "o relatório vai no privado 🔒")
-    resultado = await _rodar_avaliacao_staff(ctx.guild, ctx.author, dias, alvo_id)
+    resultado = await _rodar_avaliacao_staff(ctx.guild, ctx.author, dias, alvo_id,
+                                             canal_origem_id=ctx.channel.id)
     await ctx.send(resultado)
 
 
@@ -8856,6 +8987,11 @@ async def on_ready():
                       if r.get("status") == "pendente"]
         if _pend_prom:
             bot.add_view(PromocaoStaffView(_pend_prom))
+        for _pid_pub, _reg_pub in list(_cfg_promocoes_staff()["pendentes"].items()):
+            if _reg_pub.get("status") == "aprovado" \
+                    and _reg_pub.get("canal_origem_id") \
+                    and not _reg_pub.get("publicado_em"):
+                bot.add_view(PublicarPromocaoStaffView(_pid_pub))
     if not getattr(bot, "_loop_ultron_iniciado", False):
         bot._loop_ultron_iniciado = True
         asyncio.create_task(_loop_ultron())
@@ -9183,7 +9319,7 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões; quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
@@ -13356,7 +13492,8 @@ async def on_message(message):
         except Exception:
             pass
         aviso = await message.channel.send("📈 Avaliando a staff (lendo mensagens e parcerias)... o relatório vai no privado 🔒")
-        resultado = await _rodar_avaliacao_staff(message.guild, message.author)
+        resultado = await _rodar_avaliacao_staff(message.guild, message.author,
+                                                 canal_origem_id=message.channel.id)
         await aviso.edit(content=resultado)
         return
 
