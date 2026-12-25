@@ -9089,9 +9089,19 @@ async def limpar_bio_cmd(ctx):
     if uid in cfg:
         del cfg[uid]
         salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("🧹 Sua bio foi removida com sucesso!")
+        embed_sucesso = discord.Embed(
+            title="🧹 Bio Removida",
+            description="Sua biografia foi removida com sucesso do sistema!",
+            color=discord.Color.green()
+        )
+        await ctx.send(embed=embed_sucesso)
     else:
-        await ctx.send("Você não possui uma bio registrada para remover 🙂")
+        embed_aviso = discord.Embed(
+            title="ℹ️ Sem Bio Registrada",
+            description="Você não possui uma biografia salva para remover 🙂\nUsa `!bio <texto>` para criar uma!",
+            color=discord.Color.orange()
+        )
+        await ctx.send(embed=embed_aviso)
 
 
 @bot.event
