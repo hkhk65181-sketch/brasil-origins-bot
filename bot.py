@@ -8542,6 +8542,66 @@ async def painel_sistemas_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+def _pediu_ver_resumo_ia(texto):
+    t = (texto or "").strip().lower()
+    return t in ("resumo da ia", "ver resumo ia", "mostrar resumo ia", "status da ia", "painel da ia", "como ta a ia")
+
+
+@bot.command(name="resumo_ia")
+async def resumo_ia_cmd(ctx):
+    """!resumo_ia — consolida o status da Inteligência Artificial, voz, cota e base de conhecimento."""
+    modo_resp = config.get("modo", "mensagem")
+    st_xingar = config.get("xingar", "off")
+    tm = _terror_modo() if callable(globals().get("_terror_modo")) else config.get("terror_modo", "off")
+    st_memes = "Ligado" if config.get("ia_memes", True) else "Desligado"
+    voz_atual = config.get("voz", "auto")
+    tom_atual = config.get("tom", "normal")
+    cota_info = config.get("cota_gemini") if isinstance(config.get("cota_gemini"), dict) else {}
+    usos_hoje = cota_info.get("hoje", 0) if isinstance(cota_info, dict) else 0
+
+    tot_mems = len(memorias) if isinstance(memorias, list) else 0
+    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
+    aprs = aprendizado.get("aprendizados", []) if isinstance(aprendizado, dict) else []
+    tot_fatos = len(fatos) if isinstance(fatos, list) else 0
+    tot_aprs = len(aprs) if isinstance(aprs, list) else 0
+    tot_regras = len(lista_regras) if isinstance(lista_regras, list) else 0
+    tot_bloq = len(bloqueados) if isinstance(bloqueados, list) else 0
+
+    embed = discord.Embed(
+        title="🤖 Resumo da Inteligência Artificial",
+        description="Panorama consolidado das configurações, modos de operação e base de conhecimento da IA:",
+        color=discord.Color.blue()
+    )
+    embed.add_field(
+        name="⚙️ Configurações & Modos",
+        value=(
+            f"• **Modelo:** `{IA_MODELO or 'Gemini'}`\n"
+            f"• **Resposta:** `{modo_resp}`\n"
+            f"• **Voz / Tom:** `{voz_atual}` / `{tom_atual}`\n"
+            f"• **Modo Xingar:** `{st_xingar}`\n"
+            f"• **Modo Terror:** `{tm}`\n"
+            f"• **Memes IA:** `{st_memes}`"
+        ),
+        inline=False
+    )
+    embed.add_field(
+        name="🧠 Base de Conhecimento & Filtros",
+        value=(
+            f"• **Memórias Persistentes:** {tot_mems}\n"
+            f"• **Fatos Aprendidos:** {tot_fatos}\n"
+            f"• **Conhecimentos Extra:** {tot_aprs}\n"
+            f"• **Regras de Proibição:** {tot_regras}\n"
+            f"• **Players Bloqueados:** {tot_bloq}\n"
+            f"• **Uso de Cota Hoje:** {usos_hoje}"
+        ),
+        inline=False
+    )
+    if ctx.guild and getattr(ctx.guild, "icon", None):
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    embed.set_footer(text="Consulta de leitura • Dados da IA consolidados em tempo real")
+    await ctx.send(embed=embed)
+
+
 # --- Sistema de Metas Pessoais dos Players (!meta, !metas, !concluir_meta, !limpar_metas) ---
 def _cfg_metas():
     cfg = config.get("metas_players")
@@ -13845,6 +13905,13 @@ async def on_message(message):
         ctx = await bot.get_context(message)
         if ctx:
             await metas_cmd(ctx)
+            return
+
+
+    if _pediu_ver_resumo_ia(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            await resumo_ia_cmd(ctx)
             return
 
 
