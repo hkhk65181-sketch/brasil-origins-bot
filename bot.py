@@ -7209,6 +7209,125 @@ async def dicas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
         await ctx.send(f"💡 **Status Dicas Automáticas:** {st} | Canal: {cm}\nUso: `!dicas_auto on`, `!dicas_auto off` ou `!dicas_auto canal #canal`")
 
 
+# --- Sistema de Metas Pessoais dos Players -----------------------------------
+def _cfg_metas():
+    cfg = config.get("metas_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["metas_players"] = cfg
+    return cfg
+
+def _salvar_metas():
+    config["metas_players"] = _cfg_metas()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+class PainelMetaView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ Concluir Meta", style=discord.ButtonStyle.success, custom_id="meta_player_concluir")
+    async def concluir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = str(interaction.user.id)
+        cfg = _cfg_metas()
+        if uid not in cfg or not cfg[uid].get("descricao"):
+            await interaction.response.send_message("Você não tem nenhuma meta definida no momento! Use `!meta definir <sua meta>`.", ephemeral=True)
+            return
+        cfg[uid]["concluida"] = True
+        _salvar_metas()
+        await interaction.response.send_message(f"🎉 **Parabéns!** Você marcou a meta **\"{cfg[uid]['descricao']}\"** como concluída!", ephemeral=True)
+
+    @discord.ui.button(label="🗑️ Apagar Meta", style=discord.ButtonStyle.danger, custom_id="meta_player_apagar")
+    async def apagar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = str(interaction.user.id)
+        cfg = _cfg_metas()
+        if uid not in cfg:
+            await interaction.response.send_message("Você não tem nenhuma meta para apagar.", ephemeral=True)
+            return
+        cfg.pop(uid, None)
+        _salvar_metas()
+        await interaction.response.send_message("🗑️ Sua meta foi removida com sucesso!", ephemeral=True)
+
+
+@bot.command(name="meta")
+async def meta_cmd(ctx, acao: str = None, *, texto: str = ""):
+    """!meta — Sistema de metas pessoais dos players."""
+    cfg = _cfg_metas()
+    uid = str(ctx.author.id)
+
+    if acao is not None and acao.lower() in ("definir", "criar", "set"):
+        desc = texto.strip()
+        if not desc:
+            await ctx.send("❓ Digite a sua meta. Exemplo: `!meta definir Juntar 5000 Coins`")
+            return
+        if len(desc) > 200:
+            await ctx.send("⚠️ A descrição da meta deve ter no máximo 200 caracteres.")
+            return
+        cfg[uid] = {
+            "descricao": desc,
+            "criada_em": datetime.datetime.now().strftime("%d/%m/%Y"),
+            "concluida": False
+        }
+        _salvar_metas()
+        embed = discord.Embed(
+            title="🎯 Meta Pessoal Definida!",
+            description=f"**Meta:** {desc}\n**Status:** ⏳ Em andamento",
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text="Use !meta para visualizar ou os botões para gerenciar.")
+        await ctx.send(embed=embed, view=PainelMetaView())
+        return
+
+    if acao is not None and acao.lower() in ("concluir", "fechar", "done"):
+        if uid not in cfg or not cfg[uid].get("descricao"):
+            await ctx.send("Você não tem nenhuma meta definida no momento! Use `!meta definir <sua meta>`.")
+            return
+        cfg[uid]["concluida"] = True
+        _salvar_metas()
+        await ctx.send(f"🎉 **Parabéns {ctx.author.mention}!** Você concluiu a meta: **{cfg[uid]['descricao']}**!")
+        return
+
+    if acao is not None and acao.lower() in ("apagar", "remover", "limpar", "delete"):
+        if uid not in cfg:
+            await ctx.send("Você não tem nenhuma meta salva.")
+            return
+        cfg.pop(uid, None)
+        _salvar_metas()
+        await ctx.send("🗑️ Sua meta foi removida com sucesso!")
+        return
+
+    if uid in cfg and cfg[uid].get("descricao"):
+        dados = cfg[uid]
+        status = "✅ Concluída" if dados.get("concluida") else "⏳ Em andamento"
+        color = discord.Color.green() if dados.get("concluida") else discord.Color.gold()
+        embed = discord.Embed(
+            title=f"🎯 Meta Pessoal — {ctx.author.display_name}",
+            description=f"**Objetivo:** {dados['descricao']}\n**Criada em:** {dados.get('criada_em', 'Desconhecido')}\n**Status:** {status}",
+            color=color
+        )
+        embed.set_footer(text="Para alterar, use: !meta definir <nova meta>")
+        await ctx.send(embed=embed, view=PainelMetaView())
+    else:
+        if acao is not None:
+            desc = f"{acao} {texto}".strip()
+            if len(desc) > 200:
+                await ctx.send("⚠️ A descrição da meta deve ter no máximo 200 caracteres.")
+                return
+            cfg[uid] = {
+                "descricao": desc,
+                "criada_em": datetime.datetime.now().strftime("%d/%m/%Y"),
+                "concluida": False
+            }
+            _salvar_metas()
+            embed = discord.Embed(
+                title="🎯 Meta Pessoal Definida!",
+                description=f"**Meta:** {desc}\n**Status:** ⏳ Em andamento",
+                color=discord.Color.blue()
+            )
+            await ctx.send(embed=embed, view=PainelMetaView())
+        else:
+            await ctx.send("🎯 **Sistema de Metas Pessoais**\nVocê ainda não tem uma meta definida!\nUso: `!meta definir <sua meta>` (ex: `!meta definir Juntar 5000 Coins`)")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -7249,6 +7368,8 @@ async def on_ready():
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
+
+        bot.add_view(PainelMetaView())
     if not getattr(bot, "_loop_ultron_iniciado", False):
         bot._loop_ultron_iniciado = True
         asyncio.create_task(_loop_ultron())
@@ -7610,6 +7731,8 @@ WIKI_CATEGORIAS = [
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
         {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": True},
+
+        {"nome": "meta", "uso": "!meta [definir/concluir/apagar] [texto]", "desc": "Define, visualiza ou conclui sua meta pessoal no servidor", "quem": "Todos", "slash": False},
     ]),
 ]
 
