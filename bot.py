@@ -6980,7 +6980,10 @@ def _pedido_promocao_staff(texto):
     if any(p in t for p in ("nao funcionou", "nao ta funcionando", "quebrou",
                             "citei", "mencionei", "falei de", "como funciona",
                             "como faz", "o que e promocao", "promocao da loja",
-                            "promocao do vip", "promocao de vip")):
+                            "promocao do vip", "promocao de vip",
+                            "ele nao manda", "ele nao fez", "nao ta mandando",
+                            "nao manda a promocao", "causa que ele fala",
+                            "porque ele fala", "ja estava assim")):
         return False
     alvo = (r"(staff|equipe|mods?|moderadores?|suportes?|supervisores?|"
             r"gerentes?|adms?)")
@@ -6992,8 +6995,30 @@ def _pedido_promocao_staff(texto):
     if re.search(r"\b(faz|fazer|monta|montar|prepara|preparar|manda|mandar)\b"
                  r".*\b(promocao|avaliacao)\b.*\b" + alvo + r"\b", t):
         return True
-    if re.search(r"\b(promocao|avaliacao)\b.*\b(dos|das|do|da|de)\b.*\b" + alvo + r"\b"
-                 r".*\b(agora|ai|pra mim|por favor)\b", t):
+    if re.search(r"\b(promocao|avaliacao)\b.*\b(dos|das|do|da|de)\b.*\b" + alvo + r"\b", t):
+        return True
+    # Frase curta no contexto da staff, sem precisar citar cargo:
+    # "faz a promocao", "manda a promocao", "promocao agora",
+    # "deixa a promocao rodar", "coloca a promocao pra rodar".
+    # Pedido de promocao tem prioridade sobre a exclusao: so citar
+    # "promocao" depois de deixa/tira/inclui nao e selecionar quem sai.
+    if re.search(r"\b(faz|fazer|manda|mandar|roda|rodar|comeca|comecar|"
+                 r"inicia|iniciar|quero|queria|bora|prepara|preparar|"
+                 r"monta|montar)\b.*\b(promocao|promocoes|avaliacao)\b", t):
+        return True
+    if re.search(r"\b(deixa|deixar|coloca|colocar|bota|botar)\b.*"
+                 r"\b(promocao|avaliacao)\b.*\b(rodar|funcionar|acontecer)\b", t):
+        return True
+    if re.search(r"\b(promocao|avaliacao)\b.*\b(agora|ai|pra mim|por favor|"
+                 r"logo|de uma vez)\b", t):
+        return True
+    if re.search(r"\b(avalia|avaliar|analisa|analisar)\b.*"
+                 r"\b(promocao|rebaixamento)\b", t):
+        return True
+    # "volta a promocao"/"retoma a avaliacao" (volta NOME pra lista e
+    # inclusao, nao isso: aqui o objeto e a propria promocao).
+    if re.search(r"\b(volta|voltar|retoma|retomar|continua|continuar)\b"
+                 r"\s+(a\s+|com\s+a\s+)?(promocao|avaliacao)\b", t):
         return True
     return False
 
@@ -7186,6 +7211,21 @@ def _pedido_exclusao_promocao_staff(texto):
                             "como faz", "promocao da loja", "promocao do vip",
                             "eu pedi", "pedi pra ele", "ele colocou",
                             "mesmo assim", "nao adiantou", "arruma isso")):
+        return ""
+    # Pedido claro de RODAR a promocao nao cai aqui so porque a frase
+    # tem deixa/tira/inclui + "promocao" ("deixa a promocao rodar").
+    # So continua sendo exclusao se houver marca explicita de selecao:
+    # lista, fora, nao coloca/bota, sem X na lista/promocao, exclui,
+    # quem ta fora, limpa exclusoes, volta X pra lista.
+    if _pedido_promocao_staff(t) and not re.search(
+            r"\b(lista|fora|excluid\w*|exclus\w*)\b"
+            r"|\bnao\s+(coloca|colocar|bota|botar|poe|por|inclui|incluir|"
+            r"avalia|avaliar|quero|queria)\b"
+            r"|\bsem\b.*\b(na|da|de)\b.*\b(lista|promocao|rebaixamento)\b"
+            r"|\b(tira|tirar|remove|remover|retira|retirar|exclui|excluir)\b"
+            r".*\b(da|de|do)\b.*\b(lista|promocao|rebaixamento)\b"
+            r"|\b(volta|voltar)\b.*\b(pra|para|pro)\b.*"
+            r"\b(lista|promocao|rebaixamento)\b", t):
         return ""
     lista = (r"(lista|avaliacao)\b.*\b(promocao|rebaixamento|promocao/rebaixamento)"
              r"|\b(promocao|rebaixamento)\b|\blista\b")
@@ -9698,7 +9738,7 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: faz a promoção / avalia os mods e suporte pra promoção (pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
         {"nome": "cancelar_promocao", "uso": "!cancelar_promocao [@membro|#id] (só com !, sem slash) ou falando: cancela a promoção / para a avaliação da staff", "desc": "Para na hora a avaliação de staff que tá lendo as mensagens (sem relatório nem recomendação nova) e cancela as recomendações pendentes de promoção/rebaixamento, então botão antigo de aprovar não vale mais; nenhum cargo é mexido. Com @membro ou #id cancela só aquela pendência. Confirmação no chat só com quantidade, sem nome/nota", "quem": "Só dono/Administrador", "slash": False},
     ]),
@@ -13865,33 +13905,61 @@ async def on_message(message):
                 everyone=False, roles=False, users=False))
         return
 
-    # Dono seleciona quem NÃO entra na lista de promoção/rebaixamento,
-    # falando normal. Antes da avaliação pra frase não cair nela.
+    # Promoção tem prioridade: pedido claro de rodar a avaliação nunca
+    # cai na exclusão só por citar "promoção". Se a frase junta os dois
+    # ("faz a promoção, não coloca cruel na lista"), aplica a seleção
+    # primeiro e SEGUE pra promoção — exclusão repetida ("já estava
+    # assim") não bloqueia nem vira a resposta.
+    _pediu_promocao = (not message.content.strip().startswith("!")
+                       and _pedido_promocao_staff(message.content))
     _acao_exclusao = ("" if message.content.strip().startswith("!")
                       else _pedido_exclusao_promocao_staff(message.content))
+    _prefixo_exclusao = ""
     if _acao_exclusao:
         if not _eh_dono_staff(message.author, message.guild):
-            await message.channel.send(
-                "Só o dono seleciona quem fica fora da lista de "
-                "promoção/rebaixamento 🙂")
-            return
-        _membros_exc, _cargos_exc = _alvos_exclusao_staff(
-            message.guild, message.content, message.mentions,
-            message.role_mentions)
-        try:
-            await message.delete()
-        except Exception:
-            pass
-        await message.channel.send(
-            _aplicar_exclusao_staff(message.guild, _acao_exclusao,
-                                    _membros_exc, _cargos_exc),
-            allowed_mentions=discord.AllowedMentions(
-                everyone=False, roles=False, users=False))
-        return
+            if not _pediu_promocao:
+                await message.channel.send(
+                    "Só o dono seleciona quem fica fora da lista de "
+                    "promoção/rebaixamento 🙂")
+                return
+            # ADM pediu promoção com seleção junto: seleção é só do
+            # dono, mas a promoção dele não fica bloqueada por isso.
+            _prefixo_exclusao = ("(seleção de quem fica fora é só do "
+                                 "dono; rodei com a lista atual) ")
+        else:
+            _membros_exc, _cargos_exc = _alvos_exclusao_staff(
+                message.guild, message.content, message.mentions,
+                message.role_mentions)
+            _resultado_exclusao = _aplicar_exclusao_staff(
+                message.guild, _acao_exclusao, _membros_exc, _cargos_exc)
+            if not _pediu_promocao:
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
+                await message.channel.send(
+                    _resultado_exclusao,
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False, roles=False, users=False))
+                return
+            if _resultado_exclusao.startswith("Não achei esse nome"):
+                # Nome não achado: não roda incluindo quem ele queria
+                # fora sem querer. Avisa e espera o nome certo.
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
+                await message.channel.send(
+                    _resultado_exclusao,
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False, roles=False, users=False))
+                return
+            if not _resultado_exclusao.startswith("Isso já estava assim"):
+                _prefixo_exclusao = _resultado_exclusao + " "
 
     # Avaliação de staff pra promoção falando normal: só dono/ADM, relatório
     # privado e sem promover sozinho (aprovação do dono nos botões do DM).
-    if not message.content.strip().startswith("!") and _pedido_promocao_staff(message.content):
+    if _pediu_promocao:
         if not _pode_avaliar_staff(message.author, message.guild):
             await message.channel.send("Só dono/ADM pode pedir avaliação de staff pra promoção 🙂")
             return
@@ -13899,7 +13967,7 @@ async def on_message(message):
             await message.delete()
         except Exception:
             pass
-        aviso = await message.channel.send("📈 Avaliando a staff (meta ~20s, lendo mensagens e parcerias)... o relatório vai no privado 🔒 Pra parar: `!cancelar_promocao`")
+        aviso = await message.channel.send(_prefixo_exclusao + "📈 Avaliando a staff (meta ~20s, lendo mensagens e parcerias)... o relatório vai no privado 🔒 Pra parar: `!cancelar_promocao`")
         resultado = await _rodar_avaliacao_staff(
             message.guild, message.author,
             canal_origem_id=message.channel.id,
