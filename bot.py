@@ -9306,6 +9306,62 @@ async def alertas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
         )
 
 
+
+def _pediu_ver_resumo_social(texto):
+    t = (texto or "").strip().lower()
+    return t in (
+        "resumo social",
+        "ver resumo social",
+        "mostrar resumo social",
+        "painel social",
+        "status social",
+    )
+
+
+@bot.command(name="resumo_social")
+async def resumo_social_cmd(ctx):
+    """!resumo_social — consolida estatísticas dos recursos sociais e de perfil dos players."""
+    bios_cfg = _cfg_bios() if callable(globals().get("_cfg_bios")) else config.get("bios_players", {})
+    tot_bios = len(bios_cfg) if isinstance(bios_cfg, dict) else 0
+
+    desejos_cfg = _cfg_desejos() if callable(globals().get("_cfg_desejos")) else config.get("desejos_players", {})
+    tot_desejos = sum(len(v) for v in desejos_cfg.values() if isinstance(v, list)) if isinstance(desejos_cfg, dict) else 0
+
+    metas_cfg = _cfg_metas() if callable(globals().get("_cfg_metas")) else config.get("metas_players", {})
+    tot_metas = sum(len(v) for v in metas_cfg.values() if isinstance(v, list)) if isinstance(metas_cfg, dict) else 0
+
+    anotacoes_cfg = config.get("anotacoes") if isinstance(config, dict) else {}
+    tot_anotacoes = sum(len(v) for v in anotacoes_cfg.values() if isinstance(v, list)) if isinstance(anotacoes_cfg, dict) else 0
+
+    tot_afk = len(afk_dados) if isinstance(afk_dados, dict) else 0
+    tot_niveis = len(xp_dados) if isinstance(xp_dados, dict) else 0
+
+    embed = discord.Embed(
+        title="👥 Resumo Social & Perfis dos Players",
+        description="Panorama consolidado das personalizações e interações sociais dos membros:",
+        color=discord.Color.purple()
+    )
+    embed.add_field(
+        name="🪪 Personalização de Perfil",
+        value=f"• **Bios Cadastradas:** {tot_bios}\n• **Membros com XP:** {tot_niveis}",
+        inline=True
+    )
+    embed.add_field(
+        name="🎯 Metas & Lista de Desejos",
+        value=f"• **Metas Pessoais:** {tot_metas}\n• **Desejos Registrados:** {tot_desejos}",
+        inline=True
+    )
+    embed.add_field(
+        name="📌 Anotações & Presença",
+        value=f"• **Anotações Salvas:** {tot_anotacoes}\n• **Membros em AFK:** {tot_afk}",
+        inline=False
+    )
+    if ctx.guild and getattr(ctx.guild, "icon", None):
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    embed.set_footer(text="Consulta de leitura • Dados sociais consolidados em tempo real")
+    await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -14241,6 +14297,13 @@ async def on_message(message):
         ctx = await bot.get_context(message)
         if ctx:
             await resumo_ia_cmd(ctx)
+            return
+
+
+    if _pediu_ver_resumo_social(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            await resumo_social_cmd(ctx)
             return
 
 
