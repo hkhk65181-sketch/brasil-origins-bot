@@ -11752,12 +11752,32 @@ async def proibir_cmd(ctx, *, texto: str = ""):
     """!proibir <coisa> — salva uma regra "não faça isso" (só staff)."""
     texto = texto.strip()
     if not texto:
-        await ctx.send("Escreve o que não pode fazer, ex: `!proibir agendar ping`")
+        embed_ajuda = discord.Embed(
+            title="🚫 Como usar !proibir",
+            description="Escreva a proibição ou diretriz que o bot deve seguir sempre.\n\n**Exemplo:** `!proibir agendar ping`",
+            color=discord.Color.gold()
+        )
+        await ctx.send(embed=embed_ajuda)
         return
-    if salvar_regra(texto, ctx.author.display_name):
-        await ctx.send(f"Anotado, não vou mais fazer isso: _{texto}_ ✅")
+    idx = salvar_regra(texto, ctx.author.display_name)
+    if idx:
+        embed_sucesso = discord.Embed(
+            title="✅ Regra de Proibição Cadastrada",
+            description="Anotado! Essa diretriz foi salva e será respeitada em todas as respostas do bot.",
+            color=discord.Color.green()
+        )
+        embed_sucesso.add_field(name="📜 Proibição", value=f"_{texto}_", inline=False)
+        embed_sucesso.add_field(name="👤 Cadastrado por", value=ctx.author.mention, inline=True)
+        embed_sucesso.add_field(name="🔢 Número da Regra", value=f"#{idx}", inline=True)
+        embed_sucesso.set_footer(text="Use !regras_bot para ver todas as regras ativas.")
+        await ctx.send(embed=embed_sucesso)
     else:
-        await ctx.send("Isso já tá anotado como regra 🙂")
+        embed_aviso = discord.Embed(
+            title="ℹ️ Regra Já Existente",
+            description="Essa proibição já está anotada na lista de regras do bot ou o limite de regras salvas foi atingido.",
+            color=discord.Color.orange()
+        )
+        await ctx.send(embed=embed_aviso)
 
 
 @bot.command(name="regras_bot")
