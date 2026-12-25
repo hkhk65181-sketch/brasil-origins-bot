@@ -13115,6 +13115,8 @@ async def executar_comando_natural(message, pergunta):
         (("regras do servidor", "ver regras", "mostrar regras", "quais sao as regras"), "regras"),
 
         (("ver memorias", "mostrar memorias", "memorias do bot", "quais sao as memorias", "lista de memorias"), "memorias"),
+
+        (("resumo da comunidade", "ver resumo da comunidade", "mostrar resumo da comunidade", "resumo do servidor", "ver resumo do servidor", "resumo comunidade"), "resumo_comunidade"),
     ]
     # Setup ticket/parceria falando normal (antes do setup generico).
     secao_setup_ticket = _pediu_setup_ticket(pergunta)
