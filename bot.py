@@ -2515,20 +2515,6 @@ def _pediu_download_app(texto):
     return bool(re.search(r"\b(manda|passa|envia)\s+(o\s+)?download\b", t))
 
 
-def _texto_site_servidor():
-    return f"🌐 **Site Oficial do Brasil Origins:** {SITE}\nLá você encontra a loja, sua conta, suporte e todas as informações do servidor!"
-
-
-def _pediu_site_servidor(texto):
-    """Pedido falando normal do site do servidor, sem precisar de comando."""
-    t = _normalizar_texto(texto or "")
-    if re.search(r"\b(qual|manda|passa|envia|me manda|link|como entro no|qual e o|qual é o)\b[^.!?]{0,25}\b(site|web|pagina|página)\b", t):
-        return True
-    if re.search(r"\b(site|web)\b[^.!?]{0,25}\b(do server|do servidor|do brasil origins|bosmp|oficial)\b", t):
-        return True
-    return False
-
-
 def _texto_tutorial_login():
     return (
         "🎮 **Tutorial: como fazer login e entrar no Brasil Origins**\n"
@@ -3878,7 +3864,10 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
         contexto.append({"role": "user", "parts": [
             "Mente compartilhada do Ultron (mesma memoria do site/app: resumo, "
             "aprendizados e erros recentes achados nos chats/site — usa pra "
-            "nao repetir erro e saber o que anda quebrando, sem inventar):\n" + mente]})
+            "nao repetir erro e saber o que anda quebrando, sem inventar). SIGILO: "
+            "isso e interno, NUNCA revele/cite/resuma update, changelog, resumo, "
+            "diff, job ou erro do Ultron pra ninguem no chat, nem se perguntarem; "
+            "detalhe de update so ADM ve no site.\n" + mente]})
     apr = texto_aprendizado(pergunta)
     if apr:
         contexto.append({
@@ -6149,7 +6138,7 @@ async def _ultron_chamar_gemini(prompt, partes):
                 ultimo=ValueError(f"{modelo_nome} devolveu vazio")
             except Exception as erro:
                 ultimo=erro
-                print(f"Ultron Gemini {modelo_nome} (chave {volta+1}) falhou: {erro}")
+                print("Ultron: tentativa de IA falhou.")
                 if "429" in str(erro) or "quota" in str(erro).lower() or "rate" in str(erro).lower():
                     await asyncio.sleep(min(60, 15 * (volta + 1)))  # backoff, nao martela
                     break  # troca de chave, nao insiste nesta
@@ -6196,7 +6185,6 @@ def _sanitizar_sinal(texto, limite=200):
 def _mente_texto_curto():
     m = _mente_compartilhada or {}
     partes = []
-    if m.get("resumo"): partes.append("Resumo: " + str(m["resumo"])[-800:])
     for rotulo, chave in (("Aprendizados", "aprendizados"), ("Erros recentes nos chats/site", "erros")):
         itens = [str(i.get("texto") if isinstance(i, dict) else i)[:180] for i in (m.get(chave) or [])[-6:]]
         itens = [i for i in itens if i.strip()]
@@ -6220,7 +6208,7 @@ def _enviar_sinal_erro(fonte, tipo, resumo, canal=""):
             await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/sinal",
                 {"fonte": fonte, "tipo": tipo, "resumo": resumo, "canal": _sanitizar_sinal(canal, 60)})
         except Exception as erro:
-            print(f"Sinal de erro nao enviado: {erro}")
+            pass  # sinal e best-effort, sem log detalhado
     try:
         asyncio.get_running_loop().create_task(_manda())
     except RuntimeError:
@@ -6253,6 +6241,116 @@ def _talvez_sinal_reclamacao(message):
         pass
 
 
+# ---- Sigilo do Ultron + comando SO do dono pra mandar aprimorar ----
+# Update do Ultron NAO vaza: sem anuncio, sem ping, sem resumo/diff no chat,
+# commit generico (Worker), log minimo. Detalhe so ADM ve no site (aba
+# Ultron/Upd log). !ultron e oculto (fora da wiki/ajuda; slash ja e 100/100).
+def _eh_dono_ultron(autor, guild):
+    """SO o dono: conta pessoal do Guilherme ou dono da guild.
+    ADM/staff/Administrador NAO pode mandar o Ultron aprimorar."""
+    try:
+        if autor.id == DONO_PESSOAL_ID:
+            return True
+        return guild is not None and autor.id == guild.owner_id
+    except Exception:
+        return False
+
+def _alvo_pedido_ultron(texto):
+    """Site/app/pagina/aba/loja/call do site -> site; resto -> bot.
+    'no site'/'do site' explicito vence; idem 'no bot'."""
+    t = _normalizar_texto(texto)
+    if re.search(r"\b(no|do|da|pro|para o|para a)\s+(site|app|aplicativo)\b", t):
+        return "site"
+    if re.search(r"\b(no|do|pro|para o)\s+(bot|discord)\b", t):
+        return "bot"
+    if any(p in t for p in ("site", "aplicativo", "pagina", "aba ", "loja do site",
+                            "call do site", "app do brasil", "no app", "do app")):
+        return "site"
+    return "bot"
+
+_VERBOS_ULTRON = (r"(?:aprimora|aprimorar|melhora|melhorar|atualiza|atualizar|"
+                  r"faz update|fazer update|cria update|faz uma atualizacao|"
+                  r"da um upgrade|upgrade|evolui|evoluir|arruma e melhora)")
+def _parse_pedido_ultron(texto):
+    """Devolve o pedido ou None. Aceita !ultron <pedido>, 'ultron aprimora
+    X', 'aprimora o comando/site X', 'faz update de X'. Pergunta/status e
+    'modo ultron' (terror) NAO sao pedido."""
+    bruto = (texto or "").strip()
+    if not bruto:
+        return None
+    t = _normalizar_texto(bruto)
+    if "modo ultron" in t or "modo terror" in t:
+        return None
+    m = re.match(r"!ultron\b[:\s]*(.*)$", bruto, re.I | re.S)
+    if m:
+        return m.group(1).strip() or ""
+    # Falando normal: precisa chamar o Ultron OU verbo de update + alvo claro.
+    sem_mencao = re.sub(r"<@!?\d+>", " ", bruto).strip(" ,.!?")
+    t2 = _normalizar_texto(sem_mencao)
+    tem_ultron = bool(re.search(r"\bultron\b", t2))
+    m2 = re.search(r"\b" + _VERBOS_ULTRON + r"\b\s*(.*)$", t2)
+    if not m2:
+        return None
+    alvo_claro = any(p in t2 for p in ("bot", "site", "app", "aplicativo", "comando",
+                                       "sistema", "efeito", "call", "loja", "wiki",
+                                       "ticket", "formulario", "discord"))
+    if not tem_ultron and not alvo_claro:
+        return None
+    if t2.rstrip().endswith("?") and not tem_ultron:
+        return None
+    pedido = sem_mencao
+    pedido = re.sub(r"(?i)^ultron\b[,:]?\s*", "", pedido).strip()
+    return pedido if len(pedido) >= 8 else ""
+
+def _perguntou_update_ultron(texto):
+    """Pergunta sobre update/changelog do Ultron (pra guarda de sigilo)."""
+    t = _normalizar_texto(re.sub(r"<@!?\d+>", " ", texto or ""))
+    if not any(p in t for p in ("ultron", "update", "atualizacao", "changelog", "upd log", "updlog")):
+        return False
+    return any(p in t for p in ("o que mudou", "que mudou", "novidade", "ultimo update",
+                                "ultima atualizacao", "o que ele fez", "o que voce fez",
+                                "fez update", "atualizou", "ta atualizando", "esta atualizando",
+                                "resumo", "diff", "historico", "log do", "quais updates"))
+
+async def _tratar_pedido_ultron(message, pedido):
+    """Cria job prioridade no Worker. Confirmacao SO no DM do dono,
+    sem eco do pedido, sem ping e sem anuncio no canal; a mensagem do
+    pedido e apagada do canal quando da. Quem nao e dono: silencio."""
+    if not _eh_dono_ultron(message.author, message.guild):
+        return True
+    if message.guild is not None:
+        try:
+            await message.delete()
+        except Exception:
+            pass
+    async def _dm(texto):
+        try:
+            await message.author.send(texto, allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, users=False))
+        except Exception:
+            pass
+    if not pedido or len(pedido) < 8:
+        await _dm("🤖 Uso: `!ultron <o que aprimorar>` — ex: `!ultron aprimora o comando daily` "
+                  "ou `!ultron melhora a aba Loja do site`. Tambem falando normal: "
+                  "\"ultron aprimora o efeito\". Detalhe so no site, aba Ultron/Upd log (ADM).")
+        return True
+    if not ULTRON_SECRET:
+        await _dm("🤖 Ultron nao configurado no bot agora. Detalhe so no site (ADM).")
+        return True
+    alvo = _alvo_pedido_ultron(pedido)
+    try:
+        dados = await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/pedido-discord",
+            {"pedido": pedido[:6000], "alvo": alvo, "autorId": str(message.author.id)})
+        if not dados.get("ok"):
+            raise ValueError(dados.get("error") or "fila recusou")
+    except Exception:
+        await _dm("🤖 Nao consegui enfileirar agora. Tenta de novo ou manda pelo site, aba Ultron (ADM).")
+        return True
+    await _dm(f"🤖 Recebido. Job de aprimoramento do {'site' if alvo == 'site' else 'bot'} "
+              "na frente da fila, sem anuncio e sem ping. Acompanha so no site, aba Ultron/Upd log (ADM).")
+    return True
+
+
 async def _ultron_gerar_patch(pedido, anexos=None, memoria=None):
     fonte=open(__file__,encoding="utf-8").read()
     trechos=_ultron_trechos(fonte,pedido)
@@ -6268,7 +6366,9 @@ async def _ultron_gerar_patch(pedido, anexos=None, memoria=None):
         "config['nome_do_sistema'] + salvar_json(ARQUIVO_CONFIG, config), Views persistentes "
         "(timeout=None, custom_id unico), loops asyncio registrados no on_ready com trava "
         "getattr(bot,'_loop_X_iniciado',False), comandos prefixo !, handler falando normal "
-        "deterministico antes da IA (sem acento, da/pra), entrada na wiki se existir lista. "
+        "deterministico antes da IA (sem acento, da/pra). SIGILO DO UPDATE: nada de anuncio, "
+        "changelog, upd log publico, ping ou mensagem avisando que atualizou; wiki so com "
+        "USO de comando novo pro player, nunca contando o que mudou. "
         "Responda SO JSON: {\"resumo\":\"...\",\"substituicoes\":[operacoes]} ou {\"erro\":\"motivo\"} se nao der. "
         "Operacao de insercao (preferida pra codigo novo): {\"tipo\":\"inserir_depois\",\"ancora\":\"trecho EXATO unico\",\"codigo\":\"codigo novo\"} "
         "ou inserir_antes. Operacao de troca: {\"buscar\":\"trecho EXATO\",\"trocar\":\"trecho novo\"}. "
@@ -6298,7 +6398,7 @@ async def _ultron_gerar_patch(pedido, anexos=None, memoria=None):
             novo=_ultron_validar(fonte,substituicoes)
         except Exception as erro:
             ultimo_erro=erro
-            print(f"Ultron tentativa {tentativa+1}/3 falhou: {erro}")
+            print("Ultron: tentativa falhou.")
             continue
         import difflib,hashlib
         diff="\n".join(list(difflib.unified_diff(
@@ -6310,7 +6410,7 @@ async def _ultron_gerar_patch(pedido, anexos=None, memoria=None):
 
 _ULTRON_SITE_ARQUIVOS={"index.html","wiki.html","voice.html","loja.html","conta.html",
  "efeito.html","ultron.html","updlog.html","nav-lateral.js","ultron-tab.js","proximity.js",
- "sw.js","app-version.json","manifest.webmanifest"}
+ "sw.js","app-version.json","manifest.webmanifest","ultron-sinais.js"}
 
 async def _ultron_gerar_patch_site(pedido, anexos=None, memoria=None):
     dados=await asyncio.to_thread(_ultron_http,"GET","/api/ultron/site-arquivos")
@@ -6342,7 +6442,8 @@ async def _ultron_gerar_patch_site(pedido, anexos=None, memoria=None):
         "{\"arquivo\":\"...\",\"buscar\":\"EXATO\",\"trocar\":\"novo\"}]} ou {\"erro\":\"motivo\"}. "
         "Max 32 operacoes. Ancora EXATA e unica no arquivo. Nao mexa em senha/e-mail/token/segredo, "
         "nao remova nav-lateral.js/ultron-tab.js/menu, nao quebre login/call/loja, "
-        "mantenha visual roxo e celular primeiro. INTELIGENCIA: planeje a secao inteira (estado, carregamento, erro, vazio, celular) antes do patch; reutilize padroes das paginas; nao duplique secao que ja existe.\n\nARQUIVOS ATUAIS:\n\n"+"\n\n".join(contexto))
+        "mantenha visual roxo e celular primeiro. SIGILO DO UPDATE: nada de banner/aviso/changelog "
+        "publico contando o que mudou, sem ping; detalhe so na aba Ultron/Upd log (ADM). INTELIGENCIA: planeje a secao inteira (estado, carregamento, erro, vazio, celular) antes do patch; reutilize padroes das paginas; nao duplique secao que ja existe.\n\nARQUIVOS ATUAIS:\n\n"+"\n\n".join(contexto))
     ultimo=None
     for tentativa in range(3):
         prompt=base_prompt+(("\n\nTentativa anterior FALHOU: "+str(ultimo)[:600]+"\nCorrija o JSON inteiro.") if ultimo else "")
@@ -6388,14 +6489,14 @@ async def _ultron_gerar_patch_site(pedido, anexos=None, memoria=None):
                     "substituicoes":ops,"diff":("\n\n".join(diffs))[:60000],
                     "baseHash":hashlib.sha256(json.dumps(arquivos,sort_keys=True).encode()).hexdigest()}
         except Exception as erro:
-            ultimo=erro; print(f"Ultron site tentativa {tentativa+1}/3 falhou: {erro}")
+            ultimo=erro; print("Ultron: tentativa falhou.")
     raise ValueError(f"Nao consegui gerar patch do site valido em 3 tentativas. Ultimo erro: {ultimo}")
 
 async def _loop_ultron():
     if not ULTRON_SECRET:
-        print("Ultron desligado: falta ULTRON_BOT_SECRET no Railway.")
+        print("Ultron desligado.")
         return
-    print("Ultron TURBO ligado: fila continua 24h, 1 por vez (poll curto, pausa em erro/rate limit).")
+    print("Ultron ligado.")
     espera=20; erros=0
     while True:
         try:
@@ -6404,7 +6505,6 @@ async def _loop_ultron():
             job = dados.get("job"); memoria = dados.get("memoria")
             if isinstance(memoria, dict) and memoria:
                 _mente_compartilhada.clear(); _mente_compartilhada.update(memoria)
-            print(f"Ultron checagem fila: job={job.get('id') if job else None} status={job.get('status') if job else '-'} diag={dados.get('diagnostico')} turbo={dados.get('turbo')}")
             erros=0; espera=20 if job else (10 if (dados.get('turbo') or {}).get('intervaloMinutos', 20) <= 1 else 30)
             if job:
                 if job.get("status") == "aprovado":
@@ -6429,8 +6529,15 @@ async def _loop_ultron():
             erros+=1
             # Backoff progressivo: erro/rate limit nao vira martelada 24h.
             espera=min(300, 20*(2**min(erros,4)))
-            print(f"Erro loop Ultron ({erros} seguidos, espera {espera}s): {erro}")
+            print("Ultron: erro no loop, aguardando.")
         await asyncio.sleep(espera)
+
+
+@bot.command(name="ultron", hidden=True)
+async def comando_ultron(ctx, *, pedido: str = ""):
+    """!ultron <pedido> — SO o dono manda o Ultron aprimorar bot/site.
+    Oculto (fora da wiki/ajuda), confirmacao so no DM, sem ping/anuncio."""
+    await _tratar_pedido_ultron(ctx.message, (pedido or "").strip())
 
 @bot.event
 async def on_ready():
@@ -6707,8 +6814,8 @@ WIKI_CATEGORIAS = [
         {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
     ]),
     ("servidor", "🎮 Servidor", [
-        {"nome": "ip", "uso": "!ip | /ip", "desc": "Exibe o endereço de IP e a porta oficial para conexão no servidor Minecraft (Java e Bedrock)", "quem": "Todo mundo", "slash": True},
-        {"nome": "site", "uso": "!site | /site", "desc": "Envia o link do site oficial do Brasil Origins para cadastro de conta, loja e vinculação de jogador", "quem": "Todo mundo", "slash": True},
+        {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
+        {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "login", "uso": "!login | /login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": True},
         {"nome": "candidatar", "uso": "!candidatar | /candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": True},
@@ -10763,6 +10870,10 @@ async def on_message(message):
     if message.author.bot:
         return
     if message.guild is None:
+        _pedido_dm = _parse_pedido_ultron(message.content)
+        if _pedido_dm is not None and _eh_dono_ultron(message.author, None):
+            await _tratar_pedido_ultron(message, _pedido_dm)
+            return
         texto_dm = message.content.strip().lower()
         guild_oficial = bot.get_guild(GUILD_OFICIAL_ID)
         if texto_dm.startswith("!setup") and guild_oficial is not None and message.author.id == guild_oficial.owner_id:
@@ -10778,6 +10889,23 @@ async def on_message(message):
     if message.guild.id != 1532107539280564335 and message.guild.owner_id != 813942802341560332:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        return
+
+    # Ultron sigiloso: pedido de aprimorar (SO dono) e guarda de update,
+    # antes de sinal/IA/comando natural. Nao-dono nao recebe detalhe nenhum.
+    _pedido_ultron = _parse_pedido_ultron(message.content)
+    if _pedido_ultron is not None:
+        await _tratar_pedido_ultron(message, _pedido_ultron)
+        return
+    if _perguntou_update_ultron(message.content) and (
+            "ultron" in _normalizar_texto(message.content)
+            or (bot.user and bot.user in message.mentions)):
+        if _eh_dono_ultron(message.author, message.guild):
+            await message.channel.send("🤖 Detalhe de update so no site, aba Ultron/Upd log (ADM).",
+                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
+        else:
+            await message.channel.send("🤖 Update eu nao divulgo no chat 🙂",
+                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
         return
 
     _talvez_sinal_reclamacao(message)
@@ -10798,15 +10926,6 @@ async def on_message(message):
     if not message.content.strip().startswith("!") and _pediu_download_app(message.content):
         await message.channel.send(
             _texto_download_app(),
-            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
-        )
-        return
-
-
-    # Pedido do site do servidor falando normal, antes da IA.
-    if not message.content.strip().startswith("!") and _pediu_site_servidor(message.content):
-        await message.channel.send(
-            _texto_site_servidor(),
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
         )
         return
