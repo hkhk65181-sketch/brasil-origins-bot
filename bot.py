@@ -323,40 +323,9 @@ def salvar_regra(texto, autor):
     return len(lista_regras)
 
 
-def _otimizar_regras_sistema(limite=50):
-    global lista_regras
-    if not isinstance(lista_regras, list):
-        lista_regras = []
-    vistos = set()
-    unicas = []
-    removidos_dup = 0
-    for r in reversed(lista_regras):
-        if not isinstance(r, dict) or not isinstance(r.get("texto"), str):
-            continue
-        chave = r["texto"].strip().lower()
-        if not chave:
-            continue
-        if chave in vistos:
-            removidos_dup += 1
-            continue
-        vistos.add(chave)
-        unicas.append(r)
-    unicas.reverse()
-    removidos_teto = 0
-    if len(unicas) > limite:
-        removidos_teto = len(unicas) - limite
-        unicas = unicas[-limite:]
-    if removidos_dup > 0 or removidos_teto > 0:
-        lista_regras[:] = unicas
-        salvar_json(ARQUIVO_REGRAS, lista_regras)
-    return removidos_dup, removidos_teto
-
-
 def texto_regras():
     if not lista_regras:
         return ""
-    if len(lista_regras) > 50:
-        _otimizar_regras_sistema(50)
     inicio = max(0, len(lista_regras) - 20)
     linhas = [f"{i}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(lista_regras[-20:], inicio + 1)]
     return "\n".join(linhas)
@@ -4321,9 +4290,7 @@ async def _responder_audio_ia(canal, pergunta, autor, guild, autor_id=None):
     """Se pediram áudio pra IA ('manda um áudio falando oi'), gera a resposta
     e manda como áudio MP3. Devolve True se mandou, False se não era pedido
     de áudio. Se sobrar um texto depois do pedido, fala esse texto direto."""
-    texto_baixo = (pergunta or "").lower().strip()
-    if not texto_baixo:
-        return False
+    texto_baixo = pergunta.lower()
     if "audio" not in texto_baixo and "áudio" not in texto_baixo:
         return False
     if not any(p in texto_baixo for p in ("manda", "fala", "diz", "grava", "canta")):
@@ -4354,8 +4321,6 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
         return None
-    if not pergunta or not str(pergunta).strip():
-        return "Escreve uma pergunta ou mensagem pra eu te responder 🙂"
     contexto = []
     # Regras ("não faça") entram no contexto de TODA resposta, para ela obedecer.
     reg = texto_regras()
@@ -4503,8 +4468,6 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     if not resposta:
         return "Não consegui pensar numa resposta agora, tenta de novo 🙂"
     resposta = _filtrar_palavroes(resposta)
-    if not resposta or not str(resposta).strip():
-        return "Não consegui pensar numa resposta adequada agora, tenta de novo 🙂"
     historico[canal_id].append(turno_usuario)
     historico[canal_id].append({"role": "model", "parts": [resposta]})
     return resposta[:1900]
@@ -6914,6 +6877,571 @@ async def candidatar_cmd(ctx):
         await ctx.send("Não tenho permissão de criar canais. Me dá 'Gerenciar Canais' 🙂")
 
 
+# --- Avaliação de staff pra promoção (só dono/ADM, relatório privado) -----
+# Lê mensagens recentes da staff (inclui canal de servidores patrocinados/
+# parcerias e tickets), avalia POR CARGO na hierarquia do dono e recomenda.
+# NUNCA promove sozinho: recomendação vira botão e só o DONO aprova/recusa.
+# Relatório vai no DM de quem pediu (e aprovação no DM do dono); no chat
+# público sai só um aviso genérico, sem nome/nota. Sem slash novo (100/100):
+# !promocao_staff ou falando normal ("avalia os mods e suporte pra promoção").
+_HIERARQUIA_STAFF = [
+    (1, "Suporte", "💬"), (2, "Mod", "🛡️"), (3, "Supervisor", "🎖️"),
+    (4, "Gerente", "⚙️"), (5, "ADM", "👑"),
+]
+_PADROES_CARGO_STAFF = [
+    (5, r"\b(adm|admin|administrador|administracao)\b"),
+    (4, r"\b(gerente|manager)\b"),
+    (3, r"\b(supervisor|supervisora|supervisao)\b"),
+    (2, r"\b(moderador|moderadora|moderacao|mod)\b"),
+    (1, r"\b(suporte|helper|atendente|ajudante)\b"),
+]
+_promocao_staff_rodando = set()
+
+
+def _pode_avaliar_staff(autor, guild):
+    """Só dono (pessoal/guild) ou Administrador pede a avaliação."""
+    if autor is None or guild is None:
+        return False
+    return (autor.id == guild.owner_id or autor.id == DONO_PESSOAL_ID
+            or bool(getattr(getattr(autor, "guild_permissions", None),
+                            "administrator", False)))
+
+
+def _nivel_cargo_staff(membro):
+    """(nível, nome, cargo) do maior cargo da hierarquia, ou (0, '', None).
+    Dono (guild/conta pessoal/cargo Dono) fica fora: está acima de ADM."""
+    if membro is None or getattr(membro, "bot", False):
+        return (0, "", None)
+    guild = getattr(membro, "guild", None)
+    if membro.id == DONO_PESSOAL_ID or (guild and membro.id == guild.owner_id):
+        return (0, "", None)
+    melhor = (0, "", None)
+    for cargo in getattr(membro, "roles", []) or []:
+        nome = _normalizar_texto(getattr(cargo, "name", ""))
+        if re.search(r"\b(dono|dona|owner)\b", nome):
+            return (0, "", None)
+        for nivel, padrao in _PADROES_CARGO_STAFF:
+            if nivel > melhor[0] and re.search(padrao, nome):
+                rotulo = next(n for nv, n, _e in _HIERARQUIA_STAFF if nv == nivel)
+                melhor = (nivel, rotulo, cargo)
+                break
+    return melhor
+
+
+def _pedido_promocao_staff(texto):
+    """Pedido claro de avaliar staff pra promoção. Citação/relato/pergunta
+    de como funciona NÃO dispara (mesma lição do tema natalino)."""
+    t = _normalizar_texto(texto or "")
+    t = re.sub(r"<@!?\d+>", " ", t).strip(" .,!?")
+    if not t or t.startswith("!"):
+        return False
+    if any(p in t for p in ("nao funcionou", "nao ta funcionando", "quebrou",
+                            "citei", "mencionei", "falei de", "como funciona",
+                            "como faz", "o que e promocao", "promocao da loja",
+                            "promocao do vip", "promocao de vip")):
+        return False
+    alvo = (r"(staff|equipe|mods?|moderadores?|suportes?|supervisores?|"
+            r"gerentes?|adms?)")
+    if re.search(r"\bquem\s+(merece|deve|pode)\b.*\b(promocao|promovido|subir de cargo)\b", t):
+        return True
+    if re.search(r"\b(avalia|avaliar|analisa|analisar|verifica|verificar|"
+                 r"revisa|revisar)\b.*\b" + alvo + r"\b", t):
+        return True
+    if re.search(r"\b(faz|fazer|monta|montar|prepara|preparar|manda|mandar)\b"
+                 r".*\b(promocao|avaliacao)\b.*\b" + alvo + r"\b", t):
+        return True
+    if re.search(r"\b(promocao|avaliacao)\b.*\b(dos|das|do|da|de)\b.*\b" + alvo + r"\b"
+                 r".*\b(agora|ai|pra mim|por favor)\b", t):
+        return True
+    return False
+
+
+def _cfg_promocoes_staff():
+    cfg = config.get("promocoes_staff")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["promocoes_staff"] = cfg
+    if not isinstance(cfg.get("pendentes"), dict):
+        cfg["pendentes"] = {}
+    cfg.setdefault("contador", 0)
+    return cfg
+
+
+def _salvar_promocoes_staff():
+    config["promocoes_staff"] = _cfg_promocoes_staff()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+def _metricas_staff_vazias():
+    return {"msgs": 0, "dias": set(), "canais": set(), "ajuda": 0,
+            "tickets": set(), "ticket_msgs": 0, "parceria_posts": 0,
+            "parceria_convites": set(), "parceria_completas": 0,
+            "parceria_ticket_msgs": 0, "moderacao": 0, "staff_msgs": 0,
+            "palavroes": 0, "caps": 0, "repetidas": 0, "hashes": set(),
+            "ultima": None, "amostras": []}
+
+
+async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None):
+    """Lê o histórico recente dos canais de texto/threads que o bot vê.
+    Pula memória/backup/formulários (privado sensível); ticket entra só em
+    contagem, sem amostra de conteúdo. 'Todas as mensagens' é limitado pelo
+    Discord: período + teto por canal, declarado no relatório."""
+    dias = max(1, min(int(dias or 30), 90))
+    corte = datetime.now(timezone.utc) - timedelta(days=dias)
+    staff = {}
+    for membro in guild.members:
+        nivel, rotulo, cargo = _nivel_cargo_staff(membro)
+        if nivel and (alvo_id is None or membro.id == alvo_id):
+            staff[membro.id] = {"membro": membro, "nivel": nivel,
+                                "rotulo": rotulo, "cargo": cargo,
+                                "m": _metricas_staff_vazias()}
+    canais = list(guild.text_channels)
+    try:
+        canais += list(guild.threads)
+    except Exception:
+        pass
+    lidas = canais_lidos = canais_sem_acesso = 0
+    for canal in canais:
+        nome_norm = _normalizar_texto(getattr(canal, "name", ""))
+        base = nome_norm.replace(" ", "-")
+        if base in ("memoria-do-bot", "backup-do-bot") or \
+                base.startswith(("formulario-", "formularios-")):
+            continue
+        perms = canal.permissions_for(guild.me) if guild.me else None
+        if perms is not None and not (perms.read_messages and perms.read_message_history):
+            canais_sem_acesso += 1
+            continue
+        eh_parceria = any(p in base for p in
+                          ("patrocinad", "parceria", "parceiros", "servidores-amigos"))
+        eh_ticket = base.startswith("ticket-") or "ticket" in base
+        eh_staff_canal = any(p in base for p in
+                             ("staff", "equipe", "moderac", "comandos-staff"))
+        publico = True
+        try:
+            publico = canal.permissions_for(guild.default_role).read_messages
+        except Exception:
+            pass
+        try:
+            historico = canal.history(limit=800, after=corte, oldest_first=False)
+            async for msg in historico:
+                lidas += 1
+                dados = staff.get(msg.author.id)
+                if dados is None:
+                    continue
+                m = dados["m"]
+                conteudo = msg.content or ""
+                norm = _normalizar_texto(conteudo)
+                m["msgs"] += 1
+                m["dias"].add(msg.created_at.date().isoformat())
+                m["canais"].add(canal.id)
+                if m["ultima"] is None or msg.created_at > m["ultima"]:
+                    m["ultima"] = msg.created_at
+                if any(p in norm for p in (
+                        "ajuda", "ajudar", "ticket", "regra", "suporte",
+                        "como faz", "tenta", "verifica", "print", "prova",
+                        "bem-vindo", "bem vindo", "duvida", "atendimento")):
+                    m["ajuda"] += 1
+                if eh_ticket:
+                    m["tickets"].add(canal.id)
+                    m["ticket_msgs"] += 1
+                    if "parceria" in base:
+                        m["parceria_ticket_msgs"] += 1
+                if eh_staff_canal:
+                    m["staff_msgs"] += 1
+                if eh_parceria:
+                    m["parceria_posts"] += 1
+                    for codigo in re.findall(
+                            r"(?:discord\.gg/|discord\.com/invite/)([A-Za-z0-9-]+)",
+                            conteudo):
+                        m["parceria_convites"].add(codigo.lower())
+                    if len(conteudo.strip()) >= 40:
+                        m["parceria_completas"] += 1
+                if re.search(r"\b(warn|mute|kick|ban|advert|punir|silencia|"
+                             r"expulsa|bane|apaga|limpa o chat)\b", norm) or \
+                        norm.strip().startswith(("!warn", "!mute", "!kick", "!ban")):
+                    m["moderacao"] += 1
+                if _palavra_proibida(conteudo):
+                    m["palavroes"] += 1
+                letras = [c for c in conteudo if c.isalpha()]
+                if len(letras) >= 12 and \
+                        sum(c.isupper() for c in letras) / len(letras) > 0.8:
+                    m["caps"] += 1
+                chave = re.sub(r"\s+", " ", norm).strip()
+                if len(chave) >= 8:
+                    if chave in m["hashes"]:
+                        m["repetidas"] += 1
+                    m["hashes"].add(chave)
+                if publico and len(m["amostras"]) < 2 and 30 <= len(conteudo) <= 220 \
+                        and any(p in norm for p in ("ajuda", "ticket", "parceria",
+                                                    "regra", "bem-vindo")):
+                    amostra = re.sub(r"<@[!&]?\d+>", "@membro", conteudo)
+                    amostra = re.sub(r"https?://\S+", "[link]", amostra)
+                    m["amostras"].append(amostra.strip()[:200])
+            canais_lidos += 1
+        except (discord.Forbidden, discord.HTTPException):
+            canais_sem_acesso += 1
+        except Exception as erro:
+            print(f"Avaliação staff: erro lendo canal {canal}: {erro}")
+            canais_sem_acesso += 1
+    return staff, {"lidas": lidas, "canais": canais_lidos,
+                   "sem_acesso": canais_sem_acesso, "dias": dias}
+
+
+def _avaliar_metricas_staff(nivel, m, dias=30):
+    """Rubrica transparente 0-10, expectativa sobe com o cargo:
+    atividade 2 + atendimento 2,5 + parcerias 2 + postura 2 +
+    responsabilidade 1,5. Volume sozinho não promove: precisa de
+    atendimento/parceria/postura e de dados suficientes."""
+    fator = max(0.5, min(2.0, dias / 30))
+    msgs, dias_ativos = m["msgs"], len(m["dias"])
+    meta_msgs = [0, 30, 50, 70, 90, 120][nivel] * fator
+    meta_dias = [0, 5, 7, 10, 12, 15][nivel] * fator
+    meta_ajuda = [0, 10, 14, 18, 22, 26][nivel] * fator
+    meta_parceria = [0, 2, 3, 4, 5, 6][nivel] * fator
+    atividade = round(1.2 * min(msgs / meta_msgs, 1) +
+                      0.8 * min(dias_ativos / meta_dias, 1), 2)
+    atendimento = round(1.6 * min(m["ajuda"] / meta_ajuda, 1) +
+                        0.5 * min(len(m["tickets"]) / 3, 1) +
+                        0.4 * min(len(m["canais"]) / 6, 1), 2)
+    parcerias_feitas = max(len(m["parceria_convites"]), m["parceria_posts"])
+    completude = (m["parceria_completas"] / m["parceria_posts"]
+                  if m["parceria_posts"] else 0)
+    parcerias = round(1.5 * min(parcerias_feitas / meta_parceria, 1) +
+                      0.5 * completude, 2)
+    if msgs < 5:
+        postura = 1.0  # neutro: pouco dado não é má postura
+    else:
+        postura = 2.0
+        postura -= min(1.2, 6 * m["palavroes"] / msgs)
+        postura -= min(0.4, 2 * m["caps"] / msgs)
+        postura -= min(0.4, 2 * m["repetidas"] / msgs)
+        postura = round(max(0.0, postura), 2)
+    recente = 0.0
+    if m["ultima"] is not None:
+        idade = (datetime.now(timezone.utc) - m["ultima"]).days
+        recente = 0.5 if idade <= 7 else 0.3 if idade <= 14 else 0.0
+    responsabilidade = round(
+        0.6 * min((m["moderacao"] + m["staff_msgs"]) / (8 * fator), 1) +
+        0.4 * min(dias_ativos / meta_dias, 1) + recente, 2)
+    criterios = {"Atividade/presença": atividade,
+                 "Atendimento/ajuda": atendimento,
+                 "Parcerias (servidores patrocinados)": parcerias,
+                 "Postura/comunicação": postura,
+                 "Responsabilidade": responsabilidade}
+    nota = round(min(sum(criterios.values()), 10.0), 1)
+    confianca = ("alta" if msgs >= 40 and dias_ativos >= 5 else
+                 "média" if msgs >= 15 else "baixa")
+    fortes, fracos = [], []
+    if dias_ativos >= meta_dias:
+        fortes.append(f"presente em {dias_ativos} dias no período")
+    if m["ajuda"] >= meta_ajuda:
+        fortes.append(f"{m['ajuda']} mensagens de ajuda/atendimento")
+    if len(m["tickets"]) >= 3:
+        fortes.append(f"atuou em {len(m['tickets'])} tickets")
+    if parcerias_feitas >= meta_parceria:
+        fortes.append(f"{parcerias_feitas} parceria(s) em servidores patrocinados")
+    if postura >= 1.8 and msgs >= 15:
+        fortes.append("postura limpa nas mensagens lidas")
+    if recente == 0.5:
+        fortes.append("ativo na última semana")
+    if msgs < meta_msgs * 0.5:
+        fracos.append(f"pouca atividade ({msgs} mensagens; meta do cargo ~{int(meta_msgs)})")
+    if m["ajuda"] < meta_ajuda * 0.5:
+        fracos.append("pouco atendimento/ajuda registrado")
+    if parcerias_feitas == 0:
+        fracos.append("nenhuma parceria encontrada em servidores patrocinados")
+    elif parcerias_feitas < meta_parceria:
+        fracos.append(f"parcerias abaixo da meta do cargo ({parcerias_feitas}/{int(meta_parceria)})")
+    if m["palavroes"]:
+        fracos.append(f"{m['palavroes']} mensagem(ns) com palavrão/palavra proibida")
+    if recente == 0.0 and msgs:
+        fracos.append("sem atividade recente (mais de 14 dias)")
+    if confianca == "baixa":
+        fracos.append("poucos dados no período pra concluir")
+    proximo = next((n for nv, n, _e in _HIERARQUIA_STAFF if nv == nivel + 1), None)
+    taxa_palavrao = m["palavroes"] / msgs if msgs else 0
+    if nivel >= 5:
+        recomendacao = "👑 ADM (máximo) — manter/reconhecer, sem cargo acima"
+        promover = False
+    elif confianca == "baixa":
+        recomendacao = "⏳ Aguardar mais dados antes de decidir promoção"
+        promover = False
+    elif nota >= 7.5 and taxa_palavrao < 0.05:
+        recomendacao = f"⬆️ Recomendo promover pra **{proximo}** (dono aprova)"
+        promover = True
+    elif nota >= 6.5:
+        recomendacao = f"👀 Quase lá pra {proximo} — observar mais um período"
+        promover = False
+    else:
+        recomendacao = "➡️ Manter no cargo e desenvolver os pontos fracos"
+        promover = False
+    return {"nota": nota, "criterios": criterios, "confianca": confianca,
+            "fortes": fortes, "fracos": fracos, "recomendacao": recomendacao,
+            "promover": promover, "proximo": proximo,
+            "parcerias_feitas": parcerias_feitas}
+
+
+def _texto_avaliacao_staff(guild, staff, coleta):
+    linhas = [
+        "📈 **Avaliação de staff pra promoção — Brasil Origins** (privado)",
+        f"Período: últimos **{coleta['dias']} dias** · li **{coleta['lidas']} "
+        f"mensagens** em **{coleta['canais']} canais**"
+        + (f" ({coleta['sem_acesso']} sem acesso)" if coleta["sem_acesso"] else "")
+        + ". Teto de 800 mensagens/canal; memória/backup/formulários fora; "
+          "ticket só em contagem.",
+        "Hierarquia: 💬 Suporte < 🛡️ Mod < 🎖️ Supervisor < ⚙️ Gerente < 👑 ADM. "
+        "**Não promovi ninguém** — recomendação só vira cargo com aprovação do dono.",
+        "",
+    ]
+    ordenados = sorted(staff.values(),
+                       key=lambda d: (-d["avaliacao"]["nota"], -d["nivel"]))
+    if not ordenados:
+        linhas.append("Não achei ninguém com cargo Suporte/Mod/Supervisor/"
+                      "Gerente/ADM pra avaliar 🙂")
+    for dados in ordenados:
+        membro, m, av = dados["membro"], dados["m"], dados["avaliacao"]
+        emoji = next(e for nv, _n, e in _HIERARQUIA_STAFF if nv == dados["nivel"])
+        ultima = m["ultima"].strftime("%d/%m/%Y") if m["ultima"] else "—"
+        linhas += [
+            f"{emoji} **{membro.display_name}** — {dados['rotulo']} · "
+            f"**nota {av['nota']}/10** (confiança {av['confianca']})",
+            "  Critérios: " + " · ".join(f"{k} {v}" for k, v in av["criterios"].items()),
+            f"  Evidência: {m['msgs']} msgs em {len(m['dias'])} dias/"
+            f"{len(m['canais'])} canais · {m['ajuda']} de ajuda · "
+            f"{len(m['tickets'])} tickets · {av['parcerias_feitas']} parceria(s) "
+            f"patrocinada(s) ({len(m['parceria_convites'])} convite(s) distinto(s)) · "
+            f"última atividade {ultima}",
+        ]
+        if av["fortes"]:
+            linhas.append("  💪 Pontos fortes: " + "; ".join(av["fortes"]))
+        if av["fracos"]:
+            linhas.append("  ⚠️ Pontos fracos: " + "; ".join(av["fracos"]))
+        for amostra in m["amostras"]:
+            linhas.append(f"  💬 Exemplo público: “{amostra}”")
+        linhas += [f"  {av['recomendacao']}", ""]
+    return "\n".join(linhas).strip()
+
+
+class PromocaoStaffView(discord.ui.View):
+    """Botões aprovar/recusar por candidato. Só o DONO clica; aprovar é o
+    único caminho que mexe em cargo, e nunca passa de ADM."""
+
+    def __init__(self, ids=None):
+        super().__init__(timeout=None)
+        for pid in list(ids or [])[:12]:
+            aprovar = discord.ui.Button(
+                label=f"✅ Aprovar #{pid}", style=discord.ButtonStyle.success,
+                custom_id=f"promocao_staff_aprovar:{pid}")
+            recusar = discord.ui.Button(
+                label=f"❌ Recusar #{pid}", style=discord.ButtonStyle.danger,
+                custom_id=f"promocao_staff_recusar:{pid}")
+            aprovar.callback = self._decidir(str(pid), True)
+            recusar.callback = self._decidir(str(pid), False)
+            self.add_item(aprovar)
+            self.add_item(recusar)
+
+    def _decidir(self, pid, aprovado):
+        async def callback(interaction):
+            await _decidir_promocao_staff(interaction, pid, aprovado)
+        return callback
+
+
+def _cargo_do_nivel_staff(guild, nivel):
+    """Cargo existente do nível (maior posição, abaixo do bot, não gerenciado)."""
+    candidatos = []
+    for cargo in guild.roles:
+        if cargo.is_default() or cargo.managed:
+            continue
+        nome = _normalizar_texto(cargo.name)
+        if re.search(r"\b(dono|dona|owner)\b", nome):
+            continue
+        niveis = [nv for nv, padrao in _PADROES_CARGO_STAFF
+                  if re.search(padrao, nome)]
+        if niveis and max(niveis) == nivel:
+            candidatos.append(cargo)
+    if not candidatos:
+        return None
+    candidatos.sort(key=lambda c: c.position, reverse=True)
+    for cargo in candidatos:
+        if guild.me and cargo < guild.me.top_role:
+            return cargo
+    return candidatos[0]
+
+
+async def _decidir_promocao_staff(interaction, pid, aprovado):
+    cfg = _cfg_promocoes_staff()
+    reg = cfg["pendentes"].get(str(pid))
+    if not reg or reg.get("status") != "pendente":
+        await interaction.response.send_message(
+            "Essa promoção já foi decidida ou expirou 🙂", ephemeral=True)
+        return
+    guild = bot.get_guild(reg.get("guild_id") or 0)
+    eh_dono = interaction.user.id == DONO_PESSOAL_ID or \
+        (guild is not None and interaction.user.id == guild.owner_id)
+    if not eh_dono:
+        await interaction.response.send_message(
+            "Só o dono aprova promoção de staff 🙂", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    if aprovado:
+        membro = guild.get_member(reg.get("membro_id") or 0) if guild else None
+        cargo = _cargo_do_nivel_staff(guild, int(reg.get("para_nivel") or 0)) \
+            if guild else None
+        if membro is None or cargo is None:
+            await interaction.followup.send(
+                "Não achei o membro ou o cargo do próximo nível; nada foi "
+                "promovido. Confere se o cargo existe e se o meu cargo está "
+                "acima dele 🙂", ephemeral=True)
+            return
+        if cargo in membro.roles:
+            reg["status"] = "aprovado"
+            reg["decidido_em"] = time.time()
+            _salvar_promocoes_staff()
+            await interaction.followup.send(
+                f"{membro.display_name} já tinha {cargo.name}; marquei como "
+                "aprovado sem mexer em nada ✅", ephemeral=True)
+            return
+        try:
+            await membro.add_roles(
+                cargo, reason=f"Promoção aprovada pelo dono (avaliação #{pid}, "
+                              f"nota {reg.get('nota')}/10)")
+        except Exception as erro:
+            await interaction.followup.send(
+                f"Não consegui dar o cargo {cargo.name}: {erro}. Nada foi "
+                "promovido; confere a posição do meu cargo 🙂", ephemeral=True)
+            return
+        reg["cargo_dado"] = cargo.name
+    reg["status"] = "aprovado" if aprovado else "recusado"
+    reg["decidido_em"] = time.time()
+    reg["decidido_por"] = interaction.user.id
+    _salvar_promocoes_staff()
+    restantes = [i for i, r in cfg["pendentes"].items()
+                 if r.get("status") == "pendente"
+                 and r.get("guild_id") == reg.get("guild_id")]
+    try:
+        texto = (interaction.message.content or "") + (
+            f"\n{'✅ Aprovado' if aprovado else '❌ Recusado'} #{pid}: "
+            f"{reg.get('membro_nome')} → {reg.get('para_nome')}")
+        await interaction.message.edit(
+            content=texto[:1900],
+            view=PromocaoStaffView(restantes) if restantes else None)
+    except Exception:
+        pass
+    await interaction.followup.send(
+        f"Promoção #{pid} {'aprovada e cargo dado ✅' if aprovado else 'recusada ❌'}",
+        ephemeral=True)
+
+
+async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None):
+    """Coleta, avalia, manda relatório privado e cria pendências de aprovação."""
+    if guild.id in _promocao_staff_rodando:
+        return "Já tem uma avaliação de staff rodando; espera ela terminar 🙂"
+    _promocao_staff_rodando.add(guild.id)
+    try:
+        staff, coleta = await _coletar_avaliacao_staff(guild, dias, alvo_id)
+        for dados in staff.values():
+            dados["avaliacao"] = _avaliar_metricas_staff(
+                dados["nivel"], dados["m"], coleta["dias"])
+        texto = _texto_avaliacao_staff(guild, staff, coleta)
+        cfg = _cfg_promocoes_staff()
+        # Pendência antiga do mesmo membro é substituída pela avaliação nova.
+        for reg in cfg["pendentes"].values():
+            if reg.get("status") == "pendente" and reg.get("guild_id") == guild.id \
+                    and reg.get("membro_id") in staff:
+                reg["status"] = "substituido"
+        pendentes = []
+        for dados in sorted(staff.values(),
+                            key=lambda d: -d["avaliacao"]["nota"]):
+            av = dados["avaliacao"]
+            if not av["promover"]:
+                continue
+            cfg["contador"] = int(cfg.get("contador") or 0) + 1
+            pid = str(cfg["contador"])
+            cfg["pendentes"][pid] = {
+                "guild_id": guild.id, "membro_id": dados["membro"].id,
+                "membro_nome": dados["membro"].display_name,
+                "de_nivel": dados["nivel"], "de_nome": dados["rotulo"],
+                "para_nivel": dados["nivel"] + 1, "para_nome": av["proximo"],
+                "nota": av["nota"], "status": "pendente",
+                "criado_em": time.time(), "solicitante_id": solicitante.id,
+            }
+            pendentes.append(pid)
+        _salvar_promocoes_staff()
+        resumo = texto if len(texto) <= 1900 else (
+            "📈 **Avaliação de staff pra promoção** (relatório completo no "
+            "arquivo anexo, privado)\n" + "\n".join(
+                f"• {d['membro'].display_name} ({d['rotulo']}): "
+                f"**{d['avaliacao']['nota']}/10** — {d['avaliacao']['recomendacao']}"
+                for d in sorted(staff.values(),
+                                key=lambda d: -d["avaliacao"]["nota"])[:15]))
+        destinos = {solicitante.id: solicitante}
+        dono = guild.get_member(guild.owner_id)
+        if dono is not None:
+            destinos[dono.id] = dono
+        pessoal = guild.get_member(DONO_PESSOAL_ID)
+        if pessoal is None:
+            try:
+                pessoal = await bot.fetch_user(DONO_PESSOAL_ID)
+            except Exception:
+                pessoal = None
+        if pessoal is not None:
+            destinos[pessoal.id] = pessoal
+        enviados = 0
+        for destino in destinos.values():
+            try:
+                await destino.send(
+                    resumo[:1900], file=discord.File(
+                        io.BytesIO(texto.encode("utf-8")),
+                        filename="avaliacao-staff.txt"),
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False, roles=False, users=False))
+                enviados += 1
+                if pendentes and (destino.id == DONO_PESSOAL_ID
+                                  or destino.id == guild.owner_id):
+                    lista = "\n".join(
+                        f"#{pid}: {cfg['pendentes'][pid]['membro_nome']} "
+                        f"{cfg['pendentes'][pid]['de_nome']} → "
+                        f"{cfg['pendentes'][pid]['para_nome']} "
+                        f"(nota {cfg['pendentes'][pid]['nota']}/10)"
+                        for pid in pendentes)
+                    await destino.send(
+                        "⬆️ **Promoções recomendadas — só você (dono) aprova:**\n"
+                        + lista + "\nNinguém foi promovido ainda.",
+                        view=PromocaoStaffView(pendentes),
+                        allowed_mentions=discord.AllowedMentions(
+                            everyone=False, roles=False, users=False))
+            except Exception as erro:
+                print(f"Avaliação staff: DM pra {destino.id} falhou: {erro}")
+        if enviados == 0:
+            return ("Avaliei, mas não consegui mandar o relatório no privado "
+                    "(DM fechada). Abre sua DM e pede de novo 🙂")
+        return (f"✅ Avaliação pronta: li {coleta['lidas']} mensagens de "
+                f"{coleta['canais']} canais e mandei o relatório no privado "
+                f"({len(pendentes)} promoção(ões) recomendada(s), aguardando "
+                "aprovação do dono).")
+    finally:
+        _promocao_staff_rodando.discard(guild.id)
+
+
+@bot.command(name="promocao_staff",
+             aliases=["avaliacao_staff", "avaliar_staff", "promocoes_staff"])
+async def promocao_staff_cmd(ctx, dias: int = 30, membro: discord.Member = None):
+    """!promocao_staff [dias] [@membro] — só dono/ADM; relatório no DM,
+    recomendação por cargo e aprovação só do dono (não promove sozinho)."""
+    if ctx.guild is None or not _pode_avaliar_staff(ctx.author, ctx.guild):
+        await ctx.send("Só dono/ADM pode pedir avaliação de staff pra promoção 🙂")
+        return
+    alvo_id = membro.id if membro is not None else None
+    if membro is not None and not _nivel_cargo_staff(membro)[0]:
+        await ctx.send("Essa pessoa não tem cargo Suporte/Mod/Supervisor/"
+                       "Gerente/ADM pra avaliar 🙂")
+        return
+    await ctx.send("📈 Avaliando a staff (lendo mensagens e parcerias)... "
+                   "o relatório vai no privado 🔒")
+    resultado = await _rodar_avaliacao_staff(ctx.guild, ctx.author, dias, alvo_id)
+    await ctx.send(resultado)
+
+
 
 # ---- Ultron: painel IA no site atualiza o bot (dois modos, com travas) ----
 # Dono pede no Painel ADM do site. Modo aprovacao: gera patch, dono aprova.
@@ -7754,1948 +8282,9 @@ async def _loop_backups_site():
         await asyncio.sleep(15)
 
 
-@bot.command(name="otimizar_regras")
-@commands.has_permissions(manage_guild=True)
-async def otimizar_regras_cmd(ctx):
-    """!otimizar_regras — compacta e remove regras duplicadas da IA (só staff)."""
-    dup, teto = _otimizar_regras_sistema(limite=50)
-    total = len(lista_regras)
-    await ctx.send(f"🛡️ **Regras da IA Otimizadas**\n- Duplicatas removidas: **{dup}**\n- Excedentes removidas (teto 50): **{teto}**\n- Total de regras ativas: **{total}**")
-
-
-
-def _otimizar_anotacoes_sistema(max_por_usuario=10):
-    """Otimiza e compacta o bloco de notas dos membros: remove duplicados,
-    limpa entradas vazias e limita a um teto seguro de notas por usuario."""
-    anotacoes = config.get("anotacoes")
-    if not isinstance(anotacoes, dict):
-        return 0, 0
-    removidos_total = 0
-    usuarios_modificados = 0
-    novas_anotacoes = {}
-    for uid, lista in list(anotacoes.items()):
-        if not isinstance(lista, list):
-            continue
-        vistos = set()
-        unicas = []
-        for item in lista:
-            texto = ""
-            if isinstance(item, dict):
-                texto = str(item.get("texto") or "").strip()
-            elif isinstance(item, str):
-                texto = item.strip()
-            if not texto:
-                removidos_total += 1
-                continue
-            chave = texto.lower()
-            if chave in vistos:
-                removidos_total += 1
-                continue
-            vistos.add(chave)
-            if isinstance(item, dict):
-                unicas.append(item)
-            else:
-                unicas.append({"texto": texto, "quando": datetime.now().strftime("%d/%m/%Y")})
-        if len(unicas) > max_por_usuario:
-            removidos_total += (len(unicas) - max_por_usuario)
-            unicas = unicas[-max_por_usuario:]
-        if unicas:
-            novas_anotacoes[str(uid)] = unicas
-        if len(unicas) != len(lista):
-            usuarios_modificados += 1
-    if usuarios_modificados > 0 or len(novas_anotacoes) != len(anotacoes):
-        config["anotacoes"] = novas_anotacoes
-        salvar_json(ARQUIVO_CONFIG, config)
-    return usuarios_modificados, removidos_total
-
-
-@bot.command(name="otimizar_anotacoes")
-@commands.has_permissions(manage_guild=True)
-async def otimizar_anotacoes_cmd(ctx):
-    """!otimizar_anotacoes — compacta e otimiza o bloco de notas de todos os membros (só staff)."""
-    users_mod, removidos = _otimizar_anotacoes_sistema(max_por_usuario=10)
-    anotacoes = config.get("anotacoes", {})
-    total_notas = sum(len(v) for v in anotacoes.values() if isinstance(v, list))
-    embed = discord.Embed(
-        title="📝 Otimização do Bloco de Notas",
-        color=discord.Color.blue()
-    )
-    embed.add_field(name="👥 Usuários Modificados", value=str(users_mod), inline=True)
-    embed.add_field(name="🗑️ Notas/Duplicatas Removidas", value=str(removidos), inline=True)
-    embed.add_field(name="📌 Total de Notas Salvas", value=str(total_notas), inline=True)
-    embed.set_footer(text="Teto de segurança: máximo 10 notas por jogador")
-    await ctx.send(embed=embed)
-
-
-# --- Painel Persistente de Memórias do Bot ----------------------------------
-class AdicionarMemoriaModal(discord.ui.Modal, title="🧠 Adicionar Memória"):
-    texto = discord.ui.TextInput(
-        label="Memória / Fato",
-        style=discord.TextStyle.paragraph,
-        placeholder="Ex: O servidor foi fundado em 2024",
-        min_length=3,
-        max_length=300,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        conteudo = self.texto.value.strip()
-        if not conteudo:
-            await interaction.response.send_message("Escreva alguma memória válida 🙂", ephemeral=True)
-            return
-        if len(memorias) >= 100:
-            await interaction.response.send_message("Limite de 100 memórias atingido! Apague alguma antes.", ephemeral=True)
-            return
-        item = {
-            "texto": conteudo,
-            "autor": interaction.user.display_name,
-            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
-        }
-        memorias.append(item)
-        salvar_json(ARQUIVO_MEMORIAS, memorias)
-        await interaction.response.send_message(f"Memória salva com sucesso! ✅\n> _{conteudo}_", ephemeral=True)
-
-
-class RemoverMemoriaModal(discord.ui.Modal, title="🗑️ Remover Memória"):
-    numero = discord.ui.TextInput(
-        label="Número da Memória",
-        style=discord.TextStyle.short,
-        placeholder="Ex: 1",
-        min_length=1,
-        max_length=5,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        num_str = self.numero.value.strip()
-        if not num_str.isdigit():
-            await interaction.response.send_message("Informe um número inteiro válido 🙂", ephemeral=True)
-            return
-        idx = int(num_str)
-        if idx < 1 or idx > len(memorias):
-            await interaction.response.send_message(f"Número inválido! Escolha entre 1 e {len(memorias)}.", ephemeral=True)
-            return
-        removida = memorias.pop(idx - 1)
-        salvar_json(ARQUIVO_MEMORIAS, memorias)
-        txt = removida.get("texto", str(removida)) if isinstance(removida, dict) else str(removida)
-        await interaction.response.send_message(f"Memória #{idx} removida com sucesso! ✅\n> _{txt}_", ephemeral=True)
-
-
-class PainelMemoriaView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="🧠 Adicionar Memória", style=discord.ButtonStyle.success, custom_id="memoria_painel_adicionar")
-    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(AdicionarMemoriaModal())
-
-    @discord.ui.button(label="🗑️ Remover Memória", style=discord.ButtonStyle.danger, custom_id="memoria_painel_remover")
-    async def btn_remover(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not memorias:
-            await interaction.response.send_message("Não há memórias salvas para remover 🙂", ephemeral=True)
-            return
-        await interaction.response.send_modal(RemoverMemoriaModal())
-
-    @discord.ui.button(label="📜 Listar Memórias", style=discord.ButtonStyle.primary, custom_id="memoria_painel_listar")
-    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not memorias:
-            await interaction.response.send_message("Nenhuma memória salva no momento 🙂", ephemeral=True)
-            return
-        linhas = []
-        inicio = max(0, len(memorias) - 20)
-        for i, m in enumerate(memorias[-20:], inicio + 1):
-            if isinstance(m, dict):
-                txt = m.get("texto", "")
-                autor = m.get("autor", "?")
-                quando = m.get("quando", "")
-                linhas.append(f"**{i}.** {txt} _(por {autor}, {quando})_")
-            else:
-                linhas.append(f"**{i}.** {m}")
-        embed = discord.Embed(
-            title="🧠 Memórias Persistentes da IA",
-            description="\n".join(linhas),
-            color=discord.Color.blue()
-        )
-        embed.set_footer(text=f"Total: {len(memorias)} memória(s) salva(s)")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-
-# --- Painel Persistente de Aprendizados do Bot --------------------------------
-class AdicionarAprendizadoModal(discord.ui.Modal, title="🧠 Ensinar Aprendizado"):
-    fato = discord.ui.TextInput(
-        label="O que a IA deve aprender?",
-        style=discord.TextStyle.paragraph,
-        placeholder="Ex: O Luan é o construtor oficial do servidor",
-        min_length=3,
-        max_length=300,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        conteudo = self.fato.value.strip()
-        if not conteudo:
-            await interaction.response.send_message("Escreva um aprendizado válido 🙂", ephemeral=True)
-            return
-        fatos = aprendizado.setdefault("fatos", [])
-        if len(fatos) >= 100:
-            await interaction.response.send_message("Limite de 100 aprendizados atingido! Apague algum antes.", ephemeral=True)
-            return
-        item = {
-            "texto": conteudo,
-            "autor": interaction.user.display_name,
-            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
-        }
-        fatos.append(item)
-        salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
-        await interaction.response.send_message(f"Aprendizado registrado com sucesso! ✅\n> _{conteudo}_", ephemeral=True)
-
-
-class RemoverAprendizadoModal(discord.ui.Modal, title="🗑️ Remover Aprendizado"):
-    numero = discord.ui.TextInput(
-        label="Número do Aprendizado",
-        style=discord.TextStyle.short,
-        placeholder="Ex: 1",
-        min_length=1,
-        max_length=5,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        perms = getattr(interaction.user, "guild_permissions", None)
-        eh_staff = (interaction.user.id == getattr(interaction.guild, "owner_id", None)) or (perms and perms.manage_guild)
-        if not eh_staff:
-            await interaction.response.send_message("Apenas membros da staff podem remover aprendizados 🙂", ephemeral=True)
-            return
-        num_str = self.numero.value.strip()
-        if not num_str.isdigit():
-            await interaction.response.send_message("Informe um número inteiro válido 🙂", ephemeral=True)
-            return
-        fatos = aprendizado.get("fatos", [])
-        idx = int(num_str)
-        if idx < 1 or idx > len(fatos):
-            await interaction.response.send_message(f"Número inválido! Escolha entre 1 e {len(fatos)}.", ephemeral=True)
-            return
-        removido = fatos.pop(idx - 1)
-        salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
-        txt = removido.get("texto", str(removido)) if isinstance(removido, dict) else str(removido)
-        await interaction.response.send_message(f"Aprendizado #{idx} removido com sucesso! ✅\n> _{txt}_", ephemeral=True)
-
-
-class PainelAprendizadoView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="🧠 Ensinar", style=discord.ButtonStyle.success, custom_id="aprendizado_painel_adicionar")
-    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(AdicionarAprendizadoModal())
-
-    @discord.ui.button(label="🗑️ Remover", style=discord.ButtonStyle.danger, custom_id="aprendizado_painel_remover")
-    async def btn_remover(self, interaction: discord.Interaction, button: discord.ui.Button):
-        fatos = aprendizado.get("fatos", [])
-        if not fatos:
-            await interaction.response.send_message("Não há aprendizados registrados para remover 🙂", ephemeral=True)
-            return
-        await interaction.response.send_modal(RemoverAprendizadoModal())
-
-    @discord.ui.button(label="📜 Listar", style=discord.ButtonStyle.primary, custom_id="aprendizado_painel_listar")
-    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        fatos = aprendizado.get("fatos", [])
-        apelidos = aprendizado.get("apelidos", {})
-        pessoas = aprendizado.get("pessoas", {})
-        if not fatos and not apelidos and not pessoas:
-            await interaction.response.send_message("Ainda não aprendi nada com o pessoal 🙂", ephemeral=True)
-            return
-        linhas = []
-        inicio = max(0, len(fatos) - 20)
-        for i, f in enumerate(fatos[-20:], inicio + 1):
-            if isinstance(f, dict):
-                txt = f.get("texto", "")
-                autor = f.get("autor", "?")
-                quando = f.get("quando", "")
-                linhas.append(f"**{i}.** {txt} _(por {autor}, {quando})_")
-            else:
-                linhas.append(f"**{i}.** {f}")
-        if apelidos:
-            linhas.append("")
-            linhas.append("**Apelidos:** " + ", ".join(sorted(set(apelidos.values()))))
-        embed = discord.Embed(
-            title="🧠 Aprendizados da IA",
-            description="\n".join(linhas)[:3900],
-            color=discord.Color.blue()
-        )
-        embed.set_footer(text=f"Total: {len(fatos)} fato(s) aprendido(s)")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @discord.ui.button(label="⚙️ Toggle Sistema", style=discord.ButtonStyle.secondary, custom_id="aprendizado_painel_toggle")
-    async def btn_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
-        perms = getattr(interaction.user, "guild_permissions", None)
-        eh_staff = (interaction.user.id == getattr(interaction.guild, "owner_id", None)) or (perms and perms.manage_guild)
-        if not eh_staff:
-            await interaction.response.send_message("Apenas membros da staff podem alterar as configurações 🙂", ephemeral=True)
-            return
-        novo_estado = not config.get("aprendizado", True)
-        config["aprendizado"] = novo_estado
-        salvar_json(ARQUIVO_CONFIG, config)
-        status = "LIGADO ✅" if novo_estado else "DESLIGADO ❌"
-        await interaction.response.send_message(f"Sistema de aprendizado agora está **{status}**.", ephemeral=True)
-
-
-
-# --- Lembretes e Avisos Automáticos Periódicos -------------------------------
-def _cfg_lembretes_auto():
-    cfg = config.get("lembretes_auto")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["lembretes_auto"] = cfg
-    cfg.setdefault("ativo", False)
-    cfg.setdefault("canal_id", 0)
-    cfg.setdefault("intervalo_minutos", 60)
-    cfg.setdefault("ultimo_envio", 0.0)
-    cfg.setdefault("indice", 0)
-    return cfg
-
-
-async def _loop_lembretes_auto():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        try:
-            cfg = _cfg_lembretes_auto()
-            if cfg.get("ativo"):
-                canal_id = cfg.get("canal_id") or config.get("canal_setup_id")
-                agora = time.time()
-                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 60))) * 60
-                if canal_id and (agora - float(cfg.get("ultimo_envio", 0.0))) >= intervalo_sec:
-                    canal = bot.get_channel(canal_id)
-                    if canal is not None and hasattr(canal, "send"):
-                        mensagens = [
-                            "💡 **Dica do Servidor:** Use `!daily` todos os dias para resgatar suas Origins Coins gratuitas!",
-                            "🎮 **Dica do Servidor:** Digite `!ip` para ver os dados de conexão do servidor Minecraft Bedrock/Java!",
-                            "📜 **Dica do Servidor:** Fique por dentro das normas do servidor consultando `!regras`!",
-                            "🪪 **Dica do Servidor:** Veja seus dados e nível usando `!ficha` ou `!perfil`!",
-                            "📝 **Dica do Servidor:** Guarde notas importantes usando `!anotar <sua nota>`!",
-                            "🎫 **Dica do Servidor:** Precisa de ajuda com suporte ou parcerias? Digite `!ticket`!",
-                        ]
-                        idx = int(cfg.get("indice", 0)) % len(mensagens)
-                        msg = mensagens[idx]
-                        cfg["indice"] = idx + 1
-                        cfg["ultimo_envio"] = agora
-                        salvar_json(ARQUIVO_CONFIG, config)
-                        await canal.send(msg, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
-        except Exception as erro:
-            print(f"Erro no loop lembretes auto: {erro}")
-        await asyncio.sleep(30)
-
-
-@bot.command(name="lembretes_auto")
-@commands.has_permissions(manage_guild=True)
-async def lembretes_auto_cmd(ctx, acao: str = "", *, param: str = ""):
-    """!lembretes_auto on|off|canal #canal|intervalo <min>|status — configura avisos periódicos no servidor (só staff)."""
-    cfg = _cfg_lembretes_auto()
-    acao_norm = acao.strip().lower()
-    if acao_norm in ("on", "ligar", "ativar"):
-        cfg["ativo"] = True
-        if not cfg.get("canal_id"):
-            cfg["canal_id"] = ctx.channel.id
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send(f"🔔 **Lembretes automáticos LIGADOS** no canal <#{cfg['canal_id']}> (intervalo: {cfg.get('intervalo_minutos', 60)} min).")
-    elif acao_norm in ("off", "desligar", "desativar"):
-        cfg["ativo"] = False
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("🔕 **Lembretes automáticos DESLIGADOS**.")
-    elif acao_norm in ("canal", "chat"):
-        if ctx.message.channel_mentions:
-            canal = ctx.message.channel_mentions[0]
-        else:
-            canal = ctx.channel
-        cfg["canal_id"] = canal.id
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send(f"📌 Canal dos lembretes automáticos definido para {canal.mention} ✅")
-    elif acao_norm in ("tempo", "intervalo", "minutos"):
-        try:
-            val = int(param.strip().split()[0])
-            if val < 15:
-                await ctx.send("O intervalo mínimo é de 15 minutos 🙂")
-                return
-            cfg["intervalo_minutos"] = val
-            salvar_json(ARQUIVO_CONFIG, config)
-            await ctx.send(f"⏱️ Intervalo dos lembretes ajustado para **{val} minutos** ✅")
-        except Exception:
-            await ctx.send("Uso: `!lembretes_auto intervalo <minutos>` (ex: `!lembretes_auto intervalo 60`)")
-    else:
-        st = "LIGADO ✅" if cfg.get("ativo") else "DESLIGADO ❌"
-        ch = f"<#{cfg.get('canal_id')}>" if cfg.get("canal_id") else "não definido"
-        await ctx.send(
-            f"🔔 **Lembretes Automáticos:** {st}\n"
-            f"📌 **Canal:** {ch}\n"
-            f"⏱️ **Intervalo:** {cfg.get('intervalo_minutos', 60)} minutos\n\n"
-            f"Comandos (só staff):\n"
-            f"`!lembretes_auto on` — Liga o sistema\n"
-            f"`!lembretes_auto off` — Desliga o sistema\n"
-            f"`!lembretes_auto canal #canal` — Define o canal de avisos\n"
-            f"`!lembretes_auto intervalo <min>` — Altera o intervalo"
-        )
-
-
-@bot.command(name="resumo_comunidade")
-async def resumo_comunidade_cmd(ctx):
-    """!resumo_comunidade — Exibe um resumo consolidado das atividades e estatísticas da comunidade."""
-    total_moedas = 0
-    contas_eco = 0
-    jobs_count = {}
-    if isinstance(economia, dict):
-        for uid, d in economia.items():
-            if isinstance(d, dict):
-                saldo = d.get("saldo", 0)
-                if isinstance(saldo, (int, float)) and saldo > 0:
-                    total_moedas += int(saldo)
-                    contas_eco += 1
-                job = d.get("job")
-                if job:
-                    jobs_count[job] = jobs_count.get(job, 0) + 1
-
-    job_mais_comum = max(jobs_count, key=jobs_count.get) if jobs_count else "Nenhum"
-    total_afk = len(afk_dados) if isinstance(afk_dados, dict) else 0
-
-    metas_cfg = config.get("metas") if isinstance(config, dict) else {}
-    total_metas = len(metas_cfg) if isinstance(metas_cfg, dict) else 0
-
-    anotacoes_cfg = config.get("anotacoes") if isinstance(config, dict) else {}
-    total_anotacoes = sum(len(v) for v in anotacoes_cfg.values() if isinstance(v, list)) if isinstance(anotacoes_cfg, dict) else 0
-
-    total_memorias = len(memorias) if isinstance(memorias, list) else 0
-    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
-    total_fatos = len(fatos) if isinstance(fatos, list) else 0
-
-    total_regras = len(lista_regras) if isinstance(lista_regras, list) else 0
-    total_niveis = len(xp_dados) if isinstance(xp_dados, dict) else 0
-
-    embed = discord.Embed(
-        title="📊 Resumo Geral da Comunidade",
-        description="Panorama consolidado das estatísticas e atividades acumuladas do servidor:",
-        color=discord.Color.gold()
-    )
-    embed.add_field(name="🪙 Economia", value=f"• **Contas Ativas:** {contas_eco}\n• **Coins em Circulação:** {total_moedas} 🪙\n• **Trabalho em Alta:** {job_mais_comum}", inline=True)
-    embed.add_field(name="👥 Membros & Níveis", value=f"• **Players com XP:** {total_niveis}\n• **Membros em AFK:** {total_afk}", inline=True)
-    embed.add_field(name="📌 Utilidades & Conteúdo", value=f"• **Anotações Salvas:** {total_anotacoes}\n• **Metas Pessoais:** {total_metas}", inline=True)
-    embed.add_field(name="🧠 Conhecimento & Regras", value=f"• **Memórias:** {total_memorias}\n• **Fatos Aprendidos:** {total_fatos}\n• **Regras Salvas:** {total_regras}", inline=False)
-
-    if ctx.guild and getattr(ctx.guild, "icon", None):
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-    embed.set_footer(text="Consulta de leitura • Dados consolidados em tempo real")
-    await ctx.send(embed=embed)
-
-
-# --- Sistema de Lista de Desejos dos Players (!desejo, !desejos, !limpar_desejos) ---
-def _cfg_desejos():
-    cfg = config.get("desejos_players")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["desejos_players"] = cfg
-    return cfg
-
-
-def _salvar_desejos():
-    config["desejos_players"] = _cfg_desejos()
-    salvar_json(ARQUIVO_CONFIG, config)
-
-
-def _pediu_ver_desejos(texto):
-    t = _normalizar_texto(texto or "")
-    if t.startswith("!"):
-        return False
-    return t in ("meus desejos", "ver meus desejos", "mostrar meus desejos", "minha lista de desejos", "lista de desejos") or bool(re.search(r"\b(ver|mostrar|olhar)\s+meus\s+desejos\b", t))
-
-
-@bot.command(name="desejo")
-async def desejo_cmd(ctx, *, texto: str = ""):
-    """!desejo <texto> — Adiciona um item ou meta à sua lista de desejos."""
-    texto = texto.strip()
-    if not texto:
-        await ctx.send("Escreva o item ou meta que deseja adicionar. Ex: `!desejo Picareta de Netherita` 🙂")
-        return
-    if len(texto) > 120:
-        await ctx.send("O texto do desejo é muito longo! Tente resumir em até 120 caracteres.")
-        return
-    cfg = _cfg_desejos()
-    uid = str(ctx.author.id)
-    lista = cfg.get(uid)
-    if not isinstance(lista, list):
-        lista = []
-        cfg[uid] = lista
-    if len(lista) >= 10:
-        await ctx.send("Sua lista de desejos já atingiu o limite de 10 itens! Use `!limpar_desejos` para reiniciar.")
-        return
-    agora = _agora_br().strftime("%d/%m %H:%M")
-    lista.append({"item": texto, "data": agora})
-    _salvar_desejos()
-    await ctx.send(f"✨ Desejo registrado com sucesso na sua lista: **{texto}** ({len(lista)}/10)")
-
-
-@bot.command(name="desejos")
-async def desejos_cmd(ctx, membro: discord.Member = None):
-    """!desejos [membro] — Exibe a lista de desejos de um jogador."""
-    alvo = membro or ctx.author
-    cfg = _cfg_desejos()
-    lista = cfg.get(str(alvo.id))
-    if not isinstance(lista, list) or not lista:
-        msg = "Você ainda não possui nenhum desejo guardado! Adicione com `!desejo <texto>`." if alvo.id == ctx.author.id else f"**{alvo.display_name}** ainda não possui desejos na lista."
-        await ctx.send(msg)
-        return
-    embed = discord.Embed(
-        title=f"✨ Lista de Desejos de {alvo.display_name}",
-        color=discord.Color.gold()
-    )
-    if getattr(alvo, "display_avatar", None):
-        embed.set_thumbnail(url=alvo.display_avatar.url)
-    linhas = []
-    for i, item in enumerate(lista, 1):
-        if isinstance(item, dict):
-            txt = item.get("item", "")
-            dt = item.get("data", "")
-            linhas.append(f"**{i}.** {txt} _({dt})_")
-        elif isinstance(item, str):
-            linhas.append(f"**{i}.** {item}")
-    embed.description = "\n".join(linhas)
-    embed.set_footer(text=f"Total: {len(lista)}/10 itens • Adicione com !desejo")
-    await ctx.send(embed=embed)
-
-
-@bot.command(name="limpar_desejos")
-async def limpar_desejos_cmd(ctx):
-    """!limpar_desejos — Limpa todos os itens da sua lista de desejos."""
-    cfg = _cfg_desejos()
-    uid = str(ctx.author.id)
-    if uid in cfg:
-        cfg.pop(uid, None)
-        _salvar_desejos()
-        await ctx.send("🧹 Sua lista de desejos foi limpa com sucesso!")
-    else:
-        await ctx.send("Você não possui nenhum desejo salvo para limpar 🙂")
-
-
-
-# --- Painel Persistente da Lista de Desejos dos Players ---------------------
-class AdicionarDesejoModal(discord.ui.Modal, title="✨ Adicionar Desejo"):
-    item = discord.ui.TextInput(
-        label="Qual é o seu desejo?",
-        style=discord.TextStyle.paragraph,
-        placeholder="Ex: Ter um canal de voz exclusivo, novos eventos...",
-        min_length=3,
-        max_length=200,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        desejo_texto = self.item.value.strip()
-        if not desejo_texto:
-            await interaction.response.send_message("Escreva um desejo válido 🙂", ephemeral=True)
-            return
-        cfg = _cfg_desejos()
-        uid = str(interaction.user.id)
-        lista = cfg.get(uid, [])
-        if len(lista) >= 10:
-            await interaction.response.send_message("Você atingiu o limite de 10 desejos! Limpe alguns antes de adicionar.", ephemeral=True)
-            return
-        lista.append(desejo_texto)
-        cfg[uid] = lista
-        salvar_json(ARQUIVO_CONFIG, config)
-        await interaction.response.send_message(f"Desejo adicionado com sucesso! ✨\n> _{desejo_texto}_", ephemeral=True)
-
-
-class PainelDesejosView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="📜 Meus Desejos", style=discord.ButtonStyle.primary, custom_id="desejos_painel_listar")
-    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg = _cfg_desejos()
-        uid = str(interaction.user.id)
-        lista = cfg.get(uid, [])
-        if not lista:
-            await interaction.response.send_message("Você ainda não possui nenhum desejo salvo 🙂 Use '➕ Novo Desejo'!", ephemeral=True)
-            return
-        linhas = [f"**{i}.** {d}" for i, d in enumerate(lista, 1)]
-        embed = discord.Embed(
-            title=f"✨ Lista de Desejos de {interaction.user.display_name}",
-            description="\n".join(linhas),
-            color=discord.Color.gold(),
-        )
-        embed.set_footer(text=f"Total: {len(lista)}/10 desejos")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @discord.ui.button(label="➕ Novo Desejo", style=discord.ButtonStyle.success, custom_id="desejos_painel_adicionar")
-    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(AdicionarDesejoModal())
-
-    @discord.ui.button(label="🧹 Limpar Desejos", style=discord.ButtonStyle.danger, custom_id="desejos_painel_limpar")
-    async def btn_limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg = _cfg_desejos()
-        uid = str(interaction.user.id)
-        if uid in cfg and cfg[uid]:
-            cfg[uid] = []
-            salvar_json(ARQUIVO_CONFIG, config)
-            await interaction.response.send_message("Sua lista de desejos foi limpa com sucesso! 🧹", ephemeral=True)
-        else:
-            await interaction.response.send_message("Você não possui nenhum desejo para limpar 🙂", ephemeral=True)
-
-
-@bot.command(name="painel_desejos")
-async def painel_desejos_cmd(ctx):
-    """!painel_desejos — exibe o painel interativo da Lista de Desejos com botões."""
-    embed = discord.Embed(
-        title="✨ Painel da Lista de Desejos",
-        description=(
-            "Gerencie seus desejos e sugestões para a comunidade diretamente pelos botões abaixo!\n\n"
-            "📜 **Meus Desejos** — Veja seus desejos salvos\n"
-            "➕ **Novo Desejo** — Adicione um novo desejo (máx. 10)\n"
-            "🧹 **Limpar Desejos** — Apague todos os seus desejos salvos"
-        ),
-        color=discord.Color.gold(),
-    )
-    embed.set_footer(text="Brasil Origins — Lista de Desejos")
-    await ctx.send(embed=embed, view=PainelDesejosView())
-
-
-# --- Painel Persistente de Regras do Bot ------------------------------------
-class AdicionarRegraModal(discord.ui.Modal, title="🚫 Nova Regra do Bot"):
-    texto = discord.ui.TextInput(
-        label="Regra / Proibição para a IA",
-        style=discord.TextStyle.paragraph,
-        placeholder="Ex: Não responda com gírias ofensivas",
-        min_length=3,
-        max_length=300,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
-            await interaction.response.send_message("Só a staff pode adicionar regras ao bot 🙂", ephemeral=True)
-            return
-        conteudo = self.texto.value.strip()
-        if not conteudo:
-            await interaction.response.send_message("Escreva uma regra válida 🙂", ephemeral=True)
-            return
-        res = salvar_regra(conteudo, interaction.user.display_name)
-        if res:
-            await interaction.response.send_message(f"Regra salva com sucesso! ✅\n> _{conteudo}_", ephemeral=True)
-        else:
-            await interaction.response.send_message("Essa regra já existe ou o limite de 100 foi atingido 🙂", ephemeral=True)
-
-
-class RemoverRegraModal(discord.ui.Modal, title="🗑️ Remover Regra do Bot"):
-    numero = discord.ui.TextInput(
-        label="Número da Regra",
-        style=discord.TextStyle.short,
-        placeholder="Ex: 1",
-        min_length=1,
-        max_length=5,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
-            await interaction.response.send_message("Só a staff pode remover regras do bot 🙂", ephemeral=True)
-            return
-        num_str = self.numero.value.strip()
-        if not num_str.isdigit():
-            await interaction.response.send_message("Informe um número inteiro válido 🙂", ephemeral=True)
-            return
-        idx = int(num_str)
-        if idx < 1 or idx > len(lista_regras):
-            await interaction.response.send_message(f"Número inválido! Escolha entre 1 e {len(lista_regras)}.", ephemeral=True)
-            return
-        removida = lista_regras.pop(idx - 1)
-        salvar_json(ARQUIVO_REGRAS, lista_regras)
-        txt = removida.get("texto", str(removida)) if isinstance(removida, dict) else str(removida)
-        await interaction.response.send_message(f"Regra #{idx} removida com sucesso! ✅\n> _{txt}_", ephemeral=True)
-
-
-class PainelRegrasView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="📜 Listar Regras", style=discord.ButtonStyle.primary, custom_id="regras_bot_painel_listar")
-    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not lista_regras:
-            await interaction.response.send_message("Nenhuma regra cadastrada no momento 🙂", ephemeral=True)
-            return
-        linhas = []
-        inicio = max(0, len(lista_regras) - 20)
-        for i, r in enumerate(lista_regras[-20:], inicio + 1):
-            if isinstance(r, dict):
-                txt = r.get("texto", "")
-                autor = r.get("autor", "?")
-                quando = r.get("quando", "")
-                linhas.append(f"**{i}.** {txt} _(por {autor}, {quando})_")
-            else:
-                linhas.append(f"**{i}.** {r}")
-        embed = discord.Embed(
-            title="📜 Regras Persistentes do Bot",
-            description="\n".join(linhas),
-            color=discord.Color.orange()
-        )
-        embed.set_footer(text=f"Total: {len(lista_regras)} regra(s) cadastrada(s)")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @discord.ui.button(label="➕ Nova Regra", style=discord.ButtonStyle.success, custom_id="regras_bot_painel_adicionar")
-    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
-            await interaction.response.send_message("Só a staff pode adicionar regras ao bot 🙂", ephemeral=True)
-            return
-        await interaction.response.send_modal(AdicionarRegraModal())
-
-    @discord.ui.button(label="🗑️ Remover Regra", style=discord.ButtonStyle.danger, custom_id="regras_bot_painel_remover")
-    async def btn_remover(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
-            await interaction.response.send_message("Só a staff pode remover regras do bot 🙂", ephemeral=True)
-            return
-        if not lista_regras:
-            await interaction.response.send_message("Não há regras cadastradas para remover 🙂", ephemeral=True)
-            return
-        await interaction.response.send_modal(RemoverRegraModal())
-
-
-# --- Sistema de Dicas Automáticas Periódicas do Servidor (!dicas_auto) ---
-_DICAS_ORIGINS = [
-    "💡 **Dica Origins:** Use `!daily` todo dia para resgatar suas moedas gratuitas e evoluir na economia!",
-    "💡 **Dica Origins:** Para conectar no servidor Minecraft, o IP é `jogar.brasilorigins.com` (porta padrão Bedrock `19132`). Digite `!ip` para detalhes.",
-    "💡 **Dica Origins:** Precisa de suporte ou parceria? Digite `!ticket` ou abra o painel no chat para conversar com a staff.",
-    "💡 **Dica Origins:** Quer ver seus dados e nível? Digite `!perfil` ou `!rank` para acompanhar suas estatísticas no servidor.",
-    "💡 **Dica Origins:** Não esqueça de conferir a wiki de comandos digitando `!wiki` ou `/wiki` para aprender tudo que o bot faz.",
-    "💡 **Dica Origins:** Você pode salvar anotações pessoais com `!anotar <texto>` e consultar quando quiser com `!anotacoes`!",
-    "💡 **Dica Origins:** Mantenha o servidor seguro e respeite os membros. Confira as regras com `!regras`.",
-    "💡 **Dica Origins:** Confira o ranking dos mais ricos do servidor com `!ranking` ou em linguagem natural chamando 'top rico'.",
-]
-
-def _cfg_dicas_auto():
-    cfg = config.get("dicas_auto")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["dicas_auto"] = cfg
-    cfg.setdefault("ativo", False)
-    cfg.setdefault("canal_id", None)
-    cfg.setdefault("intervalo_minutos", 120)
-    cfg.setdefault("ultimo_envio", 0.0)
-    cfg.setdefault("indice_dica", 0)
-    return cfg
-
-async def _loop_dicas_auto():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        try:
-            cfg = _cfg_dicas_auto()
-            if cfg.get("ativo"):
-                agora = time.time()
-                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 120))) * 60
-                if agora - float(cfg.get("ultimo_envio", 0.0)) >= intervalo_sec:
-                    canal = None
-                    cid = cfg.get("canal_id")
-                    if cid:
-                        canal = bot.get_channel(int(cid))
-                    if canal is None:
-                        cid_setup = config.get("canal_setup_id") or config.get("welcome_canal_id")
-                        if cid_setup:
-                            canal = bot.get_channel(int(cid_setup))
-                    if canal is None:
-                        guild = bot.get_guild(GUILD_OFICIAL_ID)
-                        if guild:
-                            canal = discord.utils.get(guild.text_channels, name="chat-br") or discord.utils.get(guild.text_channels, name="geral")
-                    
-                    if canal and hasattr(canal, "send"):
-                        idx = int(cfg.get("indice_dica", 0)) % len(_DICAS_ORIGINS)
-                        dica_texto = _DICAS_ORIGINS[idx]
-                        cfg["indice_dica"] = (idx + 1) % len(_DICAS_ORIGINS)
-                        cfg["ultimo_envio"] = agora
-                        salvar_json(ARQUIVO_CONFIG, config)
-                        await canal.send(
-                            dica_texto,
-                            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
-                        )
-        except Exception as erro:
-            print(f"Erro no loop de dicas auto: {erro}")
-        await asyncio.sleep(60)
-
-@bot.command(name="dicas_auto")
-@commands.has_permissions(manage_guild=True)
-async def dicas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
-    """!dicas_auto [on|off|canal #canal|intervalo <min>|agora|status] — Dicas periódicas úteis (só staff)."""
-    cfg = _cfg_dicas_auto()
-    sub = acao.strip().lower()
-    p = param.strip()
-
-    if sub in ("on", "ligar", "ativar"):
-        cfg["ativo"] = True
-        if ctx.channel and not cfg.get("canal_id"):
-            cfg["canal_id"] = ctx.channel.id
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send(f"💡 Dicas automáticas **LIGADAS**! Canal: <#{cfg.get('canal_id')}> | Intervalo: {cfg.get('intervalo_minutos')}min.")
-    elif sub in ("off", "desligar", "desativar"):
-        cfg["ativo"] = False
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("💡 Dicas automáticas **DESLIGADAS**.")
-    elif sub == "canal":
-        if ctx.message.channel_mentions:
-            c = ctx.message.channel_mentions[0]
-            cfg["canal_id"] = c.id
-            salvar_json(ARQUIVO_CONFIG, config)
-            await ctx.send(f"💡 Canal das dicas automáticas definido para {c.mention}!")
-        else:
-            await ctx.send("Marca um canal válido, ex: `!dicas_auto canal #geral` 🙂")
-    elif sub in ("intervalo", "tempo"):
-        num = re.search(r"\d+", p)
-        if num:
-            minutos = max(15, int(num.group(0)))
-            cfg["intervalo_minutos"] = minutos
-            salvar_json(ARQUIVO_CONFIG, config)
-            await ctx.send(f"💡 Intervalo das dicas ajustado para **{minutos} minutos**!")
-        else:
-            await ctx.send("Informa os minutos (mínimo 15), ex: `!dicas_auto intervalo 60` 🙂")
-    elif sub in ("agora", "enviar", "disparar"):
-        idx = int(cfg.get("indice_dica", 0)) % len(_DICAS_ORIGINS)
-        dica_texto = _DICAS_ORIGINS[idx]
-        cfg["indice_dica"] = (idx + 1) % len(_DICAS_ORIGINS)
-        cfg["ultimo_envio"] = time.time()
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send(
-            dica_texto,
-            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
-        )
-    else:
-        st = "LIGADO" if cfg.get("ativo") else "DESLIGADO"
-        cid = cfg.get("canal_id")
-        canal_str = f"<#{cid}>" if cid else "Não definido (usa o padrão)"
-        await ctx.send(
-            f"💡 **Sistema de Dicas Automáticas**\n"
-            f"• Status: **{st}**\n"
-            f"• Canal: {canal_str}\n"
-            f"• Intervalo: **{cfg.get('intervalo_minutos')} minutos**\n"
-            f"\n*Comandos:* `!dicas_auto on`, `!dicas_auto off`, `!dicas_auto canal #chat`, `!dicas_auto intervalo <min>`, `!dicas_auto agora`"
-        )
-
-
-@bot.command(name="painel_sistemas")
-async def painel_sistemas_cmd(ctx):
-    """!painel_sistemas — exibe o status de operação dos módulos e estatísticas de dados salvos."""
-    dicas_cfg = _cfg_dicas_auto() if callable(globals().get("_cfg_dicas_auto")) else {}
-    lembretes_cfg = _cfg_lembretes_auto() if callable(globals().get("_cfg_lembretes_auto")) else {}
-    
-    st_dicas = "🟢 Ativo" if dicas_cfg.get("ativo") else "🔴 Inativo"
-    st_lembretes = "🟢 Ativo" if lembretes_cfg.get("ativo") else "🔴 Inativo"
-    st_antiraid = "🟢 Ativo" if config.get("antiraid") else "🔴 Inativo"
-    st_terror = f"🟢 ({config.get('terror')})" if config.get("terror") else "🔴 Inativo"
-    st_xingar = f"⚙️ {config.get('xingar', 'off')}"
-
-    tot_regras = len(lista_regras) if isinstance(lista_regras, list) else 0
-    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
-    tot_fatos = len(fatos) if isinstance(fatos, list) else 0
-    tot_mems = len(memorias) if isinstance(memorias, list) else 0
-    
-    desejos_cfg = config.get("desejos_players") if isinstance(config, dict) else {}
-    tot_desejos = sum(len(v) for v in desejos_cfg.values() if isinstance(v, list)) if isinstance(desejos_cfg, dict) else 0
-    tot_bloq = len(bloqueados) if isinstance(bloqueados, list) else 0
-
-    embed = discord.Embed(
-        title="⚙️ Painel de Sistemas e Módulos",
-        description="Visão geral do status de operação dos módulos e estatísticas do bot:",
-        color=discord.Color.blue()
-    )
-    embed.add_field(
-        name="🤖 Módulos & Modos",
-        value=(
-            f"• **Dicas Automáticas:** {st_dicas}\n"
-            f"• **Lembretes Automáticos:** {st_lembretes}\n"
-            f"• **Anti-Raid:** {st_antiraid}\n"
-            f"• **Modo Terror:** {st_terror}\n"
-            f"• **Modo Xingar:** {st_xingar}"
-        ),
-        inline=False
-    )
-    embed.add_field(
-        name="📊 Registros no Banco de Dados",
-        value=(
-            f"• **Regras Salvas:** {tot_regras}\n"
-            f"• **Memórias:** {tot_mems}\n"
-            f"• **Fatos Aprendidos:** {tot_fatos}\n"
-            f"• **Desejos Registrados:** {tot_desejos}\n"
-            f"• **Players Bloqueados:** {tot_bloq}"
-        ),
-        inline=False
-    )
-    if ctx.guild and getattr(ctx.guild, "icon", None):
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-    embed.set_footer(text="Consulta de leitura • Dados consolidados em tempo real")
-    await ctx.send(embed=embed)
-
-
-def _pediu_ver_painel_sistemas(texto):
-    t = (texto or "").strip().lower()
-    return t in (
-        "painel de sistemas",
-        "ver painel de sistemas",
-        "mostrar painel de sistemas",
-        "status dos sistemas",
-        "ver status dos sistemas",
-        "painel dos sistemas",
-        "status dos modulos",
-        "painel de modulos",
-    )
-
-
-def _pediu_ver_resumo_ia(texto):
-    t = (texto or "").strip().lower()
-    return t in ("resumo da ia", "ver resumo ia", "mostrar resumo ia", "status da ia", "painel da ia", "como ta a ia")
-
-
-@bot.command(name="resumo_ia")
-async def resumo_ia_cmd(ctx):
-    """!resumo_ia — consolida o status da Inteligência Artificial, voz, cota e base de conhecimento."""
-    modo_resp = config.get("modo", "mensagem")
-    st_xingar = config.get("xingar", "off")
-    tm = _terror_modo() if callable(globals().get("_terror_modo")) else config.get("terror_modo", "off")
-    st_memes = "Ligado" if config.get("ia_memes", True) else "Desligado"
-    voz_atual = config.get("voz", "auto")
-    tom_atual = config.get("tom", "normal")
-    cota_info = config.get("cota_gemini") if isinstance(config.get("cota_gemini"), dict) else {}
-    usos_hoje = cota_info.get("hoje", 0) if isinstance(cota_info, dict) else 0
-
-    tot_mems = len(memorias) if isinstance(memorias, list) else 0
-    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
-    aprs = aprendizado.get("aprendizados", []) if isinstance(aprendizado, dict) else []
-    tot_fatos = len(fatos) if isinstance(fatos, list) else 0
-    tot_aprs = len(aprs) if isinstance(aprs, list) else 0
-    tot_regras = len(lista_regras) if isinstance(lista_regras, list) else 0
-    tot_bloq = len(bloqueados) if isinstance(bloqueados, list) else 0
-
-    embed = discord.Embed(
-        title="🤖 Resumo da Inteligência Artificial",
-        description="Panorama consolidado das configurações, modos de operação e base de conhecimento da IA:",
-        color=discord.Color.blue()
-    )
-    embed.add_field(
-        name="⚙️ Configurações & Modos",
-        value=(
-            f"• **Modelo:** `{IA_MODELO or 'Gemini'}`\n"
-            f"• **Resposta:** `{modo_resp}`\n"
-            f"• **Voz / Tom:** `{voz_atual}` / `{tom_atual}`\n"
-            f"• **Modo Xingar:** `{st_xingar}`\n"
-            f"• **Modo Terror:** `{tm}`\n"
-            f"• **Memes IA:** `{st_memes}`"
-        ),
-        inline=False
-    )
-    embed.add_field(
-        name="🧠 Base de Conhecimento & Filtros",
-        value=(
-            f"• **Memórias Persistentes:** {tot_mems}\n"
-            f"• **Fatos Aprendidos:** {tot_fatos}\n"
-            f"• **Conhecimentos Extra:** {tot_aprs}\n"
-            f"• **Regras de Proibição:** {tot_regras}\n"
-            f"• **Players Bloqueados:** {tot_bloq}\n"
-            f"• **Uso de Cota Hoje:** {usos_hoje}"
-        ),
-        inline=False
-    )
-    if ctx.guild and getattr(ctx.guild, "icon", None):
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-    embed.set_footer(text="Consulta de leitura • Dados da IA consolidados em tempo real")
-    await ctx.send(embed=embed)
-
-
-# --- Sistema de Metas Pessoais dos Players (!meta, !metas, !concluir_meta, !limpar_metas) ---
-def _cfg_metas():
-    cfg = config.get("metas_players")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["metas_players"] = cfg
-    return cfg
-
-
-def _pediu_ver_metas(texto):
-    t = (texto or "").strip()
-    return t in ("minhas metas", "ver minhas metas", "mostrar minhas metas", "minha meta", "ver minhas metas no servidor")
-
-
-@bot.command(name="meta")
-async def meta_cmd(ctx, *, texto: str = ""):
-    """!meta <objetivo> — Adiciona uma meta ou objetivo pessoal."""
-    texto = (texto or "").strip()
-    if not texto:
-        await ctx.send("🎯 Escreva sua meta depois do comando! Ex: `!meta Juntar 1000 coins` ou `!meta Construir minha casa`")
-        return
-    if len(texto) > 150:
-        await ctx.send("⚠️ Suas metas devem ter no máximo 150 caracteres.")
-        return
-    cfg = _cfg_metas()
-    uid = str(ctx.author.id)
-    lista = cfg.get(uid)
-    if not isinstance(lista, list):
-        lista = []
-        cfg[uid] = lista
-    if len(lista) >= 5:
-        await ctx.send("⚠️ Você atingiu o limite de 5 metas ativas. Conclua uma com `!concluir_meta <número>` ou limpe com `!limpar_metas`!")
-        return
-    agora = _agora_br().strftime('%d/%m %H:%M')
-    lista.append({"texto": texto, "data": agora})
-    salvar_json(ARQUIVO_CONFIG, config)
-    await ctx.send(f"🎯 Meta criada com sucesso (#{len(lista)}): **{texto}**")
-
-
-@bot.command(name="metas")
-async def metas_cmd(ctx, membro: discord.Member = None):
-    """!metas [membro] — Exibe as metas ativas."""
-    alvo = membro or ctx.author
-    cfg = _cfg_metas()
-    uid = str(alvo.id)
-    lista = cfg.get(uid)
-    if not isinstance(lista, list) or not lista:
-        msg = "Você não tem nenhuma meta ativa! Crie uma com `!meta <texto>`." if alvo.id == ctx.author.id else f"**{alvo.display_name}** não possui nenhuma meta ativa no momento."
-        await ctx.send(msg)
-        return
-    linhas = []
-    for i, item in enumerate(lista, 1):
-        if isinstance(item, dict):
-            txt = item.get("texto", "")
-            dt = item.get("data", "")
-            linhas.append(f"**{i}.** {txt} _({dt})_")
-        else:
-            linhas.append(f"**{i}.** {item}")
-    embed = discord.Embed(
-        title=f"🎯 Metas Pessoais de {alvo.display_name}",
-        description="\n".join(linhas),
-        color=discord.Color.green()
-    )
-    embed.set_footer(text=f"Total: {len(lista)}/5 meta(s) • Use !concluir_meta <número>")
-    await ctx.send(embed=embed)
-
-
-@bot.command(name="concluir_meta")
-async def concluir_meta_cmd(ctx, numero: int = 0):
-    """!concluir_meta <número> — Marca e remove uma meta concluída."""
-    if numero <= 0:
-        await ctx.send("⚠️ Informe o número da meta que deseja concluir. Ex: `!concluir_meta 1`")
-        return
-    cfg = _cfg_metas()
-    uid = str(ctx.author.id)
-    lista = cfg.get(uid)
-    if not isinstance(lista, list) or not lista:
-        await ctx.send("Você não possui metas registradas 🙂")
-        return
-    if numero > len(lista):
-        await ctx.send(f"⚠️ Meta número {numero} não existe. Você possui {len(lista)} meta(s).")
-        return
-    removida = lista.pop(numero - 1)
-    salvar_json(ARQUIVO_CONFIG, config)
-    txt = removida.get("texto") if isinstance(removida, dict) else removida
-    await ctx.send(f"🎉 Parabéns! Meta #{numero} concluída: **{txt}**")
-
-
-@bot.command(name="limpar_metas")
-async def limpar_metas_cmd(ctx):
-    """!limpar_metas — Limpa todas as suas metas ativas."""
-    cfg = _cfg_metas()
-    uid = str(ctx.author.id)
-    if uid in cfg and cfg[uid]:
-        cfg[uid] = []
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("🧹 Suas metas foram limpas com sucesso!")
-    else:
-        await ctx.send("Você não possui metas salvas para limpar 🙂")
-
-
-def _otimizar_memorias_sistema(limite=50):
-    global memorias
-    if not isinstance(memorias, list):
-        memorias = []
-        return 0, 0
-    unicas = []
-    vistos = set()
-    removidos_dup = 0
-    for m in memorias:
-        if not isinstance(m, dict):
-            removidos_dup += 1
-            continue
-        txt = str(m.get("texto") or "").strip().lower()
-        if not txt or txt in vistos:
-            removidos_dup += 1
-            continue
-        vistos.add(txt)
-        unicas.append(m)
-    removidos_teto = 0
-    if len(unicas) > limite:
-        removidos_teto = len(unicas) - limite
-        unicas = unicas[-limite:]
-    if removidos_dup > 0 or removidos_teto > 0:
-        memorias[:] = unicas
-        salvar_json(ARQUIVO_MEMORIAS, memorias)
-    return removidos_dup, removidos_teto
-
-
-@bot.command(name="otimizar_memorias")
-@commands.has_permissions(manage_guild=True)
-async def otimizar_memorias_cmd(ctx, limite: int = 50):
-    """!otimizar_memorias [teto] — compacta e remove duplicatas das memórias salvas do bot."""
-    if limite < 5 or limite > 200:
-        await ctx.send("O limite deve ser entre 5 e 200 memórias 🙂")
-        return
-    rem_dup, rem_teto = _otimizar_memorias_sistema(limite)
-    total_atual = len(memorias)
-    if rem_dup == 0 and rem_teto == 0:
-        await ctx.send(f"🧹 As memórias do bot já estão otimizadas! ({total_atual} memórias ativas)")
-    else:
-        await ctx.send(f"✅ Memórias otimizadas! Duplicadas/vazias removidas: {rem_dup} | Removidas por teto: {rem_teto} | Total restante: {total_atual}")
-
-
-class AdicionarMetaModal(discord.ui.Modal, title="🎯 Nova Meta Pessoal"):
-    meta_texto = discord.ui.TextInput(
-        label="Descrição da Meta",
-        style=discord.TextStyle.paragraph,
-        placeholder="Ex: Juntar 50.000 coins",
-        min_length=3,
-        max_length=200,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        texto = self.meta_texto.value.strip()
-        if not texto:
-            await interaction.response.send_message("Informe um texto válido para a meta 🙂", ephemeral=True)
-            return
-        cfg_metas = _cfg_metas()
-        uid = str(interaction.user.id)
-        lista = cfg_metas.get(uid)
-        if not isinstance(lista, list):
-            lista = []
-            cfg_metas[uid] = lista
-        if len(lista) >= 10:
-            await interaction.response.send_message("Você atingiu o limite de 10 metas ativas! Conclua ou limpe algumas antes.", ephemeral=True)
-            return
-        item = {
-            "texto": texto,
-            "concluida": False,
-            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
-        }
-        lista.append(item)
-        salvar_json(ARQUIVO_CONFIG, config)
-        await interaction.response.send_message(f"Meta adicionada com sucesso! 🎯\n> _{texto}_", ephemeral=True)
-
-
-class ConcluirMetaModal(discord.ui.Modal, title="✅ Concluir Meta"):
-    numero = discord.ui.TextInput(
-        label="Número da Meta",
-        style=discord.TextStyle.short,
-        placeholder="Ex: 1",
-        min_length=1,
-        max_length=3,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        num_str = self.numero.value.strip()
-        if not num_str.isdigit():
-            await interaction.response.send_message("Informe um número válido 🙂", ephemeral=True)
-            return
-        idx = int(num_str)
-        cfg_metas = _cfg_metas()
-        uid = str(interaction.user.id)
-        lista = cfg_metas.get(uid) or []
-        if idx < 1 or idx > len(lista):
-            await interaction.response.send_message(f"Número inválido! Você possui {len(lista)} meta(s).", ephemeral=True)
-            return
-        meta_item = lista[idx - 1]
-        if isinstance(meta_item, dict):
-            meta_item["concluida"] = True
-            txt = meta_item.get("texto", "")
-        else:
-            lista[idx - 1] = {"texto": str(meta_item), "concluida": True}
-            txt = str(meta_item)
-        salvar_json(ARQUIVO_CONFIG, config)
-        await interaction.response.send_message(f"Parabéns! Meta #{idx} marcada como concluída! 🎉\n> ~_{txt}_~", ephemeral=True)
-
-
-class PainelMetasView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="🎯 Minhas Metas", style=discord.ButtonStyle.primary, custom_id="meta_painel_minhas")
-    async def btn_minhas(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg_metas = _cfg_metas()
-        uid = str(interaction.user.id)
-        lista = cfg_metas.get(uid) or []
-        if not lista:
-            await interaction.response.send_message("Você ainda não cadastrou nenhuma meta pessoal 🙂 Clique em **➕ Nova Meta**!", ephemeral=True)
-            return
-        linhas = []
-        for i, m in enumerate(lista, 1):
-            if isinstance(m, dict):
-                t = m.get("texto", "")
-                st = "✅ (Concluída)" if m.get("concluida") else "⏳ (Em andamento)"
-                linhas.append(f"**{i}.** {t} — _{st}_")
-            else:
-                linhas.append(f"**{i}.** {m}")
-        embed = discord.Embed(
-            title=f"🎯 Metas Pessoais de {interaction.user.display_name}",
-            description="\n".join(linhas),
-            color=discord.Color.green(),
-        )
-        embed.set_footer(text=f"Total: {len(lista)} meta(s)")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @discord.ui.button(label="➕ Nova Meta", style=discord.ButtonStyle.success, custom_id="meta_painel_adicionar")
-    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(AdicionarMetaModal())
-
-    @discord.ui.button(label="✅ Concluir Meta", style=discord.ButtonStyle.secondary, custom_id="meta_painel_concluir")
-    async def btn_concluir(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg_metas = _cfg_metas()
-        uid = str(interaction.user.id)
-        lista = cfg_metas.get(uid) or []
-        if not lista:
-            await interaction.response.send_message("Você não possui metas para concluir 🙂", ephemeral=True)
-            return
-        await interaction.response.send_modal(ConcluirMetaModal())
-
-    @discord.ui.button(label="🧹 Limpar Metas", style=discord.ButtonStyle.danger, custom_id="meta_painel_limpar")
-    async def btn_limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg_metas = _cfg_metas()
-        uid = str(interaction.user.id)
-        lista = cfg_metas.get(uid) or []
-        if not lista:
-            await interaction.response.send_message("Sua lista de metas já está vazia 🙂", ephemeral=True)
-            return
-        cfg_metas[uid] = []
-        salvar_json(ARQUIVO_CONFIG, config)
-        await interaction.response.send_message("Sua lista de metas foi limpa com sucesso! 🧹", ephemeral=True)
-
-
-@bot.command(name="painel_metas")
-async def painel_metas_cmd(ctx):
-    """!painel_metas — exibe o painel interativo de Metas Pessoais com botões."""
-    embed = discord.Embed(
-        title="🎯 Painel de Metas Pessoais",
-        description=(
-            "Gerencie suas metas pessoais no servidor diretamente pelos botões abaixo!\n\n"
-            "🎯 **Minhas Metas** — Veja suas metas e o status de cada uma\n"
-            "➕ **Nova Meta** — Adicione uma nova meta pessoal (máx. 10)\n"
-            "✅ **Concluir Meta** — Marque uma meta existente como concluída\n"
-            "🧹 **Limpar Metas** — Apague todas as suas metas salvas"
-        ),
-        color=discord.Color.green(),
-    )
-    embed.set_footer(text="Brasil Origins — Sistema de Metas Pessoais")
-    await ctx.send(embed=embed, view=PainelMetasView())
-
-
-# --- Sistema de Avisos Úteis Automáticos Periódicos (!avisos_auto) ---
-_AVISOS_COMUNIDADE = [
-    "📢 **Aviso Útil:** Resgate suas moedas diárias com o comando `!daily` para evoluir na economia do servidor!",
-    "📢 **Aviso Útil:** Para conectar no nosso servidor de Minecraft Bedrock, use o IP `jogar.brasilorigins.com` na porta `19132` (veja `!ip`)!",
-    "📢 **Aviso Útil:** Crie e acompanhe suas metas pessoais no servidor utilizando o comando `!meta`!",
-    "📢 **Aviso Útil:** Adicione itens à sua lista de desejos da comunidade usando `!desejo <seu pedido>`!",
-    "📢 **Aviso Útil:** Veja o resumo geral da comunidade e economia em tempo real com o comando `!resumo_comunidade`!",
-    "📢 **Aviso Útil:** Acesse nosso site oficial para criar sua conta ou tirar dúvidas: use `!site` ou `!app`!",
-    "📢 **Aviso Útil:** Confira as regras e diretrizes do servidor com o comando `!regras` e `!regras_bot`!",
-    "📢 **Aviso Útil:** Precisa de suporte ou parceria? Abra um ticket com o comando `!ticket`!",
-]
-
-def _cfg_avisos_auto():
-    cfg = config.get("avisos_auto")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["avisos_auto"] = cfg
-    cfg.setdefault("ativo", True)
-    cfg.setdefault("canal_id", None)
-    cfg.setdefault("intervalo_minutos", 120)
-    cfg.setdefault("ultimo_envio", 0.0)
-    cfg.setdefault("indice_aviso", 0)
-    return cfg
-
-async def _loop_avisos_auto():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        try:
-            cfg = _cfg_avisos_auto()
-            if cfg.get("ativo", True):
-                agora = time.time()
-                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 120))) * 60
-                ultimo = float(cfg.get("ultimo_envio", 0.0))
-                if agora - ultimo >= intervalo_sec:
-                    canal = None
-                    cid = cfg.get("canal_id")
-                    if cid:
-                        canal = bot.get_channel(int(cid))
-                    if canal is None:
-                        cid_setup = config.get("canal_setup_id")
-                        if cid_setup:
-                            canal = bot.get_channel(int(cid_setup))
-                    if canal is None:
-                        guild = bot.get_guild(GUILD_OFICIAL_ID)
-                        if guild:
-                            canal = discord.utils.get(guild.text_channels, name="anuncios") or discord.utils.get(guild.text_channels, name="avisos") or discord.utils.get(guild.text_channels, name="chat-br") or discord.utils.get(guild.text_channels, name="geral")
-                    if canal and hasattr(canal, "send"):
-                        idx = int(cfg.get("indice_aviso", 0)) % len(_AVISOS_COMUNIDADE)
-                        texto_aviso = _AVISOS_COMUNIDADE[idx]
-                        cfg["indice_aviso"] = (idx + 1) % len(_AVISOS_COMUNIDADE)
-                        cfg["ultimo_envio"] = agora
-                        salvar_json(ARQUIVO_CONFIG, config)
-                        await canal.send(
-                            texto_aviso,
-                            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
-                        )
-        except Exception as erro:
-            print(f"Erro no loop de avisos auto: {erro}")
-        await asyncio.sleep(60)
-
-@bot.command(name="avisos_auto")
-@commands.has_permissions(manage_guild=True)
-async def avisos_auto_cmd(ctx, acao: str = "", *, param: str = ""):
-    """!avisos_auto [on|off|canal #canal|intervalo <min>|agora|status] — Avisos periódicos úteis (só staff)."""
-    cfg = _cfg_avisos_auto()
-    sub = acao.strip().lower()
-    p = param.strip()
-
-    if sub in ("on", "ligar", "ativar"):
-        cfg["ativo"] = True
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("📢 **Avisos automáticos LIGADOS!** O bot enviará avisos periódicos úteis no canal configurado.")
-    elif sub in ("off", "desligar", "desativar"):
-        cfg["ativo"] = False
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("📢 **Avisos automáticos DESLIGADOS.**")
-    elif sub == "canal":
-        if ctx.message.channel_mentions:
-            canal_alvo = ctx.message.channel_mentions[0]
-        elif p.isdigit():
-            canal_alvo = ctx.guild.get_channel(int(p))
-        else:
-            canal_alvo = None
-        if canal_alvo:
-            cfg["canal_id"] = canal_alvo.id
-            salvar_json(ARQUIVO_CONFIG, config)
-            await ctx.send(f"📢 Canal de avisos automáticos definido para {canal_alvo.mention}!")
-        else:
-            await ctx.send("⚠️ Marque um canal válido ou passe a ID (ex: `!avisos_auto canal #anuncios`).")
-    elif sub == "intervalo":
-        if p.isdigit() and int(p) >= 15:
-            minutos = int(p)
-            cfg["intervalo_minutos"] = minutos
-            salvar_json(ARQUIVO_CONFIG, config)
-            await ctx.send(f"⏱️ Intervalo dos avisos automáticos ajustado para **{minutos} minutos**.")
-        else:
-            await ctx.send("⚠️ O intervalo mínimo é de 15 minutos (ex: `!avisos_auto intervalo 120`).")
-    elif sub == "agora":
-        idx = int(cfg.get("indice_aviso", 0)) % len(_AVISOS_COMUNIDADE)
-        texto_aviso = _AVISOS_COMUNIDADE[idx]
-        cfg["indice_aviso"] = (idx + 1) % len(_AVISOS_COMUNIDADE)
-        cfg["ultimo_envio"] = time.time()
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send(
-            texto_aviso,
-            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
-        )
-    else:
-        st = "🟢 Ligado" if cfg.get("ativo", True) else "🔴 Desligado"
-        cid = cfg.get("canal_id")
-        canal_obj = ctx.guild.get_channel(int(cid)) if cid else None
-        canal_nome = canal_obj.mention if canal_obj else "Automático (anuncios / chat-br / geral)"
-        inter = cfg.get("intervalo_minutos", 120)
-        await ctx.send(
-            f"📢 **Sistema de Avisos Automáticos**\n"
-            f"• **Status:** {st}\n"
-            f"• **Canal:** {canal_nome}\n"
-            f"• **Intervalo:** a cada {inter} minutos\n\n"
-            f"💡 *Uso:* `!avisos_auto on|off` | `!avisos_auto canal #canal` | `!avisos_auto intervalo <min>` | `!avisos_auto agora`"
-        )
-
-
-# --- Sistema de Bio Personalizada dos Players (!bio, !ver_bio, !limpar_bio) ---
-def _cfg_bios():
-    cfg = config.get("bios_players")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["bios_players"] = cfg
-    return cfg
-
-
-def _pediu_ver_bio(texto):
-    t = (texto or "").strip()
-    return t in ("minha bio", "ver minha bio", "mostrar minha bio", "olhar minha bio", "ver bio", "minha biografia")
-
-
-@bot.command(name="bio")
-async def bio_cmd(ctx, *, texto: str = ""):
-    """!bio <texto> — Define sua biografia/apresentação pessoal no servidor."""
-    texto = texto.strip()
-    if not texto:
-        await ctx.send("📝 **Uso:** `!bio <sua mensagem de bio>` | `!ver_bio [@membro]` | `!limpar_bio`\n*Exemplo:* `!bio Jogador de Minecraft nas horas vagas e fã de RPG!`")
-        return
-    if len(texto) > 250:
-        await ctx.send("⚠️ Sua bio pode ter no máximo 250 caracteres!")
-        return
-    texto_limpo = tirar_palavrao(texto)
-    cfg = _cfg_bios()
-    uid = str(ctx.author.id)
-    cfg[uid] = {
-        "texto": texto_limpo,
-        "atualizado_em": _agora_br().strftime("%d/%m/%Y %H:%M")
-    }
-    salvar_json(ARQUIVO_CONFIG, config)
-    await ctx.send(f"✅ **Bio salva com sucesso, {ctx.author.display_name}!** Use `!ver_bio` para visualizar.")
-
-
-@bot.command(name="ver_bio")
-async def ver_bio_cmd(ctx, membro: discord.Member = None):
-    """!ver_bio [@membro] — Exibe a biografia/apresentação de um membro."""
-    alvo = membro or ctx.author
-    cfg = _cfg_bios()
-    dados = cfg.get(str(alvo.id))
-    if not dados or not dados.get("texto"):
-        if alvo.id == ctx.author.id:
-            await ctx.send("Você ainda não definiu uma bio 🙂 Use `!bio <seu texto>` para criar uma!")
-        else:
-            await ctx.send(f"**{alvo.display_name}** ainda não possui uma bio registrada.")
-        return
-    embed = discord.Embed(
-        title=f"📝 Biografia de {alvo.display_name}",
-        description=dados.get("texto"),
-        color=discord.Color.purple()
-    )
-    if getattr(alvo, "display_avatar", None):
-        embed.set_thumbnail(url=alvo.display_avatar.url)
-    if dados.get("atualizado_em"):
-        embed.set_footer(text=f"Atualizado em: {dados['atualizado_em']}")
-    await ctx.send(embed=embed)
-
-
-@bot.command(name="limpar_bio")
-async def limpar_bio_cmd(ctx):
-    """!limpar_bio — Remove sua biografia cadastrada."""
-    cfg = _cfg_bios()
-    uid = str(ctx.author.id)
-    if uid in cfg:
-        del cfg[uid]
-        salvar_json(ARQUIVO_CONFIG, config)
-        embed_sucesso = discord.Embed(
-            title="🧹 Bio Removida",
-            description="Sua biografia foi removida com sucesso do sistema!",
-            color=discord.Color.green()
-        )
-        await ctx.send(embed=embed_sucesso)
-    else:
-        embed_aviso = discord.Embed(
-            title="ℹ️ Sem Bio Registrada",
-            description="Você não possui uma biografia salva para remover 🙂\nUsa `!bio <texto>` para criar uma!",
-            color=discord.Color.orange()
-        )
-        await ctx.send(embed=embed_aviso)
-
-
-# --- Sistema de Alertas Automáticos de Segurança e Convivência (!alertas_auto) ---
-_ALERTAS_SEGURANCA = [
-    "🛡️ **Alerta de Segurança:** Nunca compartilhe seus dados de acesso ou conta com terceiros no servidor!",
-    "🛡️ **Dica de Segurança:** A equipe da Staff nunca solicitará seus dados de acesso pessoais por mensagem privada!",
-    "🛡️ **Boa Convivência:** Respeite todos os membros no chat e mantenha um ambiente agradável para jogar!",
-    "🛡️ **Segurança:** Desconfie de links suspeitos enviados por mensagens privadas ou chats externos!",
-    "🛡️ **Dica Útil:** Dúvidas sobre o servidor? Use o comando `!ajuda` ou `!wiki` para mais informações!",
-    "🛡️ **Boa Convivência:** Evite flood ou spam nos canais de texto para manter a conversa organizada!",
-]
-
-def _cfg_alertas_auto():
-    cfg = config.get("alertas_auto")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["alertas_auto"] = cfg
-    cfg.setdefault("ativo", True)
-    cfg.setdefault("canal_id", None)
-    cfg.setdefault("intervalo_minutos", 180)
-    cfg.setdefault("ultimo_envio", 0.0)
-    cfg.setdefault("indice_alerta", 0)
-    return cfg
-
-async def _loop_alertas_auto():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        try:
-            cfg = _cfg_alertas_auto()
-            if cfg.get("ativo", True):
-                agora = time.time()
-                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 180))) * 60
-                ultimo = float(cfg.get("ultimo_envio", 0.0))
-                if agora - ultimo >= intervalo_sec:
-                    canal = None
-                    cid = cfg.get("canal_id")
-                    if cid:
-                        canal = bot.get_channel(int(cid))
-                    if canal is None:
-                        cid_setup = config.get("canal_setup_id")
-                        if cid_setup:
-                            canal = bot.get_channel(int(cid_setup))
-                    if canal is None:
-                        guild = bot.get_guild(GUILD_OFICIAL_ID)
-                        if guild:
-                            canal = discord.utils.get(guild.text_channels, name="anuncios") or discord.utils.get(guild.text_channels, name="avisos") or discord.utils.get(guild.text_channels, name="chat-br") or discord.utils.get(guild.text_channels, name="geral")
-                    if canal and hasattr(canal, "send"):
-                        idx = int(cfg.get("indice_alerta", 0)) % len(_ALERTAS_SEGURANCA)
-                        texto_alerta = _ALERTAS_SEGURANCA[idx]
-                        cfg["indice_alerta"] = (idx + 1) % len(_ALERTAS_SEGURANCA)
-                        cfg["ultimo_envio"] = agora
-                        salvar_json(ARQUIVO_CONFIG, config)
-                        await canal.send(
-                            texto_alerta,
-                            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
-                        )
-        except Exception as erro:
-            print(f"Erro no loop de alertas auto: {erro}")
-        await asyncio.sleep(60)
-
-@bot.command(name="alertas_auto")
-@commands.has_permissions(manage_guild=True)
-async def alertas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
-    """!alertas_auto [on|off|canal #canal|intervalo <min>|agora|status] — Alertas automáticos periódicos (só staff)."""
-    cfg = _cfg_alertas_auto()
-    sub = acao.strip().lower()
-    p = param.strip()
-
-    if sub in ("on", "ligar", "ativar"):
-        cfg["ativo"] = True
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("🛡️ **Alertas automáticos LIGADOS!** O bot enviará alertas periódicos no canal configurado.")
-    elif sub in ("off", "desligar", "desativar"):
-        cfg["ativo"] = False
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("🛡️ **Alertas automáticos DESLIGADOS.**")
-    elif sub == "canal":
-        if ctx.message.channel_mentions:
-            canal_alvo = ctx.message.channel_mentions[0]
-        elif p.isdigit():
-            canal_alvo = ctx.guild.get_channel(int(p))
-        else:
-            canal_alvo = None
-        if canal_alvo:
-            cfg["canal_id"] = canal_alvo.id
-            salvar_json(ARQUIVO_CONFIG, config)
-            await ctx.send(f"🛡️ Canal de alertas automáticos definido para {canal_alvo.mention}!")
-        else:
-            await ctx.send("⚠️ Marque um canal válido ou passe a ID (ex: `!alertas_auto canal #anuncios`).")
-    elif sub == "intervalo":
-        if p.isdigit() and int(p) >= 15:
-            minutos = int(p)
-            cfg["intervalo_minutos"] = minutos
-            salvar_json(ARQUIVO_CONFIG, config)
-            await ctx.send(f"⏱️ Intervalo dos alertas automáticos ajustado para **{minutos} minutos**.")
-        else:
-            await ctx.send("⚠️ O intervalo mínimo é de 15 minutos (ex: `!alertas_auto intervalo 180`).")
-    elif sub == "agora":
-        idx = int(cfg.get("indice_alerta", 0)) % len(_ALERTAS_SEGURANCA)
-        texto_alerta = _ALERTAS_SEGURANCA[idx]
-        cfg["indice_alerta"] = (idx + 1) % len(_ALERTAS_SEGURANCA)
-        cfg["ultimo_envio"] = time.time()
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send(
-            texto_alerta,
-            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
-        )
-    else:
-        st = "LIGADO" if cfg.get("ativo", True) else "DESLIGADO"
-        cid = cfg.get("canal_id")
-        canal_nome = f"<#{cid}>" if cid else "Automático (anuncios/avisos/chat-br/geral)"
-        inter = cfg.get("intervalo_minutos", 180)
-        await ctx.send(
-            f"🛡️ **Status dos Alertas Automáticos:**\n"
-            f"• Estado: **{st}**\n"
-            f"• Canal: {canal_nome}\n"
-            f"• Intervalo: **{inter} minutos**\n"
-            f"• Comandos: `!alertas_auto on|off`, `!alertas_auto canal #canal`, `!alertas_auto intervalo <min>`, `!alertas_auto agora`"
-        )
-
-
-
-def _pediu_ver_resumo_social(texto):
-    t = (texto or "").strip().lower()
-    return t in (
-        "resumo social",
-        "ver resumo social",
-        "mostrar resumo social",
-        "painel social",
-        "status social",
-    )
-
-
-@bot.command(name="resumo_social")
-async def resumo_social_cmd(ctx):
-    """!resumo_social — consolida estatísticas dos recursos sociais e de perfil dos players."""
-    bios_cfg = _cfg_bios() if callable(globals().get("_cfg_bios")) else config.get("bios_players", {})
-    tot_bios = len(bios_cfg) if isinstance(bios_cfg, dict) else 0
-
-    desejos_cfg = _cfg_desejos() if callable(globals().get("_cfg_desejos")) else config.get("desejos_players", {})
-    tot_desejos = sum(len(v) for v in desejos_cfg.values() if isinstance(v, list)) if isinstance(desejos_cfg, dict) else 0
-
-    metas_cfg = _cfg_metas() if callable(globals().get("_cfg_metas")) else config.get("metas_players", {})
-    tot_metas = sum(len(v) for v in metas_cfg.values() if isinstance(v, list)) if isinstance(metas_cfg, dict) else 0
-
-    anotacoes_cfg = config.get("anotacoes") if isinstance(config, dict) else {}
-    tot_anotacoes = sum(len(v) for v in anotacoes_cfg.values() if isinstance(v, list)) if isinstance(anotacoes_cfg, dict) else 0
-
-    tot_afk = len(afk_dados) if isinstance(afk_dados, dict) else 0
-    tot_niveis = len(xp_dados) if isinstance(xp_dados, dict) else 0
-
-    embed = discord.Embed(
-        title="👥 Resumo Social & Perfis dos Players",
-        description="Panorama consolidado das personalizações e interações sociais dos membros:",
-        color=discord.Color.purple()
-    )
-    embed.add_field(
-        name="🪪 Personalização de Perfil",
-        value=f"• **Bios Cadastradas:** {tot_bios}\n• **Membros com XP:** {tot_niveis}",
-        inline=True
-    )
-    embed.add_field(
-        name="🎯 Metas & Lista de Desejos",
-        value=f"• **Metas Pessoais:** {tot_metas}\n• **Desejos Registrados:** {tot_desejos}",
-        inline=True
-    )
-    embed.add_field(
-        name="📌 Anotações & Presença",
-        value=f"• **Anotações Salvas:** {tot_anotacoes}\n• **Membros em AFK:** {tot_afk}",
-        inline=False
-    )
-    if ctx.guild and getattr(ctx.guild, "icon", None):
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-    embed.set_footer(text="Consulta de leitura • Dados sociais consolidados em tempo real")
-    await ctx.send(embed=embed)
-
-
-
-def _pediu_ver_resumo_automacoes(texto):
-    t = (texto or "").strip().lower()
-    return t in (
-        "resumo das automacoes",
-        "resumo das automações",
-        "ver resumo das automacoes",
-        "ver resumo das automações",
-        "mostrar resumo das automacoes",
-        "mostrar resumo das automações",
-        "status das automacoes",
-        "status das automações",
-        "resumo dos lembretes auto",
-        "ver resumo de automacoes"
-    )
-
-
-@bot.command(name="resumo_automacoes")
-async def resumo_automacoes_cmd(ctx):
-    """!resumo_automacoes — consulta o status consolidado de todas as automações e avisos periódicos."""
-    c_dicas = _cfg_dicas_auto() if callable(globals().get("_cfg_dicas_auto")) else {}
-    c_avisos = _cfg_avisos_auto() if callable(globals().get("_cfg_avisos_auto")) else {}
-    c_alertas = _cfg_alertas_auto() if callable(globals().get("_cfg_alertas_auto")) else {}
-    c_lembretes = _cfg_lembretes_auto() if callable(globals().get("_cfg_lembretes_auto")) else {}
-
-    st_dicas = "🟢 Ativo" if c_dicas.get("ativo") else "🔴 Desativado"
-    st_avisos = "🟢 Ativo" if c_avisos.get("ativo") else "🔴 Desativado"
-    st_alertas = "🟢 Ativo" if c_alertas.get("ativo") else "🔴 Desativado"
-    st_lembretes = "🟢 Ativo" if c_lembretes.get("ativo") else "🔴 Desativado"
-
-    int_dicas = f"{c_dicas.get('intervalo_minutos', 60)} min"
-    int_avisos = f"{c_avisos.get('intervalo_minutos', 45)} min"
-    int_alertas = f"{c_alertas.get('intervalo_minutos', 90)} min"
-    int_lembretes = f"{c_lembretes.get('intervalo_minutos', 60)} min"
-
-    embed = discord.Embed(
-        title="🤖 Resumo das Automações e Lembretes Auto",
-        description="Panorama das mensagens e avisos periódicos configurados no bot:",
-        color=discord.Color.blue()
-    )
-    embed.add_field(
-        name="💡 Dicas Automáticas (!dicas_auto)",
-        value=f"• **Status:** {st_dicas}\n• **Intervalo:** {int_dicas}",
-        inline=True
-    )
-    embed.add_field(
-        name="📢 Avisos Automáticos (!avisos_auto)",
-        value=f"• **Status:** {st_avisos}\n• **Intervalo:** {int_avisos}",
-        inline=True
-    )
-    embed.add_field(
-        name="🛡️ Alertas de Segurança (!alertas_auto)",
-        value=f"• **Status:** {st_alertas}\n• **Intervalo:** {int_alertas}",
-        inline=True
-    )
-    embed.add_field(
-        name="⏰ Lembretes Gerais (!lembretes_auto)",
-        value=f"• **Status:** {st_lembretes}\n• **Intervalo:** {int_lembretes}",
-        inline=True
-    )
-
-    if ctx.guild and getattr(ctx.guild, "icon", None):
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-    embed.set_footer(text="Consulta de leitura • Automações consolidadas em tempo real")
-    await ctx.send(embed=embed)
-
-
-# --- Sistema de Status / Humor Pessoal dos Players (!humor, !ver_humor, !limpar_humor, !painel_humor) ---
-def _cfg_humor():
-    cfg = config.get("humor_players")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["humor_players"] = cfg
-    return cfg
-
-
-def _salvar_humor():
-    config["humor_players"] = _cfg_humor()
-    salvar_json(ARQUIVO_CONFIG, config)
-
-
-def _pediu_ver_humor(texto):
-    t = _normalizar_texto(texto or "")
-    return any(p in t for p in ("meu humor", "ver meu humor", "mostrar meu humor", "qual meu humor", "status de humor", "meu status de humor"))
-
-
-class DefinirHumorModal(discord.ui.Modal, title="🎭 Definir Status / Humor"):
-    texto_humor = discord.ui.TextInput(
-        label="Como você está se sentindo / seu status?",
-        style=discord.TextStyle.short,
-        placeholder="Ex: Animado para jogar, Focado, Cansado...",
-        max_length=100,
-        required=True
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-        t = self.texto_humor.value.strip()
-        if not t:
-            await interaction.followup.send("O status não pode ser vazio 🙂", ephemeral=True)
-            return
-        cfg = _cfg_humor()
-        uid = str(interaction.user.id)
-        cfg[uid] = {"humor": t[:100], "atualizado_em": _agora_br().strftime("%d/%m/%Y %H:%M")}
-        _salvar_humor()
-        embed = discord.Embed(
-            title="🎭 Status / Humor Definido",
-            description=f"Seu humor foi atualizado para:\n**\"{t[:100]}\"**",
-            color=discord.Color.magenta()
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
-
-class PainelHumorView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="🎭 Definir Humor", style=discord.ButtonStyle.primary, custom_id="humor_definir_btn")
-    async def definir_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(DefinirHumorModal())
-
-    @discord.ui.button(label="👀 Ver Meu Humor", style=discord.ButtonStyle.secondary, custom_id="humor_ver_btn")
-    async def ver_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg = _cfg_humor()
-        dados = cfg.get(str(interaction.user.id))
-        if not dados or not dados.get("humor"):
-            await interaction.response.send_message("Você ainda não definiu seu humor. Clique em **Definir Humor** 🙂", ephemeral=True)
-            return
-        embed = discord.Embed(
-            title=f"🎭 Humor de {interaction.user.display_name}",
-            description=f"**\"{dados['humor']}\"**\n\n*Atualizado em: {dados.get('atualizado_em', 'Recente')}*",
-            color=discord.Color.magenta()
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @discord.ui.button(label="🧹 Limpar Humor", style=discord.ButtonStyle.danger, custom_id="humor_limpar_btn")
-    async def limpar_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg = _cfg_humor()
-        uid = str(interaction.user.id)
-        if uid in cfg:
-            del cfg[uid]
-            _salvar_humor()
-            await interaction.response.send_message("Seu status de humor foi removido com sucesso! ✅", ephemeral=True)
-        else:
-            await interaction.response.send_message("Você não possui humor cadastrado 🙂", ephemeral=True)
-
-
-@bot.command(name="humor")
-async def humor_cmd(ctx, *, texto: str = ""):
-    """!humor <texto> — define seu status de humor pessoal."""
-    texto = texto.strip()
-    if not texto:
-        embed = discord.Embed(
-            title="🎭 Como usar !humor",
-            description="Use `!humor <texto>` para definir seu status de humor ou `!painel_humor` para abrir o painel interativo.\n\n**Exemplo:** `!humor Empolgado criando mods!`",
-            color=discord.Color.magenta()
-        )
-        await ctx.send(embed=embed)
-        return
-    cfg = _cfg_humor()
-    uid = str(ctx.author.id)
-    cfg[uid] = {"humor": texto[:100], "atualizado_em": _agora_br().strftime("%d/%m/%Y %H:%M")}
-    _salvar_humor()
-    embed = discord.Embed(
-        title="🎭 Humor Atualizado",
-        description=f"Seu status de humor foi definido para:\n**\"{texto[:100]}\"**",
-        color=discord.Color.magenta()
-    )
-    await ctx.send(embed=embed)
-
-
-@bot.command(name="ver_humor")
-async def ver_humor_cmd(ctx, membro: discord.Member = None):
-    """!ver_humor [@membro] — visualiza o status de humor de um membro ou o seu."""
-    target = membro or ctx.author
-    cfg = _cfg_humor()
-    dados = cfg.get(str(target.id))
-    if not dados or not dados.get("humor"):
-        msg = f"{target.mention} ainda não definiu um status de humor 🙂" if target != ctx.author else "Você ainda não definiu seu humor. Use `!humor <texto>` para definir 🙂"
-        await ctx.send(msg)
-        return
-    embed = discord.Embed(
-        title=f"🎭 Status / Humor de {target.display_name}",
-        description=f"**\"{dados['humor']}\"**",
-        color=discord.Color.magenta()
-    )
-    if dados.get("atualizado_em"):
-        embed.set_footer(text=f"Atualizado em {dados['atualizado_em']}")
-    if getattr(target, "display_avatar", None):
-        embed.set_thumbnail(url=target.display_avatar.url)
-    await ctx.send(embed=embed)
-
-
-@bot.command(name="limpar_humor")
-async def limpar_humor_cmd(ctx):
-    """!limpar_humor — remove seu status de humor cadastrado."""
-    cfg = _cfg_humor()
-    uid = str(ctx.author.id)
-    if uid in cfg:
-        del cfg[uid]
-        _salvar_humor()
-        embed = discord.Embed(
-            title="🧹 Humor Removido",
-            description="Seu status de humor pessoal foi removido com sucesso!",
-            color=discord.Color.green()
-        )
-        await ctx.send(embed=embed)
-    else:
-        await ctx.send("Você não tem nenhum status de humor cadastrado para remover 🙂")
-
-
-@bot.command(name="painel_humor")
-async def painel_humor_cmd(ctx):
-    """!painel_humor — exibe o painel interativo de humor."""
-    embed = discord.Embed(
-        title="🎭 Painel de Humor & Status Pessoal",
-        description="Gerencie seu status de humor exibido para os membros da comunidade.\n\nClique nos botões abaixo para definir, visualizar ou limpar seu humor.",
-        color=discord.Color.magenta()
-    )
-    if ctx.guild and getattr(ctx.guild, "icon", None):
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-    embed.set_footer(text="Brasil Origins • Sistema de Humor dos Players")
-    await ctx.send(embed=embed, view=PainelHumorView())
-
-
-class EditarBioModal(discord.ui.Modal, title="📝 Definir Bio Personalizada"):
-    texto = discord.ui.TextInput(
-        label="Sua Bio Personalizada",
-        style=discord.TextStyle.paragraph,
-        placeholder="Ex: Apaixonado por construções no Minecraft...",
-        min_length=3,
-        max_length=250,
-        required=True,
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        conteudo = self.texto.value.strip()
-        if not conteudo:
-            await interaction.response.send_message("Informe um texto válido para sua bio 🙂", ephemeral=True)
-            return
-        conteudo_filtrado = _filtrar_palavroes(conteudo)
-        cfg_bios = _cfg_bios()
-        cfg_bios[str(interaction.user.id)] = {
-            "bio": conteudo_filtrado[:250],
-            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
-        }
-        salvar_json(ARQUIVO_CONFIG, config)
-        await interaction.response.send_message(
-            f"Sua bio personalizada foi atualizada com sucesso! ✅\n> _{conteudo_filtrado[:250]}_",
-            ephemeral=True
-        )
-
-
-class PainelBioView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="📖 Minha Bio", style=discord.ButtonStyle.primary, custom_id="bio_painel_ver")
-    async def btn_ver(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg_bios = _cfg_bios()
-        dados = cfg_bios.get(str(interaction.user.id))
-        if dados and isinstance(dados, dict) and dados.get("bio"):
-            bio_txt = dados.get("bio")
-            quando = dados.get("quando", "")
-            msg = f"📖 **Sua Bio Atual:**\n> _{bio_txt}_"
-            if quando:
-                msg += f"\n\n_Atualizado em: {quando}_"
-            await interaction.response.send_message(msg, ephemeral=True)
-        else:
-            await interaction.response.send_message("Você ainda não possui uma bio personalizada cadastrada 🙂", ephemeral=True)
-
-    @discord.ui.button(label="✏️ Defina / Editar Bio", style=discord.ButtonStyle.success, custom_id="bio_painel_editar")
-    async def btn_editar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(EditarBioModal())
-
-    @discord.ui.button(label="🧹 Limpar Bio", style=discord.ButtonStyle.danger, custom_id="bio_painel_limpar")
-    async def btn_limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg_bios = _cfg_bios()
-        uid = str(interaction.user.id)
-        if uid in cfg_bios:
-            del cfg_bios[uid]
-            salvar_json(ARQUIVO_CONFIG, config)
-            await interaction.response.send_message("Sua bio personalizada foi removida com sucesso! 🧹", ephemeral=True)
-        else:
-            await interaction.response.send_message("Você não possui nenhuma bio cadastrada para remover 🙂", ephemeral=True)
-
-
-@bot.command(name="painel_bio")
-async def painel_bio_cmd(ctx):
-    """!painel_bio — exibe o painel interativo de Bio Personalizada com botões."""
-    embed = discord.Embed(
-        title="📝 Painel de Bio Personalizada",
-        description=(
-            "Gerencie sua bio exibida no seu perfil do servidor pelos botões abaixo!\n\n"
-            "📖 **Minha Bio** — Veja sua bio personalizada atual\n"
-            "✏️ **Definir / Editar Bio** — Cadastre ou altere sua bio (máx. 250 caracteres)\n"
-            "🧹 **Limpar Bio** — Apague sua bio personalizada"
-        ),
-        color=discord.Color.blue()
-    )
-    if ctx.guild and getattr(ctx.guild, "icon", None):
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-    embed.set_footer(text="Brasil Origins • Sistema de Bio dos Players")
-    await ctx.send(embed=embed, view=PainelBioView())
-
-
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
-
-    try:
-        bot.add_view(PainelHumorView())
-    except Exception:
-        pass
-
-    if not getattr(bot, "_loop_lembretes_auto_iniciado", False):
-        bot._loop_lembretes_auto_iniciado = True
-        bot.loop.create_task(_loop_lembretes_auto())
-
-
-    if not getattr(bot, "_loop_alertas_auto_iniciado", False):
-        bot._loop_alertas_auto_iniciado = True
-        bot.loop.create_task(_loop_alertas_auto())
-
-
-    if not getattr(bot, "_loop_avisos_auto_iniciado", False):
-        bot._loop_avisos_auto_iniciado = True
-        bot.loop.create_task(_loop_avisos_auto())
-
-    if not getattr(bot, "_loop_dicas_auto_iniciado", False):
-        bot._loop_dicas_auto_iniciado = True
-        bot.loop.create_task(_loop_dicas_auto())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -9725,21 +8314,13 @@ async def on_ready():
         bot.add_view(PainelSetupView())
         bot.add_view(ConfigurarTicketView())
         bot.add_view(PainelFormularioView())
-
-        bot.add_view(PainelMemoriaView())
-
-        bot.add_view(PainelAprendizadoView())
-
-        bot.add_view(PainelRegrasView())
-
-        bot.add_view(PainelMetasView())
-
-        bot.add_view(PainelDesejosView())
-
-        bot.add_view(PainelBioView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
+        _pend_prom = [i for i, r in _cfg_promocoes_staff()["pendentes"].items()
+                      if r.get("status") == "pendente"]
+        if _pend_prom:
+            bot.add_view(PromocaoStaffView(_pend_prom))
     if not getattr(bot, "_loop_ultron_iniciado", False):
         bot._loop_ultron_iniciado = True
         asyncio.create_task(_loop_ultron())
@@ -9904,6 +8485,7 @@ def texto_ajuda():
         "`!site` — site do servidor | `!app` ou `/app` — baixar o aplicativo\n"
         "`!login` ou `/login` — tutorial de como fazer login e entrar no servidor\n"
         "`!candidatar` ou `/candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` ou `/formulario_staff` — staff posta o painel do formulário\n"
+        "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff pra promoção (nota por cargo, relatório no DM, dono aprova)\n"
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
         "`!ia <pergunta>` — pergunta para a IA do bot\n"
@@ -9980,15 +8562,13 @@ _ACENTOS = str.maketrans(
 
 WIKI_CATEGORIAS = [
     ("geral", "📖 Geral", [
-        {"nome": "ajuda", "uso": "!ajuda", "desc": "Exibe a lista principal de comandos e instruções gerais de uso do bot no servidor (para navegação detalhada por categorias use !wiki)", "quem": "Todo mundo", "slash": False},
-        {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Consulta a documentação oficial e central de ajuda do bot, permitindo navegar por todas as categorias registradas ou visualizar informações detalhadas e permissões de um comando específico", "quem": "Todo mundo", "slash": True},
+        {"nome": "ajuda", "uso": "!ajuda (lista completa em /wiki)", "desc": "Mostra a lista de comandos", "quem": "Todo mundo", "slash": False},
+        {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
     ]),
     ("servidor", "🎮 Servidor", [
-        {"nome": "ip", "uso": "!ip", "desc": "Exibe as informações detalhadas de conexão do servidor Minecraft Brasil Origins, com IP oficial, portas Bedrock e Java e instruções para jogadores de PC e celular", "quem": "Todo mundo", "slash": True},
-        {"nome": "site", "uso": "!site", "desc": "Exibe o link direto do site oficial do Brasil Origins, orientando sobre como acessar sua conta, gerenciar perfil, realizar o login e acompanhar as novidades do servidor", "quem": "Todo mundo", "slash": True},
-        {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link direto e as instruções para baixar ou atualizar o aplicativo mobile oficial do Brasil Origins (APK para Android), permitindo acessar sua conta e novidades", "quem": "Todo mundo", "slash": True},
-
-        {"nome": "login", "uso": "!login | /login", "desc": "Exibe o passo a passo detalhado de como criar sua conta no site oficial, registrar seu nick do Minecraft e realizar a autenticação por código de 6 dígitos para entrar no servidor", "quem": "Todo mundo", "slash": True},
+        {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
+        {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
+        {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "login", "uso": "!login | /login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": True},
         {"nome": "candidatar", "uso": "!candidatar | /candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": True},
         {"nome": "formulario_staff", "uso": "!formulario_staff | /formulario_staff", "desc": "Posta o painel com botão pra abrir o formulário de staff", "quem": "Staff", "slash": True},
@@ -10067,6 +8647,7 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê mensagens recentes da staff e as parcerias em servidores patrocinados, dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM) com pontos fortes/fracos e recomenda promoção no DM; não promove sozinho, só o dono aprova nos botões", "quem": "Só dono/Administrador", "slash": False},
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
         {"nome": "ticket", "uso": "!ticket <parceria|suporte|denuncia|outros> [motivo]", "desc": "Abre um ticket", "quem": "Todo mundo", "slash": True},
@@ -10098,12 +8679,6 @@ WIKI_CATEGORIAS = [
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
-
-        {"nome": "meta", "uso": "!meta <texto> | !metas | !concluir_meta <n> | !limpar_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor", "quem": "Todo mundo", "slash": False},
-
-        {"nome": "humor", "uso": "!humor <texto> | !ver_humor [@user] | !limpar_humor | !painel_humor", "desc": "Define, visualiza ou limpa seu status de humor pessoal exibido no servidor", "quem": "Todo mundo", "slash": False},
-
-        {"nome": "bio", "uso": "!bio <texto> | !ver_bio [@membro] | !limpar_bio", "desc": "Define e exibe sua biografia e apresentação pessoal no servidor", "quem": "Todo mundo", "slash": False},
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
@@ -10295,8 +8870,7 @@ async def esquecer(ctx, numero: int = 0):
         return
     removida = memorias.pop(numero - 1)
     salvar_json(ARQUIVO_MEMORIAS, memorias)
-    texto_removido = removida.get("texto", "") if isinstance(removida, dict) else str(removida)
-    await ctx.send(f"Esqueci a memória #{numero} ✅\n> {texto_removido}")
+    await ctx.send(f"Esqueci a memória #{numero} ✅\n> {removida.get('texto', '')}")
 
 
 @bot.command(name="setup")
@@ -11082,50 +9656,6 @@ async def aprendizado_cmd(ctx, estado: str = ""):
         await ctx.send(f"Aprendizado: {atual} — usa `!aprendizado on` ou `!aprendizado off`")
 
 
-def _otimizar_aprendizados_sistema(limite=50):
-    """Remove aprendizados duplicados ou vazios e limita a quantidade salva."""
-    fatos = aprendizado.get("fatos", [])
-    if not isinstance(fatos, list):
-        return 0, 0
-    unicos = []
-    vistos = set()
-    removidos_dup = 0
-    for item in fatos:
-        txt = ""
-        if isinstance(item, dict):
-            txt = str(item.get("texto") or "").strip().lower()
-        elif isinstance(item, str):
-            txt = item.strip().lower()
-        if not txt or txt in vistos:
-            removidos_dup += 1
-            continue
-        vistos.add(txt)
-        unicos.append(item)
-    removidos_teto = 0
-    if len(unicos) > limite:
-        removidos_teto = len(unicos) - limite
-        unicos = unicos[-limite:]
-    if removidos_dup > 0 or removidos_teto > 0:
-        aprendizado["fatos"] = unicos
-        salvar_aprendizado()
-    return removidos_dup, removidos_teto
-
-
-@bot.command(name="otimizar_aprendizados")
-@commands.has_permissions(manage_guild=True)
-async def otimizar_aprendizados_cmd(ctx, limite: int = 50):
-    """!otimizar_aprendizados [teto] — compacta e remove duplicatas dos aprendizados salvos da IA."""
-    if limite < 5 or limite > 200:
-        await ctx.send("O limite deve ser entre 5 e 200 aprendizados 🙂")
-        return
-    rem_dup, rem_teto = _otimizar_aprendizados_sistema(limite)
-    total_atual = len(aprendizado.get("fatos", []))
-    if rem_dup == 0 and rem_teto == 0:
-        await ctx.send(f"🧹 Os aprendizados da IA já estão otimizados! ({total_atual} aprendizados ativos)")
-    else:
-        await ctx.send(f"✅ Aprendizados otimizados! Duplicados/vazios removidos: {rem_dup} | Removidos por teto: {rem_teto} | Total restante: {total_atual}")
-
-
 @bot.command(name="aprendizados")
 async def aprendizados_cmd(ctx):
     """!aprendizados — lista o que o bot aprendeu com o pessoal."""
@@ -11133,7 +9663,7 @@ async def aprendizados_cmd(ctx):
     apelidos = aprendizado.get("apelidos", {})
     pessoas = aprendizado.get("pessoas", {})
     if not fatos and not apelidos and not pessoas:
-        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂", view=PainelAprendizadoView())
+        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂")
         return
     linhas = []
     inicio = max(0, len(fatos) - 20)
@@ -11606,16 +10136,13 @@ async def autoridade_cmd(ctx, membro: discord.Member = None):
     """!autoridade [@alguém] — mostra o nível de autoridade do cargo."""
     membro = membro or ctx.author
     numero, nome = nivel_autoridade(membro)
-    embed = discord.Embed(
-        title=f"👑 Nível de Autoridade — {membro.display_name}",
-        color=discord.Color.gold()
+    await ctx.send(
+        f"👑 **{membro.display_name}**\n"
+        f"Autoridade: **{nome}** (nível {numero})\n"
+        f"Cargo maior: {membro.top_role.mention}\n"
+        f"Quanto maior o cargo, mais autoridade — ninguém age sobre "
+        f"quem tem cargo maior ou igual ao seu."
     )
-    if getattr(membro, "display_avatar", None):
-        embed.set_thumbnail(url=membro.display_avatar.url)
-    embed.add_field(name="⭐ Autoridade", value=f"**{nome}** (nível {numero})", inline=False)
-    embed.add_field(name="🛡️ Cargo Maior", value=membro.top_role.mention, inline=False)
-    embed.set_footer(text="Quanto maior o cargo, mais autoridade — ninguém age sobre quem tem cargo maior ou igual.")
-    await ctx.send(embed=embed)
 
 
 @bot.command(name="rank")
@@ -12427,11 +10954,7 @@ async def executar_marcar_natural(guild, autor, pergunta, canal, mensagem=None):
     e manda a menção de verdade (membro.mention = <@id>).
     Devolve texto ou None se não for um pedido de marcar.
     """
-    if guild is None or autor is None or not pergunta or not isinstance(pergunta, str) or not pergunta.strip():
-        return None
-    texto_baixo = (pergunta or "").lower().strip()
-    if not texto_baixo:
-        return None
+    texto_baixo = pergunta.lower().strip()
     gatilhos = ("marca ", "marque ", "mencione ", "menciona ", "chama ", "chame ", "pinga ", "pingue ", "ping ", "dá um ping", "da um ping", "de um ping", "dá ping", "da ping")
     if not any(g in texto_baixo for g in gatilhos):
         return None
@@ -12808,71 +11331,22 @@ async def proibir_cmd(ctx, *, texto: str = ""):
     """!proibir <coisa> — salva uma regra "não faça isso" (só staff)."""
     texto = texto.strip()
     if not texto:
-        embed_ajuda = discord.Embed(
-            title="🚫 Como usar !proibir",
-            description="Escreva a proibição ou diretriz que o bot deve seguir sempre.\n\n**Exemplo:** `!proibir agendar ping`",
-            color=discord.Color.gold()
-        )
-        await ctx.send(embed=embed_ajuda)
+        await ctx.send("Escreve o que não pode fazer, ex: `!proibir agendar ping`")
         return
-    idx = salvar_regra(texto, ctx.author.display_name)
-    if idx:
-        embed_sucesso = discord.Embed(
-            title="✅ Regra de Proibição Cadastrada",
-            description="Anotado! Essa diretriz foi salva e será respeitada em todas as respostas do bot.",
-            color=discord.Color.green()
-        )
-        embed_sucesso.add_field(name="📜 Proibição", value=f"_{texto}_", inline=False)
-        embed_sucesso.add_field(name="👤 Cadastrado por", value=ctx.author.mention, inline=True)
-        embed_sucesso.add_field(name="🔢 Número da Regra", value=f"#{idx}", inline=True)
-        embed_sucesso.set_footer(text="Use !regras_bot para ver todas as regras ativas.")
-        await ctx.send(embed=embed_sucesso)
+    if salvar_regra(texto, ctx.author.display_name):
+        await ctx.send(f"Anotado, não vou mais fazer isso: _{texto}_ ✅")
     else:
-        embed_aviso = discord.Embed(
-            title="ℹ️ Regra Já Existente",
-            description="Essa proibição já está anotada na lista de regras do bot ou o limite de regras salvas foi atingido.",
-            color=discord.Color.orange()
-        )
-        await ctx.send(embed=embed_aviso)
+        await ctx.send("Isso já tá anotado como regra 🙂")
 
 
 @bot.command(name="regras_bot")
 async def regras_cmd(ctx):
     """!regras_bot — lista as proibições salvas."""
     if not lista_regras:
-        embed_vazio = discord.Embed(
-            title="🚫 Regras do Bot",
-            description="Não tem nenhuma regra salva no momento.\nUsa `!proibir <coisa>` para criar uma nova proibição.",
-            color=discord.Color.blue()
-        )
-        await ctx.send(embed=embed_vazio)
+        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
         return
-
-    embed = discord.Embed(
-        title="🚫 Regras — Coisas que eu NÃO posso fazer",
-        description=f"Lista de proibições e diretrizes ativas (**{len(lista_regras)}** salvas):",
-        color=discord.Color.red()
-    )
-    if ctx.guild and ctx.guild.icon:
-        embed.set_thumbnail(url=ctx.guild.icon.url)
-
-    for i, r in enumerate(lista_regras[:25], 1):
-        texto = r.get("texto", "").strip()
-        autor = r.get("autor", "?")
-        quando = r.get("quando", "")
-        detalhe = f"👤 **Autor:** {autor}" + (f" | 🕒 {quando}" if quando else "")
-        embed.add_field(
-            name=f"#{i} — {texto[:240]}",
-            value=detalhe,
-            inline=False
-        )
-
-    if len(lista_regras) > 25:
-        embed.set_footer(text=f"Exibindo 25 de {len(lista_regras)} regras salvas • Use !esquecer_regra <número> para remover.")
-    else:
-        embed.set_footer(text="Use !proibir para adicionar ou !esquecer_regra <número> para remover.")
-
-    await ctx.send(embed=embed)
+    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
+    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
 
 
 @bot.command(name="esquecer_regra")
@@ -12921,34 +11395,10 @@ async def desbloquear_cmd(ctx, membro: discord.Member):
 async def bloqueados_cmd(ctx):
     """!bloqueados — lista os players que a IA ignora (só staff)."""
     if not bloqueados:
-        embed = discord.Embed(
-            title="🔇 Players Bloqueados",
-            description="Nenhum player está bloqueado no momento. A IA responderá a todos os membros normalmente.",
-            color=0x2b2d31
-        )
-        await ctx.send(embed=embed)
+        await ctx.send("Ninguém tá bloqueado.")
         return
-
-    linhas = []
-    for i, b in enumerate(bloqueados, 1):
-        if isinstance(b, dict):
-            nome = b.get("nome") or str(b.get("id", "?"))
-            por = b.get("por") or "Staff"
-            linhas.append(f"**{i}.** `{nome}` — bloqueado por **{por}**")
-        else:
-            linhas.append(f"**{i}.** `{b}`")
-
-    conteudo = "\n".join(linhas)
-    if len(conteudo) > 3800:
-        conteudo = conteudo[:3750] + "\n\n*(lista resumida por tamanho)*"
-
-    embed = discord.Embed(
-        title="🔇 Players Bloqueados na IA",
-        description=f"Os seguintes jogadores estão impedidos de interagir com a IA do bot:\n\n{conteudo}",
-        color=0xe74c3c
-    )
-    embed.set_footer(text=f"Total: {len(bloqueados)} player(s) | Use !bloquear <membro> ou !desbloquear <membro>")
-    await ctx.send(embed=embed)
+    linhas = [f"**{i + 1}.** {b.get('nome', b.get('id'))} (por {b.get('por', '?')})" for i, b in enumerate(bloqueados)]
+    await _enviar_em_partes(ctx.send, "🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
 
 
 @bot.command(name="apagar")
@@ -14184,21 +12634,9 @@ async def executar_comando_natural(message, pergunta):
         (("servidor ta on", "servidor esta on", "servidor ta off", "status do servidor", "server ta on"), "server"),
         (("estatisticas dos tickets", "stats dos tickets"), "ticket_stats"),
         (("faz backup", "backup dos chats", "backup de todos"), "backup"),
-        (("meu perfil", "ver meu perfil", "mostrar meu perfil", "olhar meu perfil"), "perfil"),
+        (("meu perfil",), "perfil"),
         (("trabalhar", "quero trabalhar"), "trabalhar"),
         (("minerar", "quero minerar"), "minerar"),
-        (("meu daily", "pegar daily", "resgatar daily", "coletar daily", "pegar meu daily"), "daily"),
-
-        (("ver ranking", "mostrar ranking", "top coins", "ranking de coins", "top rico", "top ricos", "ver o ranking"), "ranking"),
-        (("regras do servidor", "ver regras", "mostrar regras", "quais sao as regras"), "regras"),
-
-        (("ver memorias", "mostrar memorias", "memorias do bot", "quais sao as memorias", "lista de memorias"), "memorias"),
-
-        (("resumo da comunidade", "ver resumo da comunidade", "mostrar resumo da comunidade", "resumo do servidor", "ver resumo do servidor", "resumo comunidade"), "resumo_comunidade"),
-
-        (("meu saldo", "ver meu saldo", "mostrar meu saldo", "quantas coins tenho", "quantos coins tenho", "meus coins", "saldo de coins", "olhar meu saldo"), "saldo"),
-
-        (("info do bot", "informacoes do bot", "sobre o bot", "ver botinfo", "status do bot", "detalhes do bot", "ver info do bot"), "botinfo"),
     ]
     # Setup ticket/parceria falando normal (antes do setup generico).
     secao_setup_ticket = _pediu_setup_ticket(pergunta)
@@ -14345,6 +12783,21 @@ async def on_message(message):
                     pass
                 await postar_setup_ticket(message.channel, message.guild, _secao_setup_ticket)
             return
+
+    # Avaliação de staff pra promoção falando normal: só dono/ADM, relatório
+    # privado e sem promover sozinho (aprovação do dono nos botões do DM).
+    if not message.content.strip().startswith("!") and _pedido_promocao_staff(message.content):
+        if not _pode_avaliar_staff(message.author, message.guild):
+            await message.channel.send("Só dono/ADM pode pedir avaliação de staff pra promoção 🙂")
+            return
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        aviso = await message.channel.send("📈 Avaliando a staff (lendo mensagens e parcerias)... o relatório vai no privado 🔒")
+        resultado = await _rodar_avaliacao_staff(message.guild, message.author)
+        await aviso.edit(content=resultado)
+        return
 
     _talvez_sinal_reclamacao(message)
 
@@ -14579,66 +13032,6 @@ async def on_message(message):
     await dar_xp(message.author)
 
     texto_baixo = message.content.strip().lower()
-
-    if _pediu_ver_desejos(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            await desejos_cmd(ctx)
-            return
-
-
-    if _pediu_ver_metas(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            await metas_cmd(ctx)
-            return
-
-
-    if _pediu_ver_bio(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            await ver_bio_cmd(ctx)
-            return
-
-
-    if _pediu_ver_humor(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            await ver_humor_cmd(ctx)
-            return
-
-
-    if _pediu_ver_painel_sistemas(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            cmd = bot.get_command("painel_sistemas")
-            if cmd:
-                await ctx.invoke(cmd)
-                return
-
-
-    if _pediu_ver_resumo_automacoes(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            cmd = bot.get_command("resumo_automacoes")
-            if cmd:
-                await ctx.invoke(cmd)
-                return
-
-
-    if _pediu_ver_resumo_ia(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            await resumo_ia_cmd(ctx)
-            return
-
-
-    if _pediu_ver_resumo_social(texto_baixo):
-        ctx = await bot.get_context(message)
-        if ctx:
-            await resumo_social_cmd(ctx)
-            return
-
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
@@ -15343,14 +13736,8 @@ async def google_cmd(ctx, *, termo: str = ""):
     if not resultados:
         await ctx.send("Não achei nada pra isso agora 🙂")
         return
-    linhas = [f"**{i}. {titulo}**\n{link}" for i, (titulo, link) in enumerate(resultados, 1) if isinstance(titulo, str) and titulo.strip() and isinstance(link, str) and link.strip()]
-    if not linhas:
-        await ctx.send("Não achei resultados válidos pra isso agora 🙂")
-        return
-    texto_final = "\n\n".join(linhas)
-    if len(texto_final) > 1850:
-        texto_final = texto_final[:1850] + "\n..."
-    await ctx.send(f"🔎 **Resultados para _{termo}_:**\n\n" + texto_final)
+    linhas = [f"**{i}. {titulo}**\n{link}" for i, (titulo, link) in enumerate(resultados, 1)]
+    await ctx.send(f"🔎 **Resultados para _{termo}_:**\n\n" + "\n\n".join(linhas))
 
 
 # --- Comandos slash (/) -----------------------------------------------------
