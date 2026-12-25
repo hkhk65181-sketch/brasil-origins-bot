@@ -1103,20 +1103,50 @@ async def _embelezar_todos_canais(guild, autor, estilo=""):
 # emoji de Natal; "tira o tema natalino confirma" volta os nomes do
 # backup feito antes. Só dono/Administrador, com a trava do confirma
 # (mexe em todos os chats de uma vez, igual apagar/organizar em massa).
+# Pool grande (2026-12-25: "Ele deixou monte de emoji repetido faz ele
+# colocar mais emoji variado de natal"): antes era 1 emoji fixo por
+# assunto e 🎄 pra todo o resto, então repetia monte. Agora cada chat
+# pega um emoji do pool inteiro, preferindo os do assunto dele, mas
+# sempre o menos usado até ali e nunca igual ao vizinho anterior.
+_POOL_EMOJIS_NATAL = (
+    "🎄", "🎅", "🤶", "🧑‍🎄", "🦌", "⛄", "☃️", "❄️", "🌨️", "🎁",
+    "🔔", "🕯️", "⭐", "🌟", "✨", "💫", "🧦", "🍪", "🥛", "🍬",
+    "🍭", "🎀", "🧣", "🧤", "⛸️", "🛷", "🎿", "🌲", "🎆", "🎇",
+    "🍎", "🍒", "🌰", "🥧", "🧁", "☕", "🍫", "🎶", "📯", "🪔",
+    "🔴", "🟢", "⚪", "🛎️", "🎊", "🎉",
+)
+# Assunto -> emojis preferidos (vários por assunto, não um só).
 _EMOJIS_NATAL_CANAL = [
-    (("anuncios", "anuncio", "avisos", "aviso", "novidades"), "🔔"),
-    (("eventos", "evento", "sorteio", "sorteios", "giveaway"), "🎁"),
-    (("loja", "shop", "vip", "premium", "economia", "coins"), "🎁"),
-    (("ticket", "tickets"), "🎁"),
-    (("midia", "fotos", "foto", "imagens", "clips", "memes", "meme"), "🎅"),
-    (("comandos", "comando", "bot", "assistente", "ia-"), "🎅"),
-    (("jogos", "jogo", "games", "minecraft", "smp", "raids", "raid"), "⛄"),
-    (("musica", "musicas", "voz", "call", "chamada"), "🔔"),
-    (("suporte", "ajuda", "denuncia", "denuncias", "logs", "log"), "🕯️"),
-    (("staff", "equipe", "admin", "cargos", "cargo"), "🦌"),
-    (("wiki", "info", "sugestoes", "sugestao", "ideias", "verificar", "verificacao"), "⭐"),
-    (("site", "links", "link", "youtube", "videos", "video"), "❄️"),
-    (("regras", "regra"), "⭐"),
+    (("anuncios", "anuncio", "avisos", "aviso", "novidades", "upd-log", "update"),
+     ("🔔", "📯", "⭐", "🌟", "🎆", "✨", "🛎️", "🎇")),
+    (("eventos", "evento", "sorteio", "sorteios", "giveaway"),
+     ("🎁", "🎉", "🎊", "⭐", "🎆", "🍬", "🎀", "✨")),
+    (("loja", "shop", "vip", "premium", "economia", "coins"),
+     ("🎁", "🧦", "🎀", "⭐", "🍬", "🛎️", "✨", "🔴")),
+    (("ticket", "tickets", "parceria", "parcerias"),
+     ("🎁", "🕯️", "⭐", "🔔", "🎀", "✨", "🤶", "🍬")),
+    (("midia", "fotos", "foto", "imagens", "clips", "memes", "meme", "arte", "desenho"),
+     ("🎅", "🤶", "🧑‍🎄", "🍪", "🍬", "🎆", "🎉", "✨")),
+    (("comandos", "comando", "bot", "assistente", "ia-"),
+     ("🎅", "🧑‍🎄", "⭐", "✨", "💫", "🔔", "🎄", "🪔")),
+    (("jogos", "jogo", "games", "minecraft", "smp", "raids", "raid"),
+     ("⛄", "☃️", "❄️", "🌨️", "🛷", "⛸️", "🎿", "🌲")),
+    (("musica", "musicas", "voz", "call", "chamada"),
+     ("🔔", "🎶", "📯", "🛎️", "✨", "🎅", "❄️", "🌟")),
+    (("suporte", "ajuda", "denuncia", "denuncias", "logs", "log"),
+     ("🕯️", "🪔", "⭐", "🌟", "✨", "🔔", "❄️", "☕")),
+    (("staff", "equipe", "admin", "cargos", "cargo", "formulario"),
+     ("🦌", "🎅", "🤶", "⭐", "🕯️", "🌲", "🧣", "🔴")),
+    (("wiki", "info", "sugestoes", "sugestao", "ideias", "verificar", "verificacao"),
+     ("⭐", "🌟", "✨", "💫", "🕯️", "❄️", "📯", "🪔")),
+    (("site", "links", "link", "youtube", "videos", "video"),
+     ("❄️", "🌨️", "✨", "🎆", "⭐", "💫", "🎇", "🌟")),
+    (("regras", "regra"),
+     ("⭐", "🕯️", "🌟", "✨", "🔔", "🌲", "🪔", "🎄")),
+    (("boas-vindas", "bem-vindo", "entrada", "portaria", "cheguei"),
+     ("🎄", "🎁", "⭐", "🔔", "🎀", "✨", "🦌", "🌟")),
+    (("geral", "chat", "conversa", "bate-papo", "off-topic", "aleatorio"),
+     ("🎄", "🎅", "🍪", "☕", "🍫", "🧦", "🎀", "❄️")),
 ]
 
 
@@ -1133,8 +1163,13 @@ def _pedido_tema_natalino(texto):
     if "natal" not in norm:
         return None
     # "tira o tema natalino confirma" não fala "chats", mas é o mesmo
-    # sistema: tema/nomes + natal também mira nos chats.
-    if not re.search(r"\b(chats|canais|servidor|server|tema|nomes)\b", norm) and "todos" not in norm:
+    # sistema: tema/nomes + natal também mira nos chats. Idem o pedido
+    # de variar: "colocar mais emoji variado de natal" / "varia os
+    # emojis natalinos" mira nos emojis dos chats já natalinos.
+    _pede_variar = bool(re.search(r"\bemojis?\b", norm) and re.search(
+        r"\b(variad\w*|varia|variar|repetid\w*|diferentes?|divers\w*)\b", norm))
+    if not re.search(r"\b(chats|canais|servidor|server|tema|nomes)\b", norm) \
+            and "todos" not in norm and not _pede_variar:
         return None
     if re.search(r"\b(como|por ?que|pq|quando|onde|qual)\b", norm):
         return None
@@ -1152,6 +1187,9 @@ def _pedido_tema_natalino(texto):
     if re.search(r"\b(cria|criar|crie)\s+(os\s+|uns\s+|\d+\s+|maximos\s+|todos\s+)?"
                  r"(de\s+)?(chats|canais)\b", norm):
         return None
+    # "limpa os emojis repetidos de natal" é reaplicar variando, não tirar.
+    if _pede_variar and re.search(r"\b(limpa|limpar|varia|variar|troca|trocar)\b", norm):
+        return "aplicar"
     # Restaurar primeiro: "tira o tema natalino", "volta os nomes".
     if re.search(r"\b(tira|tirar|remove|remover|desfaz|desfazer|volta|voltar|"
                  r"restaura|restaurar|apaga|apagar|deleta|deletar|limpa|limpar)\b", norm):
@@ -1159,7 +1197,9 @@ def _pedido_tema_natalino(texto):
     if re.search(r"\b(deixa|deixar|coloca|colocar|faz|fazer|poe|por|bota|"
                  r"botar|aplica|aplicar|ativa|ativar|muda|mudar|renomeia|"
                  r"renomear|organiza|organizar|customiza|enfeita|enfeitar|"
-                 r"decora|decorar|quero)\b", norm):
+                 r"decora|decorar|quero|varia|variar|troca|trocar)\b", norm):
+        return "aplicar"
+    if _pede_variar and "confirm" in norm:
         return "aplicar"
     if re.search(r"\btema\s+(de\s+)?natal", norm):
         return "aplicar"
@@ -1174,76 +1214,167 @@ def _pode_tema_natalino(autor, guild):
             or bool(getattr(autor.guild_permissions, "administrator", False)))
 
 
-def _nome_natalino_canal(nome_atual, tipo="text"):
-    """'🇧🇷┃chat-br' -> '🎄┃chat-br'; já natalino continua igual."""
+def _base_nome_canal(nome_atual):
+    """Nome sem o prefixo de emoji/separador: '🎄┃chat-br' -> 'chat-br',
+    '🎄🎅┃chat-br' -> 'chat-br' (reaplicar limpa emoji repetido/empilhado)."""
     base = re.sub(r"^[^\wÀ-ÿ]+[┃|・·-]*", "", (nome_atual or "").strip()).strip("┃|・·- ")
     if not base:
         base = (nome_atual or "").strip()
     # Desfaz fonte sans anterior pra não empilhar estilo em cima de estilo.
-    base = "".join(
+    return "".join(
         chr(ord(c) - 0x1D5EE + 97) if 0x1D5EE <= ord(c) <= 0x1D607 else
         chr(ord(c) - 0x1D7EC + 48) if 0x1D7EC <= ord(c) <= 0x1D7F5 else c
         for c in base)
-    chave = _normalizar_texto(base).replace("_", "-").replace(" ", "-")
-    emoji = "🎄"
-    for palavras, em in _EMOJIS_NATAL_CANAL:
+
+
+def _prefixo_natalino(nome):
+    """Emoji natalino no começo do nome, ou None. Maior primeiro pra
+    🧑‍🎄/☃️ (com ZWJ/variation selector) casarem inteiros."""
+    for emoji in sorted(_POOL_EMOJIS_NATAL, key=len, reverse=True):
+        if (nome or "").startswith(emoji):
+            return emoji
+    return None
+
+
+def _hash_estavel(texto):
+    """Hash igual em todo restart (hash() do Python muda por processo):
+    o desempate fica estável e reaplicar sem mudança não renomeia nada."""
+    valor = 5381
+    for c in texto:
+        valor = ((valor * 33) ^ ord(c)) & 0xFFFFFFFF
+    return valor
+
+
+def _escolher_emoji_natal(chave, usados=None, anteriores=None, semente=""):
+    """Emoji natalino variado pra um chat: prefere os do assunto, mas
+    ganha o menos usado até ali; nunca igual ao vizinho anterior e
+    evita repetir nos últimos 4. `usados` = {emoji: qtd já aplicada},
+    `anteriores` = emojis dos chats vizinhos já processados, em ordem."""
+    usados = usados or {}
+    anteriores = anteriores or []
+    preferidos = ()
+    for palavras, emojis in _EMOJIS_NATAL_CANAL:
         if any(palavra in chave for palavra in palavras):
-            emoji = em
+            preferidos = emojis
             break
+    recentes = anteriores[-4:]
+    vizinho = anteriores[-1] if anteriores else None
+
+    def pontuacao(emoji):
+        pontos = usados.get(emoji, 0) * 3
+        if preferidos and emoji not in preferidos:
+            pontos += 2
+        if emoji in recentes:
+            pontos += 6
+        return (pontos, _hash_estavel(f"{semente}|{chave}|{emoji}") % 1000)
+
+    candidatos = [e for e in _POOL_EMOJIS_NATAL if e != vizinho]
+    return min(candidatos, key=pontuacao)
+
+
+def _nome_natalino_canal(nome_atual, tipo="text", usados=None,
+                         anteriores=None, semente=""):
+    """'🇧🇷┃chat-br' -> '<emoji variado>┃chat-br'. Reaplicar num nome já
+    natalino troca o emoji pelo variado da vez (limpa os repetidos),
+    sem empilhar prefixo."""
+    base = _base_nome_canal(nome_atual)
+    chave = _normalizar_texto(base).replace("_", "-").replace(" ", "-")
+    emoji = _escolher_emoji_natal(chave, usados, anteriores, semente or chave)
     if tipo == "voice":
         return f"{emoji}┃{base}"[:100]
     return f"{emoji}┃{chave}"[:100]
 
 
 def _canais_tema_natalino(guild):
-    """Chats que o tema renomeia: sem categorias (restaurar categoria
-    pelo backup duplicaria), sem memória/backup e sem tickets abertos."""
-    return [c for c in sorted(guild.channels, key=lambda c: (c.position, c.id))
+    """Chats que o tema renomeia, na ordem visual (categoria, depois
+    posição dentro dela) pra "vizinho" ser quem aparece do lado: sem
+    categorias (restaurar categoria pelo backup duplicaria), sem
+    memória/backup e sem tickets abertos."""
+    def ordem(c):
+        categoria = getattr(c, "category", None)
+        return (getattr(categoria, "position", -1) if categoria else -1,
+                c.position, c.id)
+    return [c for c in sorted(guild.channels, key=ordem)
             if not isinstance(c, discord.CategoryChannel)
             and c.name not in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME)
             and "ticket-" not in c.name]
 
 
 async def _aplicar_tema_natalino(guild, autor, canal_atual=None):
-    """Backup nomeado ANTES; se o backup falhar, não renomeia nada."""
+    """Backup nomeado ANTES; se o backup falhar, não renomeia nada.
+    Reaplicar com o tema já posto limpa os emojis repetidos variando
+    de novo — e o backup dessa vez NÃO vira o de restaurar (senão
+    "tirar o tema" voltaria pros nomes natalinos repetidos, não pros
+    originais): ele se chama "Antes de reaplicar..." e o ponteiro pro
+    backup original de antes do tema é preservado."""
     canais = _canais_tema_natalino(guild)
-    nome_backup = f"Antes do tema natalino — {_agora_br().strftime('%d/%m/%Y %H:%M')}"
+    anterior = config.get("tema_natalino") or {}
+    backup_original = anterior.get("backup")
+    ja_natalinos_antes = sum(1 for c in canais if _prefixo_natalino(c.name))
+    reaplicando = bool(anterior) or (
+        len(canais) >= 3 and ja_natalinos_antes >= len(canais) // 2)
+    agora = _agora_br().strftime('%d/%m/%Y %H:%M')
+    nome_backup = (f"Antes de reaplicar tema natalino (emojis variados) — {agora}"
+                   if reaplicando else f"Antes do tema natalino — {agora}")
     resultado_backup = await _fazer_backup(
         guild, getattr(autor, "display_name", str(autor)), nome_backup)
     if str(resultado_backup).startswith("Não consegui"):
         return ("🎄 Não apliquei o tema natalino: o backup de antes falhou, "
                 "então não mexi em nenhum chat. " + str(resultado_backup))
-    renomeados, ja_natalinos, falhou = 0, 0, []
+    renomeados, ja_certos, falhou = 0, 0, []
+    usados, anteriores = {}, []
     for canal in canais:
-        novo = _nome_natalino_canal(canal.name, str(canal.type))
+        novo = _nome_natalino_canal(canal.name, str(canal.type),
+                                    usados, anteriores, str(canal.id))
+        emoji_novo = _prefixo_natalino(novo)
         if novo == canal.name:
-            ja_natalinos += 1
+            ja_certos += 1
+            anteriores.append(emoji_novo)
+            usados[emoji_novo] = usados.get(emoji_novo, 0) + 1
             continue
         try:
             await canal.edit(name=novo, reason=f"Tema natalino pedido por {autor}")
             renomeados += 1
+            anteriores.append(emoji_novo)
+            usados[emoji_novo] = usados.get(emoji_novo, 0) + 1
             await asyncio.sleep(0.4)
         except Exception as erro:
             falhou.append(f"#{canal.name} ({erro})")
+            # Ficou o nome velho: o vizinho seguinte evita ESSE emoji.
+            emoji_velho = _prefixo_natalino(canal.name)
+            anteriores.append(emoji_velho)
+            if emoji_velho:
+                usados[emoji_velho] = usados.get(emoji_velho, 0) + 1
         if canal_atual is not None and renomeados and renomeados % 25 == 0:
             try:
                 await canal_atual.send(f"🎄 Tema natalino... {renomeados}/{len(canais)} chats ⏳")
             except Exception:
                 pass
-    config["tema_natalino"] = {"backup": nome_backup,
-                                "quando": _agora_br().isoformat(),
-                                "por": getattr(autor, "id", None)}
+    config["tema_natalino"] = {
+        "backup": backup_original if reaplicando else nome_backup,
+        "ultimo_backup": nome_backup,
+        "quando": _agora_br().isoformat(),
+        "por": getattr(autor, "id", None)}
     salvar_json(ARQUIVO_CONFIG, config)
-    partes = [f"🎄🎅 Pronto! Tema natalino aplicado: renomeei **{renomeados} chat(s)** "
-              f"com emoji de Natal."]
-    if ja_natalinos:
-        partes.append(f"{ja_natalinos} já estavam natalinos.")
+    distintos = len({e for e in anteriores if e})
+    if reaplicando:
+        partes = [f"🎄🎅 Pronto! Reapliquei o tema natalino limpando os emojis "
+                  f"repetidos: renomeei **{renomeados} chat(s)** usando "
+                  f"**{distintos} emojis natalinos diferentes**, sem repetir "
+                  f"o mesmo emoji em chats vizinhos."]
+    else:
+        partes = [f"🎄🎅 Pronto! Tema natalino aplicado: renomeei **{renomeados} chat(s)** "
+                  f"com **{distintos} emojis natalinos diferentes**, sem repetir "
+                  f"o mesmo emoji em chats vizinhos."]
+    if ja_certos:
+        partes.append(f"{ja_certos} já estavam com o emoji variado certo.")
     if falhou:
         partes.append("Não consegui mexer nestes (permissão/hierarquia): "
                       + ", ".join(falhou[:10]))
     partes.append(f"Fiz backup antes (**{nome_backup}**, canal privado + área ADM do site) "
                   "e não mexi em categorias, no canal da minha memória, no de backup "
-                  "nem nos tickets. Pra voltar os nomes: `tira o tema natalino confirma`.")
+                  "nem nos tickets. Pra voltar os nomes originais: "
+                  "`tira o tema natalino confirma`.")
     return "\n".join(partes)
 
 
@@ -1251,11 +1382,21 @@ async def _restaurar_tema_natalino(guild, autor, canal_atual=None):
     """Volta SÓ os nomes dos chats do backup 'Antes do tema natalino'
     (não mexe em cargo/tópico/categoria nem apaga nada)."""
     lista = await _listar_backups(guild)
+    # Backup ORIGINAL de antes do tema (guardado ao aplicar), nunca o
+    # de reaplicar — esse já tem nome natalino e voltaria pro repetido.
+    alvo = (config.get("tema_natalino") or {}).get("backup")
     escolhido = None
-    for msg, anexo in reversed(lista):
-        if "antes do tema natalino" in _normalizar_texto(msg.content):
-            escolhido = (msg, anexo)
-            break
+    if alvo:
+        for msg, anexo in reversed(lista):
+            if alvo in msg.content:
+                escolhido = (msg, anexo)
+                break
+    if escolhido is None:
+        for msg, anexo in reversed(lista):
+            conteudo = _normalizar_texto(msg.content)
+            if "antes do tema natalino" in conteudo and "reaplicar" not in conteudo:
+                escolhido = (msg, anexo)
+                break
     if escolhido is None:
         return ("🎄 Não achei o backup **Antes do tema natalino** pra voltar os nomes. "
                 "Vê os backups com `!backups` ou na área ADM do site.")
@@ -1534,8 +1675,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         if "confirm" not in _normalizar_texto(pergunta):
             if tema_natal == "aplicar":
                 qtd = len(_canais_tema_natalino(guild))
-                return (f"⚠️ Isso renomeia **{qtd} chats** com emoji natalino 🎄🎅 "
-                        "(faço backup antes e dá pra voltar os nomes depois). "
+                return (f"⚠️ Isso renomeia **{qtd} chats** com emojis natalinos variados "
+                        "🎄🎅🦌⛄🎁🔔❄️ (um diferente por chat, sem repetir vizinho; "
+                        "faço backup antes e dá pra voltar os nomes depois). "
                         "Se é isso mesmo, manda a mesma frase com **confirma** no fim. "
                         "Ex: `deixa os chats tema natalino confirma`")
             return ("⚠️ Isso volta o nome de todos os chats pro backup de antes "
@@ -7833,7 +7975,7 @@ WIKI_CATEGORIAS = [
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "O bot entra na sua call e fala o texto com a voz configurada (ou pede falando: entra na call e fala oi)", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
-        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM: deixa os chats tema natalino confirma / tira o tema natalino confirma (backup antes, volta os nomes)", "quem": "Staff", "slash": True},
+        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
