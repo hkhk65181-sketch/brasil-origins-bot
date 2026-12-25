@@ -8271,6 +8271,89 @@ async def limpar_desejos_cmd(ctx):
         await ctx.send("Você não possui nenhum desejo salvo para limpar 🙂")
 
 
+
+# --- Painel Persistente da Lista de Desejos dos Players ---------------------
+class AdicionarDesejoModal(discord.ui.Modal, title="✨ Adicionar Desejo"):
+    item = discord.ui.TextInput(
+        label="Qual é o seu desejo?",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: Ter um canal de voz exclusivo, novos eventos...",
+        min_length=3,
+        max_length=200,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        desejo_texto = self.item.value.strip()
+        if not desejo_texto:
+            await interaction.response.send_message("Escreva um desejo válido 🙂", ephemeral=True)
+            return
+        cfg = _cfg_desejos()
+        uid = str(interaction.user.id)
+        lista = cfg.get(uid, [])
+        if len(lista) >= 10:
+            await interaction.response.send_message("Você atingiu o limite de 10 desejos! Limpe alguns antes de adicionar.", ephemeral=True)
+            return
+        lista.append(desejo_texto)
+        cfg[uid] = lista
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(f"Desejo adicionado com sucesso! ✨\n> _{desejo_texto}_", ephemeral=True)
+
+
+class PainelDesejosView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 Meus Desejos", style=discord.ButtonStyle.primary, custom_id="desejos_painel_listar")
+    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_desejos()
+        uid = str(interaction.user.id)
+        lista = cfg.get(uid, [])
+        if not lista:
+            await interaction.response.send_message("Você ainda não possui nenhum desejo salvo 🙂 Use '➕ Novo Desejo'!", ephemeral=True)
+            return
+        linhas = [f"**{i}.** {d}" for i, d in enumerate(lista, 1)]
+        embed = discord.Embed(
+            title=f"✨ Lista de Desejos de {interaction.user.display_name}",
+            description="\n".join(linhas),
+            color=discord.Color.gold(),
+        )
+        embed.set_footer(text=f"Total: {len(lista)}/10 desejos")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Novo Desejo", style=discord.ButtonStyle.success, custom_id="desejos_painel_adicionar")
+    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarDesejoModal())
+
+    @discord.ui.button(label="🧹 Limpar Desejos", style=discord.ButtonStyle.danger, custom_id="desejos_painel_limpar")
+    async def btn_limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_desejos()
+        uid = str(interaction.user.id)
+        if uid in cfg and cfg[uid]:
+            cfg[uid] = []
+            salvar_json(ARQUIVO_CONFIG, config)
+            await interaction.response.send_message("Sua lista de desejos foi limpa com sucesso! 🧹", ephemeral=True)
+        else:
+            await interaction.response.send_message("Você não possui nenhum desejo para limpar 🙂", ephemeral=True)
+
+
+@bot.command(name="painel_desejos")
+async def painel_desejos_cmd(ctx):
+    """!painel_desejos — exibe o painel interativo da Lista de Desejos com botões."""
+    embed = discord.Embed(
+        title="✨ Painel da Lista de Desejos",
+        description=(
+            "Gerencie seus desejos e sugestões para a comunidade diretamente pelos botões abaixo!\n\n"
+            "📜 **Meus Desejos** — Veja seus desejos salvos\n"
+            "➕ **Novo Desejo** — Adicione um novo desejo (máx. 10)\n"
+            "🧹 **Limpar Desejos** — Apague todos os seus desejos salvos"
+        ),
+        color=discord.Color.gold(),
+    )
+    embed.set_footer(text="Brasil Origins — Lista de Desejos")
+    await ctx.send(embed=embed, view=PainelDesejosView())
+
+
 # --- Painel Persistente de Regras do Bot ------------------------------------
 class AdicionarRegraModal(discord.ui.Modal, title="🚫 Nova Regra do Bot"):
     texto = discord.ui.TextInput(
@@ -9157,6 +9240,8 @@ async def on_ready():
         bot.add_view(PainelRegrasView())
 
         bot.add_view(PainelMetasView())
+
+        bot.add_view(PainelDesejosView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
