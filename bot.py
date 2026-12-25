@@ -6131,7 +6131,7 @@ async def _ultron_chamar_gemini(prompt, partes):
                 ultimo=erro
                 print(f"Ultron Gemini {modelo_nome} (chave {volta+1}) falhou: {erro}")
                 if "429" in str(erro) or "quota" in str(erro).lower() or "rate" in str(erro).lower():
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(min(60, 15 * (volta + 1)))  # backoff, nao martela
                     break  # troca de chave, nao insiste nesta
     raise ValueError(f"Gemini nao respondeu (todas as chaves/modelos): {ultimo}")
 
@@ -6298,14 +6298,14 @@ async def _loop_ultron():
     if not ULTRON_SECRET:
         print("Ultron desligado: falta ULTRON_BOT_SECRET no Railway.")
         return
-    print("Ultron TURBO ligado: fila continua 24h (poll curto, pausa em erro).")
+    print("Ultron TURBO ligado: fila continua 24h, 1 por vez (poll curto, pausa em erro/rate limit).")
     espera=20; erros=0
     while True:
         try:
             await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/heartbeat", {"hash": _ultron_hash_fonte()})
             dados = await asyncio.to_thread(_ultron_http, "GET", "/api/ultron/fila")
             job = dados.get("job"); memoria = dados.get("memoria")
-            erros=0; espera=20 if job else 30
+            erros=0; espera=20 if job else (10 if (dados.get('turbo') or {}).get('intervaloMinutos', 20) <= 1 else 30)
             if job:
                 if job.get("status") == "aprovado":
                     await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar", {"id": job["id"]})
