@@ -8368,6 +8368,124 @@ class PainelRegrasView(discord.ui.View):
         await interaction.response.send_modal(RemoverRegraModal())
 
 
+# --- Sistema de Dicas Automáticas Periódicas do Servidor (!dicas_auto) ---
+_DICAS_ORIGINS = [
+    "💡 **Dica Origins:** Use `!daily` todo dia para resgatar suas moedas gratuitas e evoluir na economia!",
+    "💡 **Dica Origins:** Para conectar no servidor Minecraft, o IP é `jogar.brasilorigins.com` (porta padrão Bedrock `19132`). Digite `!ip` para detalhes.",
+    "💡 **Dica Origins:** Precisa de suporte ou parceria? Digite `!ticket` ou abra o painel no chat para conversar com a staff.",
+    "💡 **Dica Origins:** Quer ver seus dados e nível? Digite `!perfil` ou `!rank` para acompanhar suas estatísticas no servidor.",
+    "💡 **Dica Origins:** Não esqueça de conferir a wiki de comandos digitando `!wiki` ou `/wiki` para aprender tudo que o bot faz.",
+    "💡 **Dica Origins:** Você pode salvar anotações pessoais com `!anotar <texto>` e consultar quando quiser com `!anotacoes`!",
+    "💡 **Dica Origins:** Mantenha o servidor seguro e respeite os membros. Confira as regras com `!regras`.",
+    "💡 **Dica Origins:** Confira o ranking dos mais ricos do servidor com `!ranking` ou em linguagem natural chamando 'top rico'.",
+]
+
+def _cfg_dicas_auto():
+    cfg = config.get("dicas_auto")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["dicas_auto"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", None)
+    cfg.setdefault("intervalo_minutos", 120)
+    cfg.setdefault("ultimo_envio", 0.0)
+    cfg.setdefault("indice_dica", 0)
+    return cfg
+
+async def _loop_dicas_auto():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_dicas_auto()
+            if cfg.get("ativo"):
+                agora = time.time()
+                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 120))) * 60
+                if agora - float(cfg.get("ultimo_envio", 0.0)) >= intervalo_sec:
+                    canal = None
+                    cid = cfg.get("canal_id")
+                    if cid:
+                        canal = bot.get_channel(int(cid))
+                    if canal is None:
+                        cid_setup = config.get("canal_setup_id") or config.get("welcome_canal_id")
+                        if cid_setup:
+                            canal = bot.get_channel(int(cid_setup))
+                    if canal is None:
+                        guild = bot.get_guild(GUILD_OFICIAL_ID)
+                        if guild:
+                            canal = discord.utils.get(guild.text_channels, name="chat-br") or discord.utils.get(guild.text_channels, name="geral")
+                    
+                    if canal and hasattr(canal, "send"):
+                        idx = int(cfg.get("indice_dica", 0)) % len(_DICAS_ORIGINS)
+                        dica_texto = _DICAS_ORIGINS[idx]
+                        cfg["indice_dica"] = (idx + 1) % len(_DICAS_ORIGINS)
+                        cfg["ultimo_envio"] = agora
+                        salvar_json(ARQUIVO_CONFIG, config)
+                        await canal.send(
+                            dica_texto,
+                            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
+                        )
+        except Exception as erro:
+            print(f"Erro no loop de dicas auto: {erro}")
+        await asyncio.sleep(60)
+
+@bot.command(name="dicas_auto")
+@commands.has_permissions(manage_guild=True)
+async def dicas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
+    """!dicas_auto [on|off|canal #canal|intervalo <min>|agora|status] — Dicas periódicas úteis (só staff)."""
+    cfg = _cfg_dicas_auto()
+    sub = acao.strip().lower()
+    p = param.strip()
+
+    if sub in ("on", "ligar", "ativar"):
+        cfg["ativo"] = True
+        if ctx.channel and not cfg.get("canal_id"):
+            cfg["canal_id"] = ctx.channel.id
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"💡 Dicas automáticas **LIGADAS**! Canal: <#{cfg.get('canal_id')}> | Intervalo: {cfg.get('intervalo_minutos')}min.")
+    elif sub in ("off", "desligar", "desativar"):
+        cfg["ativo"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("💡 Dicas automáticas **DESLIGADAS**.")
+    elif sub == "canal":
+        if ctx.message.channel_mentions:
+            c = ctx.message.channel_mentions[0]
+            cfg["canal_id"] = c.id
+            salvar_json(ARQUIVO_CONFIG, config)
+            await ctx.send(f"💡 Canal das dicas automáticas definido para {c.mention}!")
+        else:
+            await ctx.send("Marca um canal válido, ex: `!dicas_auto canal #geral` 🙂")
+    elif sub in ("intervalo", "tempo"):
+        num = re.search(r"\d+", p)
+        if num:
+            minutos = max(15, int(num.group(0)))
+            cfg["intervalo_minutos"] = minutos
+            salvar_json(ARQUIVO_CONFIG, config)
+            await ctx.send(f"💡 Intervalo das dicas ajustado para **{minutos} minutos**!")
+        else:
+            await ctx.send("Informa os minutos (mínimo 15), ex: `!dicas_auto intervalo 60` 🙂")
+    elif sub in ("agora", "enviar", "disparar"):
+        idx = int(cfg.get("indice_dica", 0)) % len(_DICAS_ORIGINS)
+        dica_texto = _DICAS_ORIGINS[idx]
+        cfg["indice_dica"] = (idx + 1) % len(_DICAS_ORIGINS)
+        cfg["ultimo_envio"] = time.time()
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(
+            dica_texto,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
+        )
+    else:
+        st = "LIGADO" if cfg.get("ativo") else "DESLIGADO"
+        cid = cfg.get("canal_id")
+        canal_str = f"<#{cid}>" if cid else "Não definido (usa o padrão)"
+        await ctx.send(
+            f"💡 **Sistema de Dicas Automáticas**\n"
+            f"• Status: **{st}**\n"
+            f"• Canal: {canal_str}\n"
+            f"• Intervalo: **{cfg.get('intervalo_minutos')} minutos**\n"
+            f"\n*Comandos:* `!dicas_auto on`, `!dicas_auto off`, `!dicas_auto canal #chat`, `!dicas_auto intervalo <min>`, `!dicas_auto agora`"
+        )
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -8375,6 +8493,10 @@ async def on_ready():
     if not getattr(bot, "_loop_lembretes_auto_iniciado", False):
         bot._loop_lembretes_auto_iniciado = True
         bot.loop.create_task(_loop_lembretes_auto())
+
+    if not getattr(bot, "_loop_dicas_auto_iniciado", False):
+        bot._loop_dicas_auto_iniciado = True
+        bot.loop.create_task(_loop_dicas_auto())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
