@@ -7134,9 +7134,88 @@ async def comando_ultron(ctx, *, pedido: str = ""):
     Oculto (fora da wiki/ajuda), confirmacao so no DM, sem ping/anuncio."""
     await _tratar_pedido_ultron(ctx.message, (pedido or "").strip())
 
+def _cfg_dicas_auto():
+    cfg = config.get("dicas_auto")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["dicas_auto"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", 0)
+    cfg.setdefault("ultimo_envio", 0.0)
+    cfg.setdefault("intervalo_horas", 4)
+    return cfg
+
+
+def _salvar_dicas_auto():
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+DICAS_AUTO_LISTA = [
+    "💡 **Dica Origins:** Use `!ip` para consultar o IP e a porta oficial do servidor!",
+    "📖 **Dica Origins:** Use `!wiki` para ver o guia completo de comandos e sistemas do bot.",
+    "💰 **Dica Origins:** Use `!daily` todos os dias para resgatar suas moedas da economia!",
+    "🌐 **Dica Origins:** Use `!site` para acessar a nossa comunidade oficial e novidades.",
+    "📱 **Dica Origins:** Use `!app` para conferir como conectar no servidor pelo celular."
+]
+
+
+async def _loop_dicas_auto():
+    await bot.wait_until_ready()
+    import random
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_dicas_auto()
+            if cfg.get("ativo") and cfg.get("canal_id"):
+                agora = time.time()
+                intervalo_sec = int(cfg.get("intervalo_horas", 4)) * 3600
+                if agora - float(cfg.get("ultimo_envio", 0.0)) >= intervalo_sec:
+                    canal = bot.get_channel(int(cfg["canal_id"]))
+                    if canal is not None and hasattr(canal, "send"):
+                        dica = random.choice(DICAS_AUTO_LISTA)
+                        await canal.send(dica, allowed_mentions=discord.AllowedMentions.none())
+                        cfg["ultimo_envio"] = agora
+                        _salvar_dicas_auto()
+        except Exception as erro:
+            print(f"Erro no loop de dicas_auto: {erro}")
+        await asyncio.sleep(60)
+
+
+@bot.command(name="dicas_auto")
+@commands.has_permissions(manage_guild=True)
+async def dicas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
+    """!dicas_auto on|off|canal [#canal] — Configura avisos periodicos de dicas uteis no servidor."""
+    cfg = _cfg_dicas_auto()
+    sub = acao.strip().lower()
+    if sub == "on":
+        if not cfg.get("canal_id") and ctx.channel:
+            cfg["canal_id"] = ctx.channel.id
+        cfg["ativo"] = True
+        _salvar_dicas_auto()
+        canal_m = f"<#{cfg['canal_id']}>" if cfg.get("canal_id") else "nenhum"
+        await ctx.send(f"💡 Avisos de dicas automáticas **ligados**! Canal atual: {canal_m}")
+    elif sub == "off":
+        cfg["ativo"] = False
+        _salvar_dicas_auto()
+        await ctx.send("💡 Avisos de dicas automáticas **desligados**.")
+    elif sub in ("canal", "setcanal"):
+        canal = ctx.message.channel_mentions[0] if ctx.message.channel_mentions else ctx.channel
+        cfg["canal_id"] = canal.id
+        _salvar_dicas_auto()
+        await ctx.send(f"💡 Canal de dicas automáticas definido para {canal.mention}!")
+    else:
+        st = "ligado" if cfg.get("ativo") else "desligado"
+        cid = cfg.get("canal_id")
+        cm = f"<#{cid}>" if cid else "não configurado"
+        await ctx.send(f"💡 **Status Dicas Automáticas:** {st} | Canal: {cm}\nUso: `!dicas_auto on`, `!dicas_auto off` ou `!dicas_auto canal #canal`")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    if not getattr(bot, "_loop_dicas_auto_iniciado", False):
+        bot._loop_dicas_auto_iniciado = True
+        bot.loop.create_task(_loop_dicas_auto())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
