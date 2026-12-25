@@ -6467,6 +6467,65 @@ class PainelAprendizadosView(discord.ui.View):
         )
         await interaction.response.send_message(texto, ephemeral=True)
 
+# --- Sistema de Enquetes Rápida (Ultron Auto-Update) ---------------------
+def _cfg_enquetes():
+    cfg = config.get("enquetes")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["enquetes"] = cfg
+    cfg.setdefault("total_criadas", 0)
+    return cfg
+
+
+@bot.command(name="enquete")
+async def enquete_cmd(ctx, *, texto: str = ""):
+    """!enquete <pergunta> | <opcao 1> | <opcao 2>... - cria uma votação com reações."""
+    texto = texto.strip()
+    if not texto:
+        await ctx.send("📊 **Como usar o comando de enquete:**\n• `!enquete Você gosta de jogar no servidor?` (Votação Sim/Não)\n• `!enquete Qual o melhor minério? | Diamante | Netherite | Ferro` (Até 10 opções)")
+        return
+    partes = [p.strip() for p in texto.split("|") if p.strip()]
+    emojis = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+    if len(partes) == 1:
+        pergunta = partes[0]
+        embed = discord.Embed(
+            title="📊 Enquete",
+            description=f"**{pergunta}**\n\n✅ Sim\n❌ Não",
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text=f"Criada por {ctx.author.display_name} • Reaja abaixo para votar!")
+        msg = await ctx.send(embed=embed)
+        try:
+            await msg.add_reaction("✅")
+            await msg.add_reaction("❌")
+        except Exception:
+            pass
+    else:
+        pergunta = partes[0]
+        opcoes = partes[1:11]
+        if len(opcoes) < 2:
+            await ctx.send("Coloque pelo menos 2 opções separadas por `|` 🙂")
+            return
+        desc = [f"**{pergunta}**\n"]
+        for idx, op in enumerate(opcoes):
+            desc.append(f"{emojis[idx]} {op}")
+        embed = discord.Embed(
+            title="📊 Enquete",
+            description="\n".join(desc),
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text=f"Criada por {ctx.author.display_name} • Reaja para votar!")
+        msg = await ctx.send(embed=embed)
+        for idx in range(len(opcoes)):
+            try:
+                await msg.add_reaction(emojis[idx])
+            except Exception:
+                pass
+    cfg = _cfg_enquetes()
+    cfg["total_criadas"] = int(cfg.get("total_criadas", 0)) + 1
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
