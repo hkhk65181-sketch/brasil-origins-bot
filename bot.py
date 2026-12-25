@@ -7134,207 +7134,70 @@ async def comando_ultron(ctx, *, pedido: str = ""):
     Oculto (fora da wiki/ajuda), confirmacao so no DM, sem ping/anuncio."""
     await _tratar_pedido_ultron(ctx.message, (pedido or "").strip())
 
-def _cfg_dicas_auto():
-    cfg = config.get("dicas_auto")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["dicas_auto"] = cfg
-    cfg.setdefault("ativo", False)
-    cfg.setdefault("canal_id", 0)
-    cfg.setdefault("ultimo_envio", 0.0)
-    cfg.setdefault("intervalo_horas", 4)
-    return cfg
 
-
-def _salvar_dicas_auto():
-    salvar_json(ARQUIVO_CONFIG, config)
-
-
-DICAS_AUTO_LISTA = [
-    "💡 **Dica Origins:** Use `!ip` para consultar o IP e a porta oficial do servidor!",
-    "📖 **Dica Origins:** Use `!wiki` para ver o guia completo de comandos e sistemas do bot.",
-    "💰 **Dica Origins:** Use `!daily` todos os dias para resgatar suas moedas da economia!",
-    "🌐 **Dica Origins:** Use `!site` para acessar a nossa comunidade oficial e novidades.",
-    "📱 **Dica Origins:** Use `!app` para conferir como conectar no servidor pelo celular."
-]
-
-
-async def _loop_dicas_auto():
-    await bot.wait_until_ready()
-    import random
-    while not bot.is_closed():
+async def _executar_job_backup(job):
+    """Restauracao pedida na area ADM do site (confirmada la)."""
+    jid = job.get("id")
+    try:
+        claim = await asyncio.to_thread(_backup_http, "POST", "/api/backup/job-reivindicar", {"id": jid})
+    except Exception:
+        return
+    try:
+        meta = claim.get("backup") or {}
+        guild = bot.get_guild(int(meta.get("servidorId") or job.get("servidorId") or 0))
+        if guild is None:
+            raise RuntimeError("servidor do backup nao encontrado")
+        if str(guild.id) != str(meta.get("servidorId") or ""):
+            raise RuntimeError("backup de outro servidor")
+        partes = []
+        for n in range(int(claim.get("chunks") or 0)):
+            partes.append(await asyncio.to_thread(
+                _backup_http, "GET", f"/api/backup/chunk?id={meta['id']}&n={n}"))
+        bruto = b"".join(partes)
+        import gzip, hashlib
+        if meta.get("sha256") and hashlib.sha256(bruto).hexdigest() != meta["sha256"]:
+            raise RuntimeError("backup corrompido (hash)")
+        dados = json.loads(gzip.decompress(bruto).decode("utf-8"))
+        if not isinstance(dados, dict) or not isinstance(dados.get("canais"), list) \
+                or not isinstance(dados.get("cargos"), list):
+            raise RuntimeError("backup invalido")
+        if str((dados.get("servidor") or {}).get("id") or "") != str(guild.id):
+            raise RuntimeError("backup de outro servidor")
+        resultado = await _restaurar_backup_dados(guild, dados, meta.get("nome") or "selecionado")
+        await asyncio.to_thread(_backup_http, "POST", "/api/backup/job-status",
+                                {"id": jid, "status": "concluido", "resultado": resultado[:500]})
+    except Exception as erro:
         try:
-            cfg = _cfg_dicas_auto()
-            if cfg.get("ativo") and cfg.get("canal_id"):
-                agora = time.time()
-                intervalo_sec = int(cfg.get("intervalo_horas", 4)) * 3600
-                if agora - float(cfg.get("ultimo_envio", 0.0)) >= intervalo_sec:
-                    canal = bot.get_channel(int(cfg["canal_id"]))
-                    if canal is not None and hasattr(canal, "send"):
-                        dica = random.choice(DICAS_AUTO_LISTA)
-                        await canal.send(dica, allowed_mentions=discord.AllowedMentions.none())
-                        cfg["ultimo_envio"] = agora
-                        _salvar_dicas_auto()
-        except Exception as erro:
-            print(f"Erro no loop de dicas_auto: {erro}")
-        await asyncio.sleep(60)
+            await asyncio.to_thread(_backup_http, "POST", "/api/backup/job-status",
+                                    {"id": jid, "status": "erro", "erro": str(erro)[:500]})
+        except Exception:
+            pass
 
 
-@bot.command(name="dicas_auto")
-@commands.has_permissions(manage_guild=True)
-async def dicas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
-    """!dicas_auto on|off|canal [#canal] — Configura avisos periodicos de dicas uteis no servidor."""
-    cfg = _cfg_dicas_auto()
-    sub = acao.strip().lower()
-    if sub == "on":
-        if not cfg.get("canal_id") and ctx.channel:
-            cfg["canal_id"] = ctx.channel.id
-        cfg["ativo"] = True
-        _salvar_dicas_auto()
-        canal_m = f"<#{cfg['canal_id']}>" if cfg.get("canal_id") else "nenhum"
-        await ctx.send(f"💡 Avisos de dicas automáticas **ligados**! Canal atual: {canal_m}")
-    elif sub == "off":
-        cfg["ativo"] = False
-        _salvar_dicas_auto()
-        await ctx.send("💡 Avisos de dicas automáticas **desligados**.")
-    elif sub in ("canal", "setcanal"):
-        canal = ctx.message.channel_mentions[0] if ctx.message.channel_mentions else ctx.channel
-        cfg["canal_id"] = canal.id
-        _salvar_dicas_auto()
-        await ctx.send(f"💡 Canal de dicas automáticas definido para {canal.mention}!")
-    else:
-        st = "ligado" if cfg.get("ativo") else "desligado"
-        cid = cfg.get("canal_id")
-        cm = f"<#{cid}>" if cid else "não configurado"
-        await ctx.send(f"💡 **Status Dicas Automáticas:** {st} | Canal: {cm}\nUso: `!dicas_auto on`, `!dicas_auto off` ou `!dicas_auto canal #canal`")
-
-
-# --- Sistema de Metas Pessoais dos Players -----------------------------------
-def _cfg_metas():
-    cfg = config.get("metas_players")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["metas_players"] = cfg
-    return cfg
-
-def _salvar_metas():
-    config["metas_players"] = _cfg_metas()
-    salvar_json(ARQUIVO_CONFIG, config)
-
-class PainelMetaView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="✅ Concluir Meta", style=discord.ButtonStyle.success, custom_id="meta_player_concluir")
-    async def concluir(self, interaction: discord.Interaction, button: discord.ui.Button):
-        uid = str(interaction.user.id)
-        cfg = _cfg_metas()
-        if uid not in cfg or not cfg[uid].get("descricao"):
-            await interaction.response.send_message("Você não tem nenhuma meta definida no momento! Use `!meta definir <sua meta>`.", ephemeral=True)
-            return
-        cfg[uid]["concluida"] = True
-        _salvar_metas()
-        await interaction.response.send_message(f"🎉 **Parabéns!** Você marcou a meta **\"{cfg[uid]['descricao']}\"** como concluída!", ephemeral=True)
-
-    @discord.ui.button(label="🗑️ Apagar Meta", style=discord.ButtonStyle.danger, custom_id="meta_player_apagar")
-    async def apagar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        uid = str(interaction.user.id)
-        cfg = _cfg_metas()
-        if uid not in cfg:
-            await interaction.response.send_message("Você não tem nenhuma meta para apagar.", ephemeral=True)
-            return
-        cfg.pop(uid, None)
-        _salvar_metas()
-        await interaction.response.send_message("🗑️ Sua meta foi removida com sucesso!", ephemeral=True)
-
-
-@bot.command(name="meta")
-async def meta_cmd(ctx, acao: str = None, *, texto: str = ""):
-    """!meta — Sistema de metas pessoais dos players."""
-    cfg = _cfg_metas()
-    uid = str(ctx.author.id)
-
-    if acao is not None and acao.lower() in ("definir", "criar", "set"):
-        desc = texto.strip()
-        if not desc:
-            await ctx.send("❓ Digite a sua meta. Exemplo: `!meta definir Juntar 5000 Coins`")
-            return
-        if len(desc) > 200:
-            await ctx.send("⚠️ A descrição da meta deve ter no máximo 200 caracteres.")
-            return
-        cfg[uid] = {
-            "descricao": desc,
-            "criada_em": datetime.datetime.now().strftime("%d/%m/%Y"),
-            "concluida": False
-        }
-        _salvar_metas()
-        embed = discord.Embed(
-            title="🎯 Meta Pessoal Definida!",
-            description=f"**Meta:** {desc}\n**Status:** ⏳ Em andamento",
-            color=discord.Color.blue()
-        )
-        embed.set_footer(text="Use !meta para visualizar ou os botões para gerenciar.")
-        await ctx.send(embed=embed, view=PainelMetaView())
+async def _loop_backups_site():
+    if not ULTRON_SECRET:
         return
-
-    if acao is not None and acao.lower() in ("concluir", "fechar", "done"):
-        if uid not in cfg or not cfg[uid].get("descricao"):
-            await ctx.send("Você não tem nenhuma meta definida no momento! Use `!meta definir <sua meta>`.")
-            return
-        cfg[uid]["concluida"] = True
-        _salvar_metas()
-        await ctx.send(f"🎉 **Parabéns {ctx.author.mention}!** Você concluiu a meta: **{cfg[uid]['descricao']}**!")
-        return
-
-    if acao is not None and acao.lower() in ("apagar", "remover", "limpar", "delete"):
-        if uid not in cfg:
-            await ctx.send("Você não tem nenhuma meta salva.")
-            return
-        cfg.pop(uid, None)
-        _salvar_metas()
-        await ctx.send("🗑️ Sua meta foi removida com sucesso!")
-        return
-
-    if uid in cfg and cfg[uid].get("descricao"):
-        dados = cfg[uid]
-        status = "✅ Concluída" if dados.get("concluida") else "⏳ Em andamento"
-        color = discord.Color.green() if dados.get("concluida") else discord.Color.gold()
-        embed = discord.Embed(
-            title=f"🎯 Meta Pessoal — {ctx.author.display_name}",
-            description=f"**Objetivo:** {dados['descricao']}\n**Criada em:** {dados.get('criada_em', 'Desconhecido')}\n**Status:** {status}",
-            color=color
-        )
-        embed.set_footer(text="Para alterar, use: !meta definir <nova meta>")
-        await ctx.send(embed=embed, view=PainelMetaView())
-    else:
-        if acao is not None:
-            desc = f"{acao} {texto}".strip()
-            if len(desc) > 200:
-                await ctx.send("⚠️ A descrição da meta deve ter no máximo 200 caracteres.")
-                return
-            cfg[uid] = {
-                "descricao": desc,
-                "criada_em": datetime.datetime.now().strftime("%d/%m/%Y"),
-                "concluida": False
-            }
-            _salvar_metas()
-            embed = discord.Embed(
-                title="🎯 Meta Pessoal Definida!",
-                description=f"**Meta:** {desc}\n**Status:** ⏳ Em andamento",
-                color=discord.Color.blue()
-            )
-            await ctx.send(embed=embed, view=PainelMetaView())
-        else:
-            await ctx.send("🎯 **Sistema de Metas Pessoais**\nVocê ainda não tem uma meta definida!\nUso: `!meta definir <sua meta>` (ex: `!meta definir Juntar 5000 Coins`)")
+    rodando = set()
+    while True:
+        try:
+            dados = await asyncio.to_thread(_backup_http, "GET", "/api/backup/jobs")
+            for job in dados.get("jobs") or []:
+                if job.get("id") and job["id"] not in rodando:
+                    rodando.add(job["id"])
+                    async def _rodar(j=job):
+                        try:
+                            await _executar_job_backup(j)
+                        finally:
+                            rodando.discard(j["id"])
+                    asyncio.create_task(_rodar())
+        except Exception:
+            pass
+        await asyncio.sleep(15)
 
 
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
-
-    if not getattr(bot, "_loop_dicas_auto_iniciado", False):
-        bot._loop_dicas_auto_iniciado = True
-        bot.loop.create_task(_loop_dicas_auto())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -7364,15 +7227,15 @@ async def on_ready():
         bot.add_view(PainelSetupView())
         bot.add_view(ConfigurarTicketView())
         bot.add_view(PainelFormularioView())
-        bot.add_view(PainelRegrasView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
-
-        bot.add_view(PainelMetaView())
     if not getattr(bot, "_loop_ultron_iniciado", False):
         bot._loop_ultron_iniciado = True
         asyncio.create_task(_loop_ultron())
+    if not getattr(bot, "_loop_backups_site_iniciado", False):
+        bot._loop_backups_site_iniciado = True
+        asyncio.create_task(_loop_backups_site())
     if not getattr(bot, "_loop_formularios_iniciado", False):
         bot._loop_formularios_iniciado = True
         asyncio.create_task(_loop_formularios_staff())
@@ -7608,7 +7471,7 @@ _ACENTOS = str.maketrans(
 WIKI_CATEGORIAS = [
     ("geral", "📖 Geral", [
         {"nome": "ajuda", "uso": "!ajuda (lista completa em /wiki)", "desc": "Mostra a lista de comandos", "quem": "Todo mundo", "slash": False},
-        {"nome": "wiki", "uso": "!wiki [categoria ou comando] | /wiki", "desc": "Wiki interativa do bot: navegue pelas categorias de comandos ou veja a explicação detalhada, sintaxe e quem pode usar um comando específico", "quem": "Todo mundo", "slash": True},
+        {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
     ]),
     ("servidor", "🎮 Servidor", [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
@@ -7635,10 +7498,6 @@ WIKI_CATEGORIAS = [
         {"nome": "aprendizado", "uso": "!aprendizado on|off", "desc": "Liga ou desliga o aprendizado do bot", "quem": "Staff", "slash": True},
         {"nome": "aprendizados", "uso": "!aprendizados", "desc": "Lista o que o bot aprendeu com o pessoal", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": True},
-
-        {"nome": "compactar_aprendizados", "uso": "!compactar_aprendizados [limite]", "desc": "Compacta aprendizados antigos e remove duplicados com teto", "quem": "Staff", "slash": False},
-
-        {"nome": "otimizar_memorias", "uso": "!otimizar_memorias [limite]", "desc": "Compacta memórias salvas, remove duplicadas e aplica teto", "quem": "Staff", "slash": False},
         {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
         {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
@@ -7733,8 +7592,6 @@ WIKI_CATEGORIAS = [
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
         {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": True},
-
-        {"nome": "meta", "uso": "!meta [definir/concluir/apagar] [texto]", "desc": "Define, visualiza ou conclui sua meta pessoal no servidor", "quem": "Todos", "slash": False},
     ]),
 ]
 
@@ -8739,99 +8596,6 @@ async def esquecer_aprendizado_cmd(ctx, numero: int = 0):
     removido = fatos.pop(numero - 1)
     salvar_aprendizado()
     await ctx.send(f"Esqueci o aprendizado #{numero} ✅\n> {removido.get('texto', '')}")
-
-
-
-def _compactar_aprendizados_sistema(limite_max=50):
-    """Compacta a lista de fatos aprendidos para nao lotar o banco nem o contexto.
-    Remove duplicatas e mantem no maximo limite_max itens mais recentes."""
-    if not isinstance(aprendizado, dict):
-        return 0, 0
-    fatos = aprendizado.get("fatos")
-    if not isinstance(fatos, list):
-        aprendizado["fatos"] = []
-        return 0, 0
-    total_antes = len(fatos)
-    vistos = set()
-    unicos = []
-    for item in fatos:
-        if isinstance(item, dict):
-            texto = str(item.get("texto") or "").strip()
-        elif isinstance(item, str):
-            texto = item.strip()
-            item = {"texto": texto}
-        else:
-            continue
-        if not texto:
-            continue
-        chave = _normalizar_texto(texto)
-        if chave not in vistos:
-            vistos.add(chave)
-            unicos.append(item)
-    if len(unicos) > limite_max:
-        unicos = unicos[-limite_max:]
-    aprendizado["fatos"] = unicos
-    if total_antes != len(unicos):
-        salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
-    return total_antes, len(unicos)
-
-
-@bot.command(name="compactar_aprendizados")
-@commands.has_permissions(manage_guild=True)
-async def compactar_aprendizados_cmd(ctx, limite: int = 50):
-    """!compactar_aprendizados [limite] — compacta aprendizados antigos e remove duplicados (só staff)."""
-    limite_seguro = max(10, min(limite, 100))
-    antes, depois = _compactar_aprendizados_sistema(limite_seguro)
-    removidos = antes - depois
-    if removidos <= 0:
-        await ctx.send(f"🧠 Aprendizados já estão otimizados! Total atual: **{depois}** (teto: {limite_seguro}).")
-    else:
-        await ctx.send(f"🧹 Compactação concluída: **{removidos}** aprendidos antigos/duplicados limpos. Total atual: **{depois}** (teto: {limite_seguro}) ✅")
-
-
-
-def _otimizar_memorias_sistema(limite_max=50):
-    """Compacta a lista de memórias salvas, remove duplicadas e aplica teto seguro."""
-    global memorias
-    if not isinstance(memorias, list):
-        return 0, 0, 0
-    total_antes = len(memorias)
-    unicos = []
-    textos_vistos = set()
-    for item in memorias:
-        if isinstance(item, dict):
-            txt = str(item.get("texto") or "").strip()
-        elif isinstance(item, str):
-            txt = item.strip()
-            item = {"texto": txt}
-        else:
-            continue
-        if not txt:
-            continue
-        chave = txt.lower()
-        if chave not in textos_vistos:
-            textos_vistos.add(chave)
-            unicos.append(item)
-    duplicados = total_antes - len(unicos)
-    if len(unicos) > limite_max:
-        unicos = unicos[-limite_max:]
-    memorias[:] = unicos
-    if total_antes != len(memorias):
-        salvar_json(ARQUIVO_MEMORIAS, memorias)
-    return total_antes, len(memorias), duplicados
-
-
-@bot.command(name="otimizar_memorias")
-@commands.has_permissions(manage_guild=True)
-async def otimizar_memorias_cmd(ctx, limite: int = 50):
-    """!otimizar_memorias [limite] — otimiza e compacta memórias salvas removendo duplicadas com teto (só staff)."""
-    limite_seguro = max(10, min(limite, 200))
-    antes, depois, duplicados = _otimizar_memorias_sistema(limite_seguro)
-    removidos = antes - depois
-    if removidos <= 0:
-        await ctx.send(f"💾 Memórias salvas já estão otimizadas! Total atual: **{depois}** (teto: {limite_seguro}).")
-    else:
-        await ctx.send(f"🧹 Otimização de memórias concluída! **{removidos}** memórias limpas ({duplicados} duplicadas/inválidas). Total atual: **{depois}** (teto: {limite_seguro}) ✅")
 
 
 @bot.command(name="audit")
@@ -10474,113 +10238,22 @@ async def proibir_cmd(ctx, *, texto: str = ""):
     """!proibir <coisa> — salva uma regra "não faça isso" (só staff)."""
     texto = texto.strip()
     if not texto:
-        await ctx.send("🚫 **Como usar:** `!proibir <regra>`\n*Exemplo:* `!proibir agendar pings para @everyone`")
+        await ctx.send("Escreve o que não pode fazer, ex: `!proibir agendar ping`")
         return
-    num = salvar_regra(texto, ctx.author.display_name)
-    if num:
-        embed = discord.Embed(
-            title="🚫 Nova Regra de Restrição Adicionada",
-            description=f"**Regra #{num}:** _{texto}_\n\n📌 *Anotado com sucesso! Não farei mais isso.*",
-            color=discord.Color.red()
-        )
-        embed.set_footer(text=f"Registrado por {ctx.author.display_name}")
-        await ctx.send(embed=embed)
+    if salvar_regra(texto, ctx.author.display_name):
+        await ctx.send(f"Anotado, não vou mais fazer isso: _{texto}_ ✅")
     else:
-        await ctx.send("⚠️ Essa regra já está cadastrada ou o limite máximo de regras foi atingido 🙂")
-
-
-class AdicionarRegraModal(discord.ui.Modal, title="➕ Adicionar Regra ao Bot"):
-    texto = discord.ui.TextInput(
-        label="Regra (o que o bot NÃO pode fazer)",
-        style=discord.TextStyle.paragraph,
-        placeholder="Ex: não agendar pings para @everyone",
-        min_length=3, max_length=300, required=True
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        perms = getattr(interaction.user, "guild_permissions", None)
-        if not (interaction.user and perms and perms.manage_guild):
-            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode adicionar regras 🙂", ephemeral=True)
-            return
-        regra_texto = self.texto.value.strip()
-        num = salvar_regra(regra_texto, interaction.user.display_name)
-        if num:
-            await interaction.response.send_message(f"Regra #{num} adicionada com sucesso! ✅\n_{regra_texto}_", ephemeral=True)
-        else:
-            await interaction.response.send_message("Essa regra já existe ou a lista de regras está cheia 🙂", ephemeral=True)
-
-
-class RemoverRegraModal(discord.ui.Modal, title="🗑️ Remover Regra do Bot"):
-    numero = discord.ui.TextInput(
-        label="Número da Regra",
-        style=discord.TextStyle.short,
-        placeholder="Ex: 1",
-        min_length=1, max_length=5, required=True
-    )
-
-    async def on_submit(self, interaction: discord.Interaction):
-        perms = getattr(interaction.user, "guild_permissions", None)
-        if not (interaction.user and perms and perms.manage_guild):
-            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode remover regras 🙂", ephemeral=True)
-            return
-        try:
-            idx = int(self.numero.value.strip()) - 1
-            if 0 <= idx < len(lista_regras):
-                removida = lista_regras.pop(idx)
-                salvar_json(ARQUIVO_REGRAS, lista_regras)
-                await interaction.response.send_message(f"Regra #{idx + 1} removida: _{removida.get('texto', '')}_ ✅", ephemeral=True)
-            else:
-                await interaction.response.send_message("Número de regra inválido 🙂", ephemeral=True)
-        except ValueError:
-            await interaction.response.send_message("Por favor, digite um número válido 🙂", ephemeral=True)
-
-
-class PainelRegrasView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="📜 Ver Regras", style=discord.ButtonStyle.primary, custom_id="regras_bot_ver", row=0)
-    async def ver_regras(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not lista_regras:
-            await interaction.response.send_message("Não há nenhuma regra cadastrada no momento 🙂", ephemeral=True)
-            return
-        linhas = [f"**{i + 1}.** {r.get('texto', '')} *(por {r.get('autor', '?')})*" for i, r in enumerate(lista_regras)]
-        texto = "🚫 **Regras do Bot (Proibições)**\n\n" + "\n".join(linhas)
-        if len(texto) > 1900:
-            texto = texto[:1900] + "\n...(lista truncada por tamanho)"
-        await interaction.response.send_message(texto, ephemeral=True)
-
-    @discord.ui.button(label="➕ Nova Regra", style=discord.ButtonStyle.success, custom_id="regras_bot_add", row=0)
-    async def add_regra(self, interaction: discord.Interaction, button: discord.ui.Button):
-        perms = getattr(interaction.user, "guild_permissions", None)
-        if not (interaction.user and perms and perms.manage_guild):
-            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode adicionar regras 🙂", ephemeral=True)
-            return
-        await interaction.response.send_modal(AdicionarRegraModal())
-
-    @discord.ui.button(label="🗑️ Remover", style=discord.ButtonStyle.danger, custom_id="regras_bot_rem", row=0)
-    async def rem_regra(self, interaction: discord.Interaction, button: discord.ui.Button):
-        perms = getattr(interaction.user, "guild_permissions", None)
-        if not (interaction.user and perms and perms.manage_guild):
-            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode remover regras 🙂", ephemeral=True)
-            return
-        await interaction.response.send_modal(RemoverRegraModal())
+        await ctx.send("Isso já tá anotado como regra 🙂")
 
 
 @bot.command(name="regras_bot")
 async def regras_cmd(ctx):
-    """!regras_bot — lista as proibições salvas e abre o painel interativo."""
-    embed = discord.Embed(
-        title="🚫 Regras do Bot — Brasil Origins",
-        description="Painel de gerenciamento de regras e proibições da IA.\nUse os botões abaixo para visualizar, adicionar ou remover regras.",
-        color=discord.Color.red()
-    )
-    if lista_regras:
-        linhas = [f"**{i + 1}.** {r.get('texto', '')}" for i, r in enumerate(lista_regras[:15])]
-        embed.add_field(name=f"Regras ativas ({len(lista_regras)})", value="\n".join(linhas)[:1024], inline=False)
-    else:
-        embed.add_field(name="Regras ativas", value="Nenhuma regra cadastrada ainda.", inline=False)
-    await ctx.send(embed=embed, view=PainelRegrasView())
+    """!regras_bot — lista as proibições salvas."""
+    if not lista_regras:
+        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
+        return
+    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
+    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
 
 
 @bot.command(name="esquecer_regra")
@@ -10631,51 +10304,8 @@ async def bloqueados_cmd(ctx):
     if not bloqueados:
         await ctx.send("Ninguém tá bloqueado.")
         return
-    linhas = []
-    for i, b in enumerate(bloqueados, 1):
-        if isinstance(b, dict):
-            nome = b.get("nome") or b.get("id") or "?"
-            por = b.get("por") or "?"
-        else:
-            nome = str(b or "?")
-            por = "?"
-        linhas.append(f"**{i}.** {nome} (por {por})")
-    if not linhas:
-        await ctx.send("Ninguém tá bloqueado.")
-        return
+    linhas = [f"**{i + 1}.** {b.get('nome', b.get('id'))} (por {b.get('por', '?')})" for i, b in enumerate(bloqueados)]
     await _enviar_em_partes(ctx.send, "🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
-
-
-
-@bot.command(name="ficha")
-async def ficha_cmd(ctx, membro: discord.Member = None):
-    """!ficha [@membro] — exibe a ficha consolidada de dados e estatísticas do membro."""
-    alvo = membro or ctx.author
-    uid = str(alvo.id)
-    eco = _eco(alvo.id)
-    saldo = eco.get("saldo", 0)
-    job = eco.get("job") or "Nenhum"
-    dados_xp = xp_dados.get(uid, {}) if isinstance(xp_dados, dict) else {}
-    xp_total = dados_xp.get("xp", 0) if isinstance(dados_xp, dict) else 0
-    nivel, resto, preciso = nivel_por_xp(xp_total)
-    num_aut, nome_aut = nivel_autoridade(alvo)
-    lista_adv = avisos_dados.get(uid, []) if isinstance(avisos_dados, dict) else []
-    qtd_adv = len(lista_adv) if isinstance(lista_adv, list) else 0
-    info_afk = afk_dados.get(uid) if isinstance(afk_dados, dict) else None
-    status_afk = f"Sim ({str(info_afk.get('motivo', 'sem motivo'))[:40]})" if isinstance(info_afk, dict) else "Não"
-    bloq = "Sim" if esta_bloqueado(alvo.id) else "Não"
-    apelidos_map = aprendizado.get("apelidos", {}) if isinstance(aprendizado, dict) else {}
-    apelido_salvo = apelidos_map.get(uid) or "Nenhum"
-    msg = (
-        f"📋 **Ficha do Membro — {alvo.display_name}**\n"
-        f"🪙 **Origins Coins:** {saldo} | **Trabalho:** {job}\n"
-        f"🏆 **Nível:** {nivel} (XP: {resto}/{preciso} | Total: {xp_total})\n"
-        f"👑 **Autoridade:** {nome_aut} (Nível {num_aut})\n"
-        f"⚠️ **Advertências:** {qtd_adv}\n"
-        f"🌙 **AFK:** {status_afk} | 🔇 **IA Bloqueado:** {bloq}\n"
-        f"🏷️ **Apelido na IA:** {apelido_salvo}"
-    )
-    await ctx.send(msg)
 
 
 @bot.command(name="apagar")
@@ -10915,9 +10545,58 @@ async def _dados_backup(guild, autor_nome, limite_msgs=100):
     }
 
 
-async def _fazer_backup(guild, autor_nome):
+def _nome_backup_padrao(guild, nome=None):
+    nome = re.sub(r"\s+", " ", str(nome or "")).strip()[:80]
+    if nome:
+        return nome
+    return f"{guild.name} — {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+
+
+def _backup_http(metodo, caminho, dados=None, bruto=None):
+    """Worker area de backups (so ADM no site). Segredo igual Ultron."""
+    import urllib.request
+    if not ULTRON_SECRET:
+        raise RuntimeError("sem segredo do Worker")
+    corpo = bruto if bruto is not None else (json.dumps(dados).encode() if dados is not None else None)
+    req = urllib.request.Request(
+        EFEITO_BACKEND + caminho, data=corpo,
+        headers={"Content-Type": "application/octet-stream" if bruto is not None else "application/json",
+                 "User-Agent": "BrasilOriginsBot", "x-ultron-secret": ULTRON_SECRET},
+        method=metodo)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = r.read()
+        if (r.headers.get_content_type() or "") == "application/octet-stream":
+            return data
+        return json.loads(data or b"{}")
+
+
+def _enviar_backup_site(dados, texto, nome):
+    """Sobe JSON gzip em pedacos pro Worker; area so ADM ve/baixa/restaura."""
+    import gzip, hashlib
+    bruto = gzip.compress(texto.encode("utf-8"), compresslevel=6)
+    meta = {
+        "nome": nome, "autor": dados.get("autor"), "tamanho": len(bruto),
+        "tamanhoOriginal": len(texto.encode("utf-8")),
+        "sha256": hashlib.sha256(bruto).hexdigest(),
+        "servidorId": str((dados.get("servidor") or {}).get("id") or ""),
+        "servidorNome": (dados.get("servidor") or {}).get("nome"),
+        "canais": len(dados.get("canais") or []), "cargos": len(dados.get("cargos") or []),
+        "mensagens": sum(len(c.get("mensagens") or []) for c in dados.get("canais") or []),
+    }
+    inicio = _backup_http("POST", "/api/backup/iniciar", meta)
+    bid, chunk = inicio["id"], int(inicio["chunkSize"])
+    for n in range(int(inicio["chunks"])):
+        _backup_http("POST", f"/api/backup/chunk?id={bid}&n={n}",
+                     bruto=bruto[n * chunk:(n + 1) * chunk])
+    fim = _backup_http("POST", "/api/backup/finalizar", {"id": bid})
+    return fim.get("backup") or {}
+
+
+async def _fazer_backup(guild, autor_nome, nome=None):
     try:
         dados = await _dados_backup(guild, autor_nome)
+        nome = _nome_backup_padrao(guild, nome)
+        dados["nome"] = nome
         texto = json.dumps(dados, ensure_ascii=False)
         canal = await _canal_backup(guild)
         nome_arquivo = f"backup-{datetime.now().strftime('%Y%m%d-%H%M')}.json"
@@ -10939,9 +10618,20 @@ async def _fazer_backup(guild, autor_nome):
                 pass
         config["ultimo_backup"] = dados["quando"]
         salvar_json(ARQUIVO_CONFIG, config)
+        # Site/app: area de backups so ADM (nome/data/tamanho, baixar,
+        # renomear, apagar e restaurar com confirmacao). Falha aqui nao
+        # apaga o backup do canal privado; so avisa sem vazar conteudo.
+        site_ok = True
+        try:
+            await asyncio.to_thread(_enviar_backup_site, dados, texto, nome)
+        except Exception:
+            site_ok = False
+            print("Backup: nao subiu pra area ADM do site.")
         return (f"💾 Backup feito: **{len(dados['canais'])} canais**, **{len(dados['cargos'])} cargos** e "
-                f"**{sum(len(c['mensagens']) for c in dados['canais'])} mensagens** salvas no canal privado #{CANAL_BACKUP_NOME}. "
-                "Pra restaurar a estrutura que faltar: `!restaurar_backup confirmar`.")
+                f"**{sum(len(c['mensagens']) for c in dados['canais'])} mensagens** salvas no canal privado #{CANAL_BACKUP_NOME}"
+                + (" e na **área de backups do site/app (só ADM)**, com nome pra selecionar lá. "
+                   if site_ok else ". ⚠️ Não consegui mandar pra área de backups do site agora. ")
+                + "Pra restaurar a estrutura que faltar: `!restaurar_backup confirmar` ou pela área ADM.")
     except Exception as erro:
         print(f"Erro no backup: {erro}")
         return f"Não consegui fazer o backup agora: {erro}"
@@ -10990,12 +10680,15 @@ async def _ultimo_backup(guild):
 
 
 async def _restaurar_backup(guild, qual="ultimo"):
-    """Volta chats e cargos pro backup escolhido (primeiro/último/número).
-    Recria o que falta e restaura nome/tópico/slowmode/categoria dos chats
-    e nome/cor/separado/mencionável/permissões dos cargos. Nunca apaga nada."""
     dados, numero, total = await _backup_escolhido(guild, qual)
     if not dados:
         return "Não achei nenhum backup. Faz um com `!backup` primeiro."
+    return await _restaurar_backup_dados(guild, dados, f"{numero} de {total}")
+
+
+async def _restaurar_backup_dados(guild, dados, rotulo="selecionado"):
+    """Volta chats e cargos pro backup. Recria o que falta e restaura
+    nome/tópico/slowmode/categoria e cargos. Nunca apaga nada."""
     criados = {"categorias": 0, "cargos": 0, "canais": 0}
     categorias = {c.name: c for c in guild.categories}
     for nome in dados.get("categorias", []):
@@ -11082,7 +10775,7 @@ async def _restaurar_backup(guild, qual="ultimo"):
                 await asyncio.sleep(0.4)
             except Exception as erro:
                 print(f"Voltar cargo {item.get('nome')}: {erro}")
-    return (f"↩️ Voltei pro backup **{numero} de {total}** ({str(dados.get('quando', ''))[:16]}): "
+    return (f"↩️ Voltei pro backup **{rotulo}** ({str(dados.get('quando', ''))[:16]}): "
             f"{chats_voltados} chat(s) e {cargos_voltados} cargo(s) restaurados, "
             f"recriei {criados['categorias']} categoria(s), {criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam. "
             "Nada foi apagado. As mensagens ficam no arquivo JSON do backup.")
@@ -11090,10 +10783,10 @@ async def _restaurar_backup(guild, qual="ultimo"):
 
 @bot.command(name="backup")
 @commands.has_permissions(manage_guild=True)
-async def backup_cmd(ctx):
-    """!backup — backup de todos os chats, cargos e últimas mensagens (só staff)."""
+async def backup_cmd(ctx, *, nome: str = ""):
+    """!backup [nome] — backup com nome, canal privado + area ADM do site."""
     async with ctx.typing():
-        await ctx.send(await _fazer_backup(ctx.guild, ctx.author.display_name))
+        await ctx.send(await _fazer_backup(ctx.guild, ctx.author.display_name, nome or None))
 
 
 @bot.command(name="backups")
@@ -11829,8 +11522,6 @@ async def executar_comando_natural(message, pergunta):
         (("estatisticas dos tickets", "stats dos tickets"), "ticket_stats"),
         (("faz backup", "backup dos chats", "backup de todos"), "backup"),
         (("meu perfil",), "perfil"),
-        (("minha ficha", "ver minha ficha", "mostrar minha ficha"), "ficha"),
-        (("meu saldo", "ver meu saldo", "mostrar meu saldo", "meus coins"), "saldo"),
         (("trabalhar", "quero trabalhar"), "trabalhar"),
         (("minerar", "quero minerar"), "minerar"),
     ]
