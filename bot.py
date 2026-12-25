@@ -6342,12 +6342,13 @@ async def _tratar_pedido_ultron(message, pedido):
         dados = await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/pedido-discord",
             {"pedido": pedido[:6000], "alvo": alvo, "autorId": str(message.author.id)})
         if not dados.get("ok"):
-            raise ValueError(dados.get("error") or "fila recusou")
+            raise ValueError(dados.get("error") or "recusou")
     except Exception:
-        await _dm("🤖 Nao consegui enfileirar agora. Tenta de novo ou manda pelo site, aba Ultron (ADM).")
+        await _dm("🤖 Nao consegui comecar agora. Tenta de novo ou manda pelo site, aba Ultron (ADM).")
         return True
-    await _dm(f"🤖 Recebido. Job de aprimoramento do {'site' if alvo == 'site' else 'bot'} "
-              "na frente da fila, sem anuncio e sem ping. Acompanha so no site, aba Ultron/Upd log (ADM).")
+    await _dm(f"🤖 Recebido. Aprimoramento do {'site' if alvo == 'site' else 'bot'} "
+              "processando JA, sem fila e em paralelo ao turbo, sem anuncio e sem ping. "
+              "Acompanha so no site, aba Ultron/Upd log (ADM).")
     return True
 
 
@@ -6492,43 +6493,74 @@ async def _ultron_gerar_patch_site(pedido, anexos=None, memoria=None):
             ultimo=erro; print("Ultron: tentativa falhou.")
     raise ValueError(f"Nao consegui gerar patch do site valido em 3 tentativas. Ultimo erro: {ultimo}")
 
+async def _ultron_executar_job(job, memoria):
+    """Executa UM job (gerar patch -> publicar/aprovar). Roda em task
+    propria: pedido do dono nao espera o turbo nem outro pedido."""
+    try:
+        # Claim no Worker: dois polls/restarts nao executam o mesmo job.
+        try:
+            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/reivindicar", {"id": job["id"]})
+        except Exception:
+            return  # ja reivindicado/processando em outro lugar
+        if job.get("status") == "aprovado":
+            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar", {"id": job["id"]})
+            return
+        try:
+            patch = await asyncio.wait_for(
+                (_ultron_gerar_patch_site if job.get("alvo") == "site" else _ultron_gerar_patch)(
+                    job["pedido"], job.get("anexos"), memoria), timeout=900)
+        except Exception as erro:
+            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
+                                    {"id": job["id"], "status": "erro", "erro": str(erro)[:1000]})
+            return
+        if job.get("modo") == "automatico":
+            # Publicacao tem lock/hash no Worker; conflito (409) = outro
+            # update saiu antes e o job ja voltou pra regenerar sozinho.
+            try:
+                await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar",
+                                        {"id": job["id"], **patch})
+            except Exception:
+                print("Ultron: publicacao aguardando retry.")
+        else:
+            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
+                                    {"id": job["id"], "status": "aguardando_aprovacao", **patch})
+    except Exception:
+        print("Ultron: erro num job, os outros seguem.")
+
 async def _loop_ultron():
     if not ULTRON_SECRET:
         print("Ultron desligado.")
         return
     print("Ultron ligado.")
-    espera=20; erros=0
+    espera = 10; erros = 0
+    em_andamento = {}  # job_id -> (task, origem)
     while True:
         try:
             await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/heartbeat", {"hash": _ultron_hash_fonte()})
             dados = await asyncio.to_thread(_ultron_http, "GET", "/api/ultron/fila")
-            job = dados.get("job"); memoria = dados.get("memoria")
+            memoria = dados.get("memoria")
             if isinstance(memoria, dict) and memoria:
                 _mente_compartilhada.clear(); _mente_compartilhada.update(memoria)
-            erros=0; espera=20 if job else (10 if (dados.get('turbo') or {}).get('intervaloMinutos', 20) <= 1 else 30)
-            if job:
-                if job.get("status") == "aprovado":
-                    await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar", {"id": job["id"]})
-                else:
-                    await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
-                                            {"id": job["id"], "status": "processando"})
-                    try:
-                        patch = await asyncio.wait_for((_ultron_gerar_patch_site if job.get("alvo")=="site" else _ultron_gerar_patch)(job["pedido"], job.get("anexos"), memoria), timeout=900)
-                    except Exception as erro:
-                        await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
-                                                {"id": job["id"], "status": "erro", "erro": str(erro)[:1000]})
-                    else:
-                        if job.get("modo") == "automatico":
-                            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar",
-                                                    {"id": job["id"], **patch})
-                        else:
-                            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
-                                                    {"id": job["id"], "status": "aguardando_aprovacao", **patch})
-                espera=5  # terminou um: ja ve se tem outro na fila (turbo)
-        except Exception as erro:
-            erros+=1
+            erros = 0
+            for jid in [j for j, (t, _o) in em_andamento.items() if t.done()]:
+                em_andamento.pop(jid, None)
+            # SEM FILA pro dono: todo job "comando" comeca na hora, em
+            # paralelo. Turbo/manual/analise: 1 por vez, como antes.
+            normal_rodando = any(o != "comando" for _t, o in em_andamento.values())
+            for job in (dados.get("jobs") or ([dados["job"]] if dados.get("job") else [])):
+                if not job or job.get("id") in em_andamento:
+                    continue
+                if job.get("origem") != "comando" and normal_rodando:
+                    continue
+                task = asyncio.create_task(_ultron_executar_job(job, memoria))
+                em_andamento[job["id"]] = (task, job.get("origem"))
+                if job.get("origem") != "comando":
+                    normal_rodando = True
+            espera = 5 if em_andamento else (10 if (dados.get("turbo") or {}).get("intervaloMinutos", 20) <= 1 else 30)
+        except Exception:
+            erros += 1
             # Backoff progressivo: erro/rate limit nao vira martelada 24h.
-            espera=min(300, 20*(2**min(erros,4)))
+            espera = min(300, 20 * (2 ** min(erros, 4)))
             print("Ultron: erro no loop, aguardando.")
         await asyncio.sleep(espera)
 
