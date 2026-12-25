@@ -6963,6 +6963,8 @@ def _cfg_promocoes_staff():
         config["promocoes_staff"] = cfg
     if not isinstance(cfg.get("pendentes"), dict):
         cfg["pendentes"] = {}
+    if not isinstance(cfg.get("exclusoes"), dict):
+        cfg["exclusoes"] = {}
     cfg.setdefault("contador", 0)
     return cfg
 
@@ -6970,6 +6972,180 @@ def _cfg_promocoes_staff():
 def _salvar_promocoes_staff():
     config["promocoes_staff"] = _cfg_promocoes_staff()
     salvar_json(ARQUIVO_CONFIG, config)
+
+
+def _eh_dono_staff(autor, guild):
+    """Só o dono configura exclusões e aprova promoção/rebaixamento."""
+    return bool(autor is not None and guild is not None and
+                (autor.id == guild.owner_id or autor.id == DONO_PESSOAL_ID))
+
+
+def _exclusoes_staff(guild_id):
+    """Exclusões persistentes daquele servidor: membros e cargos (IDs)."""
+    cfg = _cfg_promocoes_staff()
+    exc = cfg["exclusoes"].get(str(guild_id))
+    if not isinstance(exc, dict):
+        exc = {}
+        cfg["exclusoes"][str(guild_id)] = exc
+    for chave in ("membros", "cargos"):
+        if not isinstance(exc.get(chave), list):
+            exc[chave] = []
+        # IDs sempre int, sem duplicar, ordem de entrada preservada.
+        vistos = []
+        for valor in exc[chave]:
+            try:
+                valor = int(valor)
+            except (TypeError, ValueError):
+                continue
+            if valor not in vistos:
+                vistos.append(valor)
+        exc[chave] = vistos
+    return exc
+
+
+def _motivo_exclusao_staff(membro):
+    """'membro'/'cargo' se o dono tirou essa pessoa da lista, senão ''."""
+    guild = getattr(membro, "guild", None)
+    if membro is None or guild is None:
+        return ""
+    exc = _exclusoes_staff(guild.id)
+    if membro.id in exc["membros"]:
+        return "membro"
+    if any(getattr(c, "id", None) in exc["cargos"]
+           for c in getattr(membro, "roles", []) or []):
+        return "cargo"
+    return ""
+
+
+def _cancelar_pendentes_excluidos(guild):
+    """Excluído não fica com botão vivo: pendência dele morre na hora."""
+    cfg = _cfg_promocoes_staff()
+    cancelados = 0
+    for reg in cfg["pendentes"].values():
+        if reg.get("status") != "pendente" or reg.get("guild_id") != guild.id:
+            continue
+        membro = guild.get_member(reg.get("membro_id") or 0)
+        if membro is not None and _motivo_exclusao_staff(membro):
+            reg["status"] = "excluido"
+            reg["decidido_em"] = time.time()
+            cancelados += 1
+    return cancelados
+
+
+def _pedido_exclusao_promocao_staff(texto):
+    """Selecionar quem NÃO entra na lista de promoção/rebaixamento.
+    Retorna 'excluir'/'incluir'/'listar'/'limpar' ou ''. Citação, relato
+    e pergunta de como funciona NÃO disparam."""
+    t = _normalizar_texto(texto or "")
+    t = re.sub(r"<@[!&]?\d+>", " ", t).strip(" .,!?")
+    if not t or t.startswith("!"):
+        return ""
+    if any(p in t for p in ("nao funcionou", "nao ta funcionando", "quebrou",
+                            "citei", "mencionei", "falei de", "como funciona",
+                            "como faz", "promocao da loja", "promocao do vip")):
+        return ""
+    lista = (r"(lista|avaliacao)\b.*\b(promocao|rebaixamento|promocao/rebaixamento)"
+             r"|\b(promocao|rebaixamento)\b")
+    if re.search(r"\b(quem|quais)\b.*\b(fora|excluid\w*|nao entra\w*)\b.*("
+                 + lista + r")", t) or re.search(
+            r"\b(lista|mostra|ver)\b.*\b(excluid\w*|fora)\b.*(" + lista + r")", t):
+        return "listar"
+    if re.search(r"\b(limpa|limpar|apaga|zera)\b.*\b(exclus\w*|fora)\b.*("
+                 + lista + r")", t):
+        return "limpar"
+    if re.search(r"\b(volta|voltar|inclui|incluir|coloca|colocar|bota|botar|"
+                 r"readmite|readmitir)\b.*\b(de volta|novamente|de novo)\b.*("
+                 + lista + r")", t) or re.search(
+            r"\b(tira|tirar|remove|remover|retira|retirar)\b.*\b(exclus\w*)\b", t) or \
+            re.search(r"\b(inclui|incluir|readmite|readmitir)\b.*(" + lista + r")", t) or \
+            re.search(r"\b(volta|voltar)\b.*\b(pra|para|pro)\b.*(" + lista + r")", t):
+        return "incluir"
+    if re.search(r"\b(nao\s+(coloca|colocar|bota|botar|poe|por|avalia|avaliar|"
+                 r"inclui|incluir)|deixa|deixar|tira|tirar|remove|remover|"
+                 r"retira|retirar|exclui|excluir|fora)\b.*(" + lista + r")", t) or \
+            re.search(r"\b(exclui|excluir)\b.*\b(staff|mod|suporte|supervisor|"
+                      r"gerente|adm|cargo)\b", t):
+        return "excluir"
+    return ""
+
+
+def _alvos_exclusao_staff(guild, texto, membros_mencionados=(),
+                          cargos_mencionados=()):
+    """Resolve quem foi selecionado: menção primeiro, depois nome exato
+    no texto (membro) e 'cargo <nome>' (cargo). Sem chutar parecido."""
+    membros = {m.id: m for m in membros_mencionados if m is not None}
+    cargos = {c.id: c for c in cargos_mencionados if c is not None}
+    t = " " + _normalizar_texto(re.sub(r"<@[!&]?\d+>", " ", texto or "")) + " "
+    if not membros:
+        for membro in sorted(guild.members,
+                             key=lambda m: -len(m.display_name or "")):
+            for nome in {membro.display_name, getattr(membro, "name", "")}:
+                chave = re.sub(r"\s+", " ", re.sub(
+                    r"[^a-z0-9 ]+", " ",
+                    _normalizar_texto(nome or ""))).strip()
+                if len(chave) >= 3 and f" {chave} " in t.replace(",", " "):
+                    membros[membro.id] = membro
+                    break
+    if not cargos and " cargo " in t:
+        for cargo in sorted(guild.roles, key=lambda c: -len(c.name or "")):
+            chave = re.sub(r"[^a-z0-9 ]+", " ",
+                           _normalizar_texto(cargo.name or ""))
+            chave = re.sub(r"\s+", " ", chave).strip()
+            if len(chave) >= 3 and f" cargo {chave} " in t.replace(",", " "):
+                cargos[cargo.id] = cargo
+    return list(membros.values()), list(cargos.values())
+
+
+def _aplicar_exclusao_staff(guild, acao, membros, cargos):
+    """Grava a seleção do dono e devolve o texto de confirmação."""
+    exc = _exclusoes_staff(guild.id)
+    if acao == "limpar":
+        exc["membros"], exc["cargos"] = [], []
+        _salvar_promocoes_staff()
+        return ("🧹 Exclusões limpas: todo mundo da staff volta a entrar "
+                "na lista de promoção/rebaixamento.")
+    if acao == "listar":
+        nomes_m = [guild.get_member(i).display_name if guild.get_member(i)
+                   else f"membro {i}" for i in exc["membros"]]
+        nomes_c = [guild.get_role(i).name if guild.get_role(i)
+                   else f"cargo {i}" for i in exc["cargos"]]
+        if not nomes_m and not nomes_c:
+            return ("📋 Ninguém fora da lista de promoção/rebaixamento "
+                    "agora — toda a staff entra na avaliação.")
+        partes = []
+        if nomes_m:
+            partes.append("membros: " + ", ".join(nomes_m))
+        if nomes_c:
+            partes.append("cargos: " + ", ".join(nomes_c))
+        return "🚫 Fora da lista de promoção/rebaixamento — " + "; ".join(partes)
+    if not membros and not cargos:
+        return ("Quem eu tiro da lista? Menciona o membro ou o cargo, ex.: "
+                "`!exclusao_promocao excluir @membro` ou falando "
+                "“não coloca @membro na lista de promoção” 🙂")
+    mudou = []
+    for membro in membros:
+        if acao == "excluir" and membro.id not in exc["membros"]:
+            exc["membros"].append(membro.id)
+            mudou.append(membro.display_name)
+        elif acao == "incluir" and membro.id in exc["membros"]:
+            exc["membros"].remove(membro.id)
+            mudou.append(membro.display_name)
+    for cargo in cargos:
+        if acao == "excluir" and cargo.id not in exc["cargos"]:
+            exc["cargos"].append(cargo.id)
+            mudou.append(f"cargo {cargo.name}")
+        elif acao == "incluir" and cargo.id in exc["cargos"]:
+            exc["cargos"].remove(cargo.id)
+            mudou.append(f"cargo {cargo.name}")
+    cancelados = _cancelar_pendentes_excluidos(guild) if acao == "excluir" else 0
+    _salvar_promocoes_staff()
+    if not mudou:
+        return ("Isso já estava assim na lista de promoção/rebaixamento 🙂")
+    verbo = "fora da" if acao == "excluir" else "de volta na"
+    extra = (f" Cancelei {cancelados} recomendação(ões) pendente(s) de quem "
+             "saiu." if cancelados else "")
+    return (f"✅ {', '.join(mudou)} agora {'tá' if len(mudou) == 1 else 'tão'} "
+            f"{verbo} lista de promoção/rebaixamento.{extra}")
 
 
 def _metricas_staff_vazias():
@@ -6989,9 +7165,14 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None):
     dias = max(1, min(int(dias or 30), 90))
     corte = datetime.now(timezone.utc) - timedelta(days=dias)
     staff = {}
+    excluidos = []
     for membro in guild.members:
         nivel, rotulo, cargo = _nivel_cargo_staff(membro)
         if nivel and (alvo_id is None or membro.id == alvo_id):
+            # Seleção do dono: quem tá fora não é lido nem avaliado.
+            if _motivo_exclusao_staff(membro):
+                excluidos.append(membro.display_name)
+                continue
             staff[membro.id] = {"membro": membro, "nivel": nivel,
                                 "rotulo": rotulo, "cargo": cargo,
                                 "m": _metricas_staff_vazias()}
@@ -7084,7 +7265,8 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None):
             print(f"Avaliação staff: erro lendo canal {canal}: {erro}")
             canais_sem_acesso += 1
     return staff, {"lidas": lidas, "canais": canais_lidos,
-                   "sem_acesso": canais_sem_acesso, "dias": dias}
+                   "sem_acesso": canais_sem_acesso, "dias": dias,
+                   "excluidos": excluidos}
 
 
 def _avaliar_metricas_staff(nivel, m, dias=30):
@@ -7159,40 +7341,49 @@ def _avaliar_metricas_staff(nivel, m, dias=30):
     if confianca == "baixa":
         fracos.append("poucos dados no período pra concluir")
     proximo = next((n for nv, n, _e in _HIERARQUIA_STAFF if nv == nivel + 1), None)
+    anterior = next((n for nv, n, _e in _HIERARQUIA_STAFF if nv == nivel - 1),
+                    "sem cargo staff")
     taxa_palavrao = m["palavroes"] / msgs if msgs else 0
-    if nivel >= 5:
-        recomendacao = "👑 ADM (máximo) — manter/reconhecer, sem cargo acima"
-        promover = False
-    elif confianca == "baixa":
-        recomendacao = "⏳ Aguardar mais dados antes de decidir promoção"
-        promover = False
-    elif nota >= 7.5 and taxa_palavrao < 0.05:
+    promover = rebaixar = False
+    if nota >= 7.5 and confianca != "baixa" and nivel < 5 \
+            and taxa_palavrao < 0.05:
         recomendacao = f"⬆️ Recomendo promover pra **{proximo}** (dono aprova)"
         promover = True
+    elif nota <= 3.5 and (confianca != "baixa" or msgs == 0):
+        # Rebaixar também nunca é automático: vira botão pro dono.
+        recomendacao = (f"⬇️ Recomendo rebaixar pra **{anterior}** "
+                        "(dono aprova)")
+        rebaixar = True
+    elif nivel >= 5:
+        recomendacao = "👑 ADM (máximo) — manter/reconhecer, sem cargo acima"
+    elif confianca == "baixa":
+        recomendacao = "⏳ Aguardar mais dados antes de decidir promoção"
     elif nota >= 6.5:
         recomendacao = f"👀 Quase lá pra {proximo} — observar mais um período"
-        promover = False
     else:
         recomendacao = "➡️ Manter no cargo e desenvolver os pontos fracos"
-        promover = False
     return {"nota": nota, "criterios": criterios, "confianca": confianca,
             "fortes": fortes, "fracos": fracos, "recomendacao": recomendacao,
-            "promover": promover, "proximo": proximo,
-            "parcerias_feitas": parcerias_feitas}
+            "promover": promover, "rebaixar": rebaixar, "proximo": proximo,
+            "anterior": anterior, "parcerias_feitas": parcerias_feitas}
 
 
 def _texto_avaliacao_staff(guild, staff, coleta):
     linhas = [
-        "📈 **Avaliação de staff pra promoção — Brasil Origins** (privado)",
+        "📈 **Avaliação de staff pra promoção/rebaixamento — Brasil Origins** (privado)",
         f"Período: últimos **{coleta['dias']} dias** · li **{coleta['lidas']} "
         f"mensagens** em **{coleta['canais']} canais**"
         + (f" ({coleta['sem_acesso']} sem acesso)" if coleta["sem_acesso"] else "")
         + ". Teto de 800 mensagens/canal; memória/backup/formulários fora; "
           "ticket só em contagem.",
         "Hierarquia: 💬 Suporte < 🛡️ Mod < 🎖️ Supervisor < ⚙️ Gerente < 👑 ADM. "
-        "**Não promovi ninguém** — recomendação só vira cargo com aprovação do dono.",
-        "",
+        "**Não promovi nem rebaixei ninguém** — recomendação só vira cargo "
+        "com aprovação do dono.",
     ]
+    if coleta.get("excluidos"):
+        linhas.append("🚫 Fora da lista (seleção do dono, nem li as "
+                      "mensagens): " + ", ".join(coleta["excluidos"]))
+    linhas.append("")
     ordenados = sorted(staff.values(),
                        key=lambda d: (-d["avaliacao"]["nota"], -d["nivel"]))
     if not ordenados:
@@ -7268,49 +7459,92 @@ def _cargo_do_nivel_staff(guild, nivel):
     return candidatos[0]
 
 
+def _nivel_do_cargo(cargo):
+    nome = _normalizar_texto(getattr(cargo, "name", ""))
+    niveis = [nv for nv, padrao in _PADROES_CARGO_STAFF if re.search(padrao, nome)]
+    return max(niveis) if niveis else 0
+
+
 async def _decidir_promocao_staff(interaction, pid, aprovado):
     cfg = _cfg_promocoes_staff()
     reg = cfg["pendentes"].get(str(pid))
+    tipo = (reg or {}).get("tipo") or "promocao"
+    rotulo = "Rebaixamento" if tipo == "rebaixamento" else "Promoção"
     if not reg or reg.get("status") != "pendente":
         await interaction.response.send_message(
-            "Essa promoção já foi decidida ou expirou 🙂", ephemeral=True)
+            f"Esse {rotulo.lower()} já foi decidido ou expirou 🙂",
+            ephemeral=True)
         return
     guild = bot.get_guild(reg.get("guild_id") or 0)
-    eh_dono = interaction.user.id == DONO_PESSOAL_ID or \
-        (guild is not None and interaction.user.id == guild.owner_id)
-    if not eh_dono:
+    if not _eh_dono_staff(interaction.user, guild) and \
+            interaction.user.id != DONO_PESSOAL_ID:
         await interaction.response.send_message(
-            "Só o dono aprova promoção de staff 🙂", ephemeral=True)
+            "Só o dono aprova promoção/rebaixamento de staff 🙂",
+            ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
+    membro = guild.get_member(reg.get("membro_id") or 0) if guild else None
+    # Excluído depois da recomendação: botão não vale mais.
+    if membro is not None and _motivo_exclusao_staff(membro):
+        reg["status"] = "excluido"
+        reg["decidido_em"] = time.time()
+        _salvar_promocoes_staff()
+        await interaction.followup.send(
+            f"{membro.display_name} tá fora da lista de promoção/"
+            "rebaixamento; cancelei essa recomendação sem mexer em cargo 🚫",
+            ephemeral=True)
+        return
     if aprovado:
-        membro = guild.get_member(reg.get("membro_id") or 0) if guild else None
-        cargo = _cargo_do_nivel_staff(guild, int(reg.get("para_nivel") or 0)) \
-            if guild else None
-        if membro is None or cargo is None:
+        if membro is None:
             await interaction.followup.send(
-                "Não achei o membro ou o cargo do próximo nível; nada foi "
-                "promovido. Confere se o cargo existe e se o meu cargo está "
-                "acima dele 🙂", ephemeral=True)
+                "Não achei o membro; nada foi mexido 🙂", ephemeral=True)
             return
-        if cargo in membro.roles:
-            reg["status"] = "aprovado"
-            reg["decidido_em"] = time.time()
-            _salvar_promocoes_staff()
+        nivel_atual = _nivel_cargo_staff(membro)[0]
+        if nivel_atual != int(reg.get("de_nivel") or 0):
             await interaction.followup.send(
-                f"{membro.display_name} já tinha {cargo.name}; marquei como "
-                "aprovado sem mexer em nada ✅", ephemeral=True)
+                f"O cargo de {membro.display_name} já mudou desde a "
+                "avaliação; não mexi em nada. Roda a avaliação de novo 🙂",
+                ephemeral=True)
+            return
+        para_nivel = int(reg.get("para_nivel") or 0)
+        cargo_novo = _cargo_do_nivel_staff(guild, para_nivel) \
+            if para_nivel else None
+        if para_nivel and cargo_novo is None:
+            await interaction.followup.send(
+                "Não achei o cargo do nível de destino; nada foi mexido. "
+                "Confere se o cargo existe 🙂", ephemeral=True)
+            return
+        tirar = []
+        if tipo == "rebaixamento":
+            tirar = [c for c in membro.roles
+                     if _nivel_do_cargo(c) >= int(reg.get("de_nivel") or 0)
+                     and not c.managed and not c.is_default()]
+        # Preflight: meu cargo precisa estar acima de tudo que vou mexer.
+        mexer = ([cargo_novo] if cargo_novo and cargo_novo not in membro.roles
+                 else []) + tirar
+        if guild.me and any(not c < guild.me.top_role for c in mexer):
+            await interaction.followup.send(
+                "Meu cargo não tá acima de algum cargo envolvido; nada foi "
+                "mexido. Sobe meu cargo e aprova de novo 🙂", ephemeral=True)
             return
         try:
-            await membro.add_roles(
-                cargo, reason=f"Promoção aprovada pelo dono (avaliação #{pid}, "
-                              f"nota {reg.get('nota')}/10)")
+            if cargo_novo is not None and cargo_novo not in membro.roles:
+                await membro.add_roles(
+                    cargo_novo,
+                    reason=f"{rotulo} aprovado pelo dono (avaliação #{pid}, "
+                           f"nota {reg.get('nota')}/10)")
+                reg["cargo_dado"] = cargo_novo.name
+            if tirar:
+                await membro.remove_roles(
+                    *tirar,
+                    reason=f"Rebaixamento aprovado pelo dono "
+                           f"(avaliação #{pid}, nota {reg.get('nota')}/10)")
+                reg["cargos_tirados"] = [c.name for c in tirar]
         except Exception as erro:
             await interaction.followup.send(
-                f"Não consegui dar o cargo {cargo.name}: {erro}. Nada foi "
-                "promovido; confere a posição do meu cargo 🙂", ephemeral=True)
+                f"Não consegui mexer nos cargos: {erro}. Confere a posição "
+                "do meu cargo 🙂", ephemeral=True)
             return
-        reg["cargo_dado"] = cargo.name
     reg["status"] = "aprovado" if aprovado else "recusado"
     reg["decidido_em"] = time.time()
     reg["decidido_por"] = interaction.user.id
@@ -7328,7 +7562,8 @@ async def _decidir_promocao_staff(interaction, pid, aprovado):
     except Exception:
         pass
     await interaction.followup.send(
-        f"Promoção #{pid} {'aprovada e cargo dado ✅' if aprovado else 'recusada ❌'}",
+        f"{rotulo} #{pid} "
+        f"{'aprovado e cargo mexido ✅' if aprovado else 'recusado ❌'}",
         ephemeral=True)
 
 
@@ -7344,7 +7579,9 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None):
                 dados["nivel"], dados["m"], coleta["dias"])
         texto = _texto_avaliacao_staff(guild, staff, coleta)
         cfg = _cfg_promocoes_staff()
-        # Pendência antiga do mesmo membro é substituída pela avaliação nova.
+        # Pendência antiga do mesmo membro é substituída pela avaliação nova;
+        # quem o dono excluiu perde qualquer pendência viva.
+        _cancelar_pendentes_excluidos(guild)
         for reg in cfg["pendentes"].values():
             if reg.get("status") == "pendente" and reg.get("guild_id") == guild.id \
                     and reg.get("membro_id") in staff:
@@ -7353,22 +7590,25 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None):
         for dados in sorted(staff.values(),
                             key=lambda d: -d["avaliacao"]["nota"]):
             av = dados["avaliacao"]
-            if not av["promover"]:
+            if not (av["promover"] or av.get("rebaixar")):
                 continue
+            tipo = "rebaixamento" if av.get("rebaixar") else "promocao"
             cfg["contador"] = int(cfg.get("contador") or 0) + 1
             pid = str(cfg["contador"])
             cfg["pendentes"][pid] = {
                 "guild_id": guild.id, "membro_id": dados["membro"].id,
                 "membro_nome": dados["membro"].display_name,
+                "tipo": tipo,
                 "de_nivel": dados["nivel"], "de_nome": dados["rotulo"],
-                "para_nivel": dados["nivel"] + 1, "para_nome": av["proximo"],
+                "para_nivel": dados["nivel"] + (1 if tipo == "promocao" else -1),
+                "para_nome": av["proximo"] if tipo == "promocao" else av["anterior"],
                 "nota": av["nota"], "status": "pendente",
                 "criado_em": time.time(), "solicitante_id": solicitante.id,
             }
             pendentes.append(pid)
         _salvar_promocoes_staff()
         resumo = texto if len(texto) <= 1900 else (
-            "📈 **Avaliação de staff pra promoção** (relatório completo no "
+            "📈 **Avaliação de staff pra promoção/rebaixamento** (relatório completo no "
             "arquivo anexo, privado)\n" + "\n".join(
                 f"• {d['membro'].display_name} ({d['rotulo']}): "
                 f"**{d['avaliacao']['nota']}/10** — {d['avaliacao']['recomendacao']}"
@@ -7399,14 +7639,16 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None):
                 if pendentes and (destino.id == DONO_PESSOAL_ID
                                   or destino.id == guild.owner_id):
                     lista = "\n".join(
+                        f"{'⬇️' if cfg['pendentes'][pid].get('tipo') == 'rebaixamento' else '⬆️'} "
                         f"#{pid}: {cfg['pendentes'][pid]['membro_nome']} "
                         f"{cfg['pendentes'][pid]['de_nome']} → "
                         f"{cfg['pendentes'][pid]['para_nome']} "
                         f"(nota {cfg['pendentes'][pid]['nota']}/10)"
                         for pid in pendentes)
                     await destino.send(
-                        "⬆️ **Promoções recomendadas — só você (dono) aprova:**\n"
-                        + lista + "\nNinguém foi promovido ainda.",
+                        "📈 **Promoções/rebaixamentos recomendados — só você "
+                        "(dono) aprova:**\n"
+                        + lista + "\nNinguém foi promovido nem rebaixado ainda.",
                         view=PromocaoStaffView(pendentes),
                         allowed_mentions=discord.AllowedMentions(
                             everyone=False, roles=False, users=False))
@@ -7417,8 +7659,8 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None):
                     "(DM fechada). Abre sua DM e pede de novo 🙂")
         return (f"✅ Avaliação pronta: li {coleta['lidas']} mensagens de "
                 f"{coleta['canais']} canais e mandei o relatório no privado "
-                f"({len(pendentes)} promoção(ões) recomendada(s), aguardando "
-                "aprovação do dono).")
+                f"({len(pendentes)} recomendação(ões) de promoção/"
+                "rebaixamento, aguardando aprovação do dono).")
     finally:
         _promocao_staff_rodando.discard(guild.id)
 
@@ -7436,10 +7678,44 @@ async def promocao_staff_cmd(ctx, dias: int = 30, membro: discord.Member = None)
         await ctx.send("Essa pessoa não tem cargo Suporte/Mod/Supervisor/"
                        "Gerente/ADM pra avaliar 🙂")
         return
+    if membro is not None and _motivo_exclusao_staff(membro):
+        await ctx.send(f"🚫 {membro.display_name} tá fora da lista de "
+                       "promoção/rebaixamento (seleção do dono). Pra voltar: "
+                       "`!exclusao_promocao incluir @membro` 🙂")
+        return
     await ctx.send("📈 Avaliando a staff (lendo mensagens e parcerias)... "
                    "o relatório vai no privado 🔒")
     resultado = await _rodar_avaliacao_staff(ctx.guild, ctx.author, dias, alvo_id)
     await ctx.send(resultado)
+
+
+@bot.command(name="exclusao_promocao",
+             aliases=["exclusoes_promocao", "fora_promocao"])
+async def exclusao_promocao_cmd(ctx, acao: str = "listar", *, resto: str = ""):
+    """!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] —
+    só o dono seleciona quem NÃO entra na lista de promoção/rebaixamento.
+    Fica salvo por servidor e a avaliação pula quem tá fora."""
+    if ctx.guild is None or not _eh_dono_staff(ctx.author, ctx.guild):
+        await ctx.send("Só o dono seleciona quem fica fora da lista de "
+                       "promoção/rebaixamento 🙂")
+        return
+    acao_norm = _normalizar_texto(acao or "listar")
+    mapa = {"excluir": "excluir", "tirar": "excluir", "remover": "excluir",
+            "fora": "excluir", "incluir": "incluir", "voltar": "incluir",
+            "readmitir": "incluir", "listar": "listar", "lista": "listar",
+            "ver": "listar", "limpar": "limpar", "apagar": "limpar",
+            "zerar": "limpar"}
+    acao_final = mapa.get(acao_norm)
+    if acao_final is None:
+        await ctx.send("Usa `!exclusao_promocao excluir @membro`, "
+                       "`incluir @membro`, `listar` ou `limpar` 🙂")
+        return
+    membros, cargos = _alvos_exclusao_staff(
+        ctx.guild, resto, ctx.message.mentions, ctx.message.role_mentions)
+    await ctx.send(_aplicar_exclusao_staff(ctx.guild, acao_final,
+                                           membros, cargos),
+                   allowed_mentions=discord.AllowedMentions(
+                       everyone=False, roles=False, users=False))
 
 
 
@@ -8485,7 +8761,8 @@ def texto_ajuda():
         "`!site` — site do servidor | `!app` ou `/app` — baixar o aplicativo\n"
         "`!login` ou `/login` — tutorial de como fazer login e entrar no servidor\n"
         "`!candidatar` ou `/candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` ou `/formulario_staff` — staff posta o painel do formulário\n"
-        "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff pra promoção (nota por cargo, relatório no DM, dono aprova)\n"
+        "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff pra promoção/rebaixamento (nota por cargo, relatório no DM, dono aprova)\n"
+        "`!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo]` — só o dono: seleciona quem não entra na lista de promoção/rebaixamento\n"
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
         "`!ia <pergunta>` — pergunta para a IA do bot\n"
@@ -8647,7 +8924,8 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê mensagens recentes da staff e as parcerias em servidores patrocinados, dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM) com pontos fortes/fracos e recomenda promoção no DM; não promove sozinho, só o dono aprova nos botões", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê mensagens recentes da staff e as parcerias em servidores patrocinados, dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM) com pontos fortes/fracos e recomenda promoção ou rebaixamento no DM; não mexe em cargo sozinho, só o dono aprova nos botões; quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca @membro na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
         {"nome": "ticket", "uso": "!ticket <parceria|suporte|denuncia|outros> [motivo]", "desc": "Abre um ticket", "quem": "Todo mundo", "slash": True},
@@ -12783,6 +13061,30 @@ async def on_message(message):
                     pass
                 await postar_setup_ticket(message.channel, message.guild, _secao_setup_ticket)
             return
+
+    # Dono seleciona quem NÃO entra na lista de promoção/rebaixamento,
+    # falando normal. Antes da avaliação pra frase não cair nela.
+    _acao_exclusao = ("" if message.content.strip().startswith("!")
+                      else _pedido_exclusao_promocao_staff(message.content))
+    if _acao_exclusao:
+        if not _eh_dono_staff(message.author, message.guild):
+            await message.channel.send(
+                "Só o dono seleciona quem fica fora da lista de "
+                "promoção/rebaixamento 🙂")
+            return
+        _membros_exc, _cargos_exc = _alvos_exclusao_staff(
+            message.guild, message.content, message.mentions,
+            message.role_mentions)
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await message.channel.send(
+            _aplicar_exclusao_staff(message.guild, _acao_exclusao,
+                                    _membros_exc, _cargos_exc),
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, users=False))
+        return
 
     # Avaliação de staff pra promoção falando normal: só dono/ADM, relatório
     # privado e sem promover sozinho (aprovação do dono nos botões do DM).
