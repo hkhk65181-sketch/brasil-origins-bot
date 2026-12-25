@@ -8686,6 +8686,146 @@ async def otimizar_memorias_cmd(ctx, limite: int = 50):
         await ctx.send(f"✅ Memórias otimizadas! Duplicadas/vazias removidas: {rem_dup} | Removidas por teto: {rem_teto} | Total restante: {total_atual}")
 
 
+class AdicionarMetaModal(discord.ui.Modal, title="🎯 Nova Meta Pessoal"):
+    meta_texto = discord.ui.TextInput(
+        label="Descrição da Meta",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: Juntar 50.000 coins",
+        min_length=3,
+        max_length=200,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        texto = self.meta_texto.value.strip()
+        if not texto:
+            await interaction.response.send_message("Informe um texto válido para a meta 🙂", ephemeral=True)
+            return
+        cfg_metas = _cfg_metas()
+        uid = str(interaction.user.id)
+        lista = cfg_metas.get(uid)
+        if not isinstance(lista, list):
+            lista = []
+            cfg_metas[uid] = lista
+        if len(lista) >= 10:
+            await interaction.response.send_message("Você atingiu o limite de 10 metas ativas! Conclua ou limpe algumas antes.", ephemeral=True)
+            return
+        item = {
+            "texto": texto,
+            "concluida": False,
+            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        }
+        lista.append(item)
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(f"Meta adicionada com sucesso! 🎯\n> _{texto}_", ephemeral=True)
+
+
+class ConcluirMetaModal(discord.ui.Modal, title="✅ Concluir Meta"):
+    numero = discord.ui.TextInput(
+        label="Número da Meta",
+        style=discord.TextStyle.short,
+        placeholder="Ex: 1",
+        min_length=1,
+        max_length=3,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        num_str = self.numero.value.strip()
+        if not num_str.isdigit():
+            await interaction.response.send_message("Informe um número válido 🙂", ephemeral=True)
+            return
+        idx = int(num_str)
+        cfg_metas = _cfg_metas()
+        uid = str(interaction.user.id)
+        lista = cfg_metas.get(uid) or []
+        if idx < 1 or idx > len(lista):
+            await interaction.response.send_message(f"Número inválido! Você possui {len(lista)} meta(s).", ephemeral=True)
+            return
+        meta_item = lista[idx - 1]
+        if isinstance(meta_item, dict):
+            meta_item["concluida"] = True
+            txt = meta_item.get("texto", "")
+        else:
+            lista[idx - 1] = {"texto": str(meta_item), "concluida": True}
+            txt = str(meta_item)
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(f"Parabéns! Meta #{idx} marcada como concluída! 🎉\n> ~_{txt}_~", ephemeral=True)
+
+
+class PainelMetasView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🎯 Minhas Metas", style=discord.ButtonStyle.primary, custom_id="meta_painel_minhas")
+    async def btn_minhas(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg_metas = _cfg_metas()
+        uid = str(interaction.user.id)
+        lista = cfg_metas.get(uid) or []
+        if not lista:
+            await interaction.response.send_message("Você ainda não cadastrou nenhuma meta pessoal 🙂 Clique em **➕ Nova Meta**!", ephemeral=True)
+            return
+        linhas = []
+        for i, m in enumerate(lista, 1):
+            if isinstance(m, dict):
+                t = m.get("texto", "")
+                st = "✅ (Concluída)" if m.get("concluida") else "⏳ (Em andamento)"
+                linhas.append(f"**{i}.** {t} — _{st}_")
+            else:
+                linhas.append(f"**{i}.** {m}")
+        embed = discord.Embed(
+            title=f"🎯 Metas Pessoais de {interaction.user.display_name}",
+            description="\n".join(linhas),
+            color=discord.Color.green(),
+        )
+        embed.set_footer(text=f"Total: {len(lista)} meta(s)")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Nova Meta", style=discord.ButtonStyle.success, custom_id="meta_painel_adicionar")
+    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarMetaModal())
+
+    @discord.ui.button(label="✅ Concluir Meta", style=discord.ButtonStyle.secondary, custom_id="meta_painel_concluir")
+    async def btn_concluir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg_metas = _cfg_metas()
+        uid = str(interaction.user.id)
+        lista = cfg_metas.get(uid) or []
+        if not lista:
+            await interaction.response.send_message("Você não possui metas para concluir 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(ConcluirMetaModal())
+
+    @discord.ui.button(label="🧹 Limpar Metas", style=discord.ButtonStyle.danger, custom_id="meta_painel_limpar")
+    async def btn_limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg_metas = _cfg_metas()
+        uid = str(interaction.user.id)
+        lista = cfg_metas.get(uid) or []
+        if not lista:
+            await interaction.response.send_message("Sua lista de metas já está vazia 🙂", ephemeral=True)
+            return
+        cfg_metas[uid] = []
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message("Sua lista de metas foi limpa com sucesso! 🧹", ephemeral=True)
+
+
+@bot.command(name="painel_metas")
+async def painel_metas_cmd(ctx):
+    """!painel_metas — exibe o painel interativo de Metas Pessoais com botões."""
+    embed = discord.Embed(
+        title="🎯 Painel de Metas Pessoais",
+        description=(
+            "Gerencie suas metas pessoais no servidor diretamente pelos botões abaixo!\n\n"
+            "🎯 **Minhas Metas** — Veja suas metas e o status de cada uma\n"
+            "➕ **Nova Meta** — Adicione uma nova meta pessoal (máx. 10)\n"
+            "✅ **Concluir Meta** — Marque uma meta existente como concluída\n"
+            "🧹 **Limpar Metas** — Apague todas as suas metas salvas"
+        ),
+        color=discord.Color.green(),
+    )
+    embed.set_footer(text="Brasil Origins — Sistema de Metas Pessoais")
+    await ctx.send(embed=embed, view=PainelMetasView())
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -8732,6 +8872,8 @@ async def on_ready():
         bot.add_view(PainelAprendizadoView())
 
         bot.add_view(PainelRegrasView())
+
+        bot.add_view(PainelMetasView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
