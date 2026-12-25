@@ -9834,7 +9834,7 @@ WIKI_CATEGORIAS = [
         {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
     ]),
     ("servidor", "🎮 Servidor", [
-        {"nome": "ip", "uso": "!ip", "desc": "Exibe as informações de conexão do servidor Minecraft, incluindo o endereço IP oficial e a porta Bedrock/Java com instruções para os jogadores", "quem": "Todo mundo", "slash": True},
+        {"nome": "ip", "uso": "!ip", "desc": "Exibe as informações detalhadas de conexão do servidor Minecraft Brasil Origins, com IP oficial, portas Bedrock e Java e instruções para jogadores de PC e celular", "quem": "Todo mundo", "slash": True},
         {"nome": "site", "uso": "!site", "desc": "Exibe o link direto do site oficial do Brasil Origins, orientando sobre como acessar sua conta, gerenciar perfil, realizar o login e acompanhar as novidades do servidor", "quem": "Todo mundo", "slash": True},
         {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link direto e as instruções para baixar ou atualizar o aplicativo mobile oficial do Brasil Origins (APK para Android), permitindo acessar sua conta e novidades", "quem": "Todo mundo", "slash": True},
 
