@@ -6404,6 +6404,30 @@ async def resumir_memorias_cmd(ctx):
     await ctx.send(f"🧠 **Compactação de Memória Concluída!**\nForam fundidas {qtd_compactados} memórias antigas em um resumo compactado.\nTotal de memórias agora: {qtd_depois} (era {qtd_antes}) ✅")
 
 
+
+@bot.command(name="status_sistema")
+async def status_sistema_cmd(ctx):
+    """!status_sistema — mostra um panorama geral de leitura com métricas e status dos sistemas do bot."""
+    ping = round(bot.latency * 1000) if getattr(bot, "latency", None) is not None else 0
+    mems_qtd = len(globals().get("memorias", [])) if isinstance(globals().get("memorias"), list) else 0
+    fatos_qtd = len(aprendizado.get("fatos", [])) if isinstance(aprendizado, dict) and isinstance(aprendizado.get("fatos"), list) else 0
+    regras_qtd = len(globals().get("lista_regras", [])) if isinstance(globals().get("lista_regras"), list) else 0
+    bloq_qtd = len(globals().get("bloqueados", [])) if isinstance(globals().get("bloqueados"), list) else 0
+    cfg_avisos = _cfg_avisos_uteis() if callable(globals().get("_cfg_avisos_uteis")) else {}
+    avisos_st = "🟢 Ativado" if cfg_avisos.get("ativo") else "🔴 Desativado"
+    modo_resp = str(config.get("modo", "mensagem")).capitalize()
+    xingar_st = str(config.get("xingar", "off")).upper()
+    msg = (
+        f"📊 **Status Geral dos Sistemas**\n"
+        f"⚡ **Latência:** {ping}ms\n"
+        f"🧠 **Memórias Salvas:** {mems_qtd} | 💡 **Aprendizados:** {fatos_qtd}\n"
+        f"📜 **Regras Ativas:** {regras_qtd} | 🔇 **Bloqueados:** {bloq_qtd}\n"
+        f"📢 **Lembretes Úteis:** {avisos_st}\n"
+        f"🔊 **Modo de Resposta:** {modo_resp} | 🤬 **Modo Xingar:** {xingar_st}"
+    )
+    await ctx.send(msg)
+
+
 # --- Painel de Aprendizados (View persistente) ----------------------------
 class PainelAprendizadosView(discord.ui.View):
     def __init__(self):
