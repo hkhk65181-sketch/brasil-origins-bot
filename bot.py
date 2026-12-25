@@ -9364,6 +9364,73 @@ async def resumo_social_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+
+def _pediu_ver_resumo_automacoes(texto):
+    t = (texto or "").strip().lower()
+    return t in (
+        "resumo das automacoes",
+        "resumo das automações",
+        "ver resumo das automacoes",
+        "ver resumo das automações",
+        "mostrar resumo das automacoes",
+        "mostrar resumo das automações",
+        "status das automacoes",
+        "status das automações",
+        "resumo dos lembretes auto",
+        "ver resumo de automacoes"
+    )
+
+
+@bot.command(name="resumo_automacoes")
+async def resumo_automacoes_cmd(ctx):
+    """!resumo_automacoes — consulta o status consolidado de todas as automações e avisos periódicos."""
+    c_dicas = _cfg_dicas_auto() if callable(globals().get("_cfg_dicas_auto")) else {}
+    c_avisos = _cfg_avisos_auto() if callable(globals().get("_cfg_avisos_auto")) else {}
+    c_alertas = _cfg_alertas_auto() if callable(globals().get("_cfg_alertas_auto")) else {}
+    c_lembretes = _cfg_lembretes_auto() if callable(globals().get("_cfg_lembretes_auto")) else {}
+
+    st_dicas = "🟢 Ativo" if c_dicas.get("ativo") else "🔴 Desativado"
+    st_avisos = "🟢 Ativo" if c_avisos.get("ativo") else "🔴 Desativado"
+    st_alertas = "🟢 Ativo" if c_alertas.get("ativo") else "🔴 Desativado"
+    st_lembretes = "🟢 Ativo" if c_lembretes.get("ativo") else "🔴 Desativado"
+
+    int_dicas = f"{c_dicas.get('intervalo_minutos', 60)} min"
+    int_avisos = f"{c_avisos.get('intervalo_minutos', 45)} min"
+    int_alertas = f"{c_alertas.get('intervalo_minutos', 90)} min"
+    int_lembretes = f"{c_lembretes.get('intervalo_minutos', 60)} min"
+
+    embed = discord.Embed(
+        title="🤖 Resumo das Automações e Lembretes Auto",
+        description="Panorama das mensagens e avisos periódicos configurados no bot:",
+        color=discord.Color.blue()
+    )
+    embed.add_field(
+        name="💡 Dicas Automáticas (!dicas_auto)",
+        value=f"• **Status:** {st_dicas}\n• **Intervalo:** {int_dicas}",
+        inline=True
+    )
+    embed.add_field(
+        name="📢 Avisos Automáticos (!avisos_auto)",
+        value=f"• **Status:** {st_avisos}\n• **Intervalo:** {int_avisos}",
+        inline=True
+    )
+    embed.add_field(
+        name="🛡️ Alertas de Segurança (!alertas_auto)",
+        value=f"• **Status:** {st_alertas}\n• **Intervalo:** {int_alertas}",
+        inline=True
+    )
+    embed.add_field(
+        name="⏰ Lembretes Gerais (!lembretes_auto)",
+        value=f"• **Status:** {st_lembretes}\n• **Intervalo:** {int_lembretes}",
+        inline=True
+    )
+
+    if ctx.guild and getattr(ctx.guild, "icon", None):
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    embed.set_footer(text="Consulta de leitura • Automações consolidadas em tempo real")
+    await ctx.send(embed=embed)
+
+
 # --- Sistema de Status / Humor Pessoal dos Players (!humor, !ver_humor, !limpar_humor, !painel_humor) ---
 def _cfg_humor():
     cfg = config.get("humor_players")
@@ -14545,6 +14612,15 @@ async def on_message(message):
         ctx = await bot.get_context(message)
         if ctx:
             cmd = bot.get_command("painel_sistemas")
+            if cmd:
+                await ctx.invoke(cmd)
+                return
+
+
+    if _pediu_ver_resumo_automacoes(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            cmd = bot.get_command("resumo_automacoes")
             if cmd:
                 await ctx.invoke(cmd)
                 return
