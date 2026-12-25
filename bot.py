@@ -13751,8 +13751,14 @@ async def google_cmd(ctx, *, termo: str = ""):
     if not resultados:
         await ctx.send("Não achei nada pra isso agora 🙂")
         return
-    linhas = [f"**{i}. {titulo}**\n{link}" for i, (titulo, link) in enumerate(resultados, 1)]
-    await ctx.send(f"🔎 **Resultados para _{termo}_:**\n\n" + "\n\n".join(linhas))
+    linhas = [f"**{i}. {titulo}**\n{link}" for i, (titulo, link) in enumerate(resultados, 1) if isinstance(titulo, str) and titulo.strip() and isinstance(link, str) and link.strip()]
+    if not linhas:
+        await ctx.send("Não achei resultados válidos pra isso agora 🙂")
+        return
+    texto_final = "\n\n".join(linhas)
+    if len(texto_final) > 1850:
+        texto_final = texto_final[:1850] + "\n..."
+    await ctx.send(f"🔎 **Resultados para _{termo}_:**\n\n" + texto_final)
 
 
 # --- Comandos slash (/) -----------------------------------------------------
