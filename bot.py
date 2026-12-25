@@ -9522,6 +9522,87 @@ async def painel_humor_cmd(ctx):
     await ctx.send(embed=embed, view=PainelHumorView())
 
 
+class EditarBioModal(discord.ui.Modal, title="📝 Definir Bio Personalizada"):
+    texto = discord.ui.TextInput(
+        label="Sua Bio Personalizada",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: Apaixonado por construções no Minecraft...",
+        min_length=3,
+        max_length=250,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        conteudo = self.texto.value.strip()
+        if not conteudo:
+            await interaction.response.send_message("Informe um texto válido para sua bio 🙂", ephemeral=True)
+            return
+        conteudo_filtrado = _filtrar_palavroes(conteudo)
+        cfg_bios = _cfg_bios()
+        cfg_bios[str(interaction.user.id)] = {
+            "bio": conteudo_filtrado[:250],
+            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        }
+        salvar_json(ARQUIVO_CONFIG, config)
+        await interaction.response.send_message(
+            f"Sua bio personalizada foi atualizada com sucesso! ✅\n> _{conteudo_filtrado[:250]}_",
+            ephemeral=True
+        )
+
+
+class PainelBioView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📖 Minha Bio", style=discord.ButtonStyle.primary, custom_id="bio_painel_ver")
+    async def btn_ver(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg_bios = _cfg_bios()
+        dados = cfg_bios.get(str(interaction.user.id))
+        if dados and isinstance(dados, dict) and dados.get("bio"):
+            bio_txt = dados.get("bio")
+            quando = dados.get("quando", "")
+            msg = f"📖 **Sua Bio Atual:**\n> _{bio_txt}_"
+            if quando:
+                msg += f"\n\n_Atualizado em: {quando}_"
+            await interaction.response.send_message(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message("Você ainda não possui uma bio personalizada cadastrada 🙂", ephemeral=True)
+
+    @discord.ui.button(label="✏️ Defina / Editar Bio", style=discord.ButtonStyle.success, custom_id="bio_painel_editar")
+    async def btn_editar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(EditarBioModal())
+
+    @discord.ui.button(label="🧹 Limpar Bio", style=discord.ButtonStyle.danger, custom_id="bio_painel_limpar")
+    async def btn_limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg_bios = _cfg_bios()
+        uid = str(interaction.user.id)
+        if uid in cfg_bios:
+            del cfg_bios[uid]
+            salvar_json(ARQUIVO_CONFIG, config)
+            await interaction.response.send_message("Sua bio personalizada foi removida com sucesso! 🧹", ephemeral=True)
+        else:
+            await interaction.response.send_message("Você não possui nenhuma bio cadastrada para remover 🙂", ephemeral=True)
+
+
+@bot.command(name="painel_bio")
+async def painel_bio_cmd(ctx):
+    """!painel_bio — exibe o painel interativo de Bio Personalizada com botões."""
+    embed = discord.Embed(
+        title="📝 Painel de Bio Personalizada",
+        description=(
+            "Gerencie sua bio exibida no seu perfil do servidor pelos botões abaixo!\n\n"
+            "📖 **Minha Bio** — Veja sua bio personalizada atual\n"
+            "✏️ **Definir / Editar Bio** — Cadastre ou altere sua bio (máx. 250 caracteres)\n"
+            "🧹 **Limpar Bio** — Apague sua bio personalizada"
+        ),
+        color=discord.Color.blue()
+    )
+    if ctx.guild and getattr(ctx.guild, "icon", None):
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    embed.set_footer(text="Brasil Origins • Sistema de Bio dos Players")
+    await ctx.send(embed=embed, view=PainelBioView())
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -9587,6 +9668,8 @@ async def on_ready():
         bot.add_view(PainelMetasView())
 
         bot.add_view(PainelDesejosView())
+
+        bot.add_view(PainelBioView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
