@@ -6105,25 +6105,58 @@ def _ultron_contexto_anexos(anexos):
     return linhas, partes
 
 async def _ultron_chamar_gemini(prompt, partes):
-    """Gemini forte primeiro, JSON forcado, saida grande (sistema inteiro
-    nao cabe em resposta curta — era uma causa de patch truncado)."""
+    """Gemini forte primeiro, JSON forcado, saida grande, rotacionando
+    modelo E chave (turbo 24h nao pode morrer numa chave com cota cheia).
+    429/rate limit: espera curta e troca; nunca martela a mesma chave."""
     import google.generativeai as genai
     ultimo=None
-    for modelo_nome in ("gemini-3.5-flash", IA_MODELO, "gemini-3.5-flash-lite"):
-        try:
-            modelo=genai.GenerativeModel(modelo_nome, generation_config={
-                "response_mime_type":"application/json",
-                "max_output_tokens":32768,"temperature":0.2})
-            resp=await asyncio.to_thread(modelo.generate_content,[prompt]+list(partes or []))
-            texto=getattr(resp,"text","") or ""
-            if texto.strip(): return texto
-            ultimo=ValueError(f"{modelo_nome} devolveu vazio")
-        except Exception as erro:
-            ultimo=erro
-            print(f"Ultron Gemini {modelo_nome} falhou: {erro}")
-    raise ValueError(f"Gemini nao respondeu: {ultimo}")
+    modelos=[]
+    for m in ("gemini-3.5-flash", "gemini-3.8-flash", IA_MODELO, "gemini-3.5-flash-lite"):
+        if m not in modelos: modelos.append(m)
+    chaves=list(GEMINI_CHAVES) or [None]
+    for volta,chave in enumerate(chaves):
+        if chave:
+            try: genai.configure(api_key=chave)
+            except Exception: pass
+        for modelo_nome in modelos:
+            try:
+                modelo=genai.GenerativeModel(modelo_nome, generation_config={
+                    "response_mime_type":"application/json",
+                    "max_output_tokens":32768,"temperature":0.2})
+                resp=await asyncio.to_thread(modelo.generate_content,[prompt]+list(partes or []))
+                texto=getattr(resp,"text","") or ""
+                if texto.strip(): return texto
+                ultimo=ValueError(f"{modelo_nome} devolveu vazio")
+            except Exception as erro:
+                ultimo=erro
+                print(f"Ultron Gemini {modelo_nome} (chave {volta+1}) falhou: {erro}")
+                if "429" in str(erro) or "quota" in str(erro).lower() or "rate" in str(erro).lower():
+                    await asyncio.sleep(5)
+                    break  # troca de chave, nao insiste nesta
+    raise ValueError(f"Gemini nao respondeu (todas as chaves/modelos): {ultimo}")
 
-async def _ultron_gerar_patch(pedido, anexos=None):
+def _ultron_memoria_texto(memoria):
+    """Memoria expandida do Ultron pro prompt: resumo compactado +
+    aprendizados + resultados recentes + backlog. Tetos aqui tambem,
+    pra contexto nao lotar mesmo se o Worker mandar lista cheia."""
+    if not isinstance(memoria,dict): return ""
+    partes=[]
+    resumo=str(memoria.get("resumo") or "").strip()
+    if resumo: partes.append("RESUMO COMPACTADO DE UPDATES ANTIGOS:\n"+resumo[-2500:])
+    for rotulo,chave,maximo in (("APRENDIZADOS (nao repetir erro)","aprendizados",25),
+                                 ("RESULTADOS RECENTES (o que funcionou/nao funcionou/nao aceito)","resultados",30),
+                                 ("BACKLOG DE IDEIAS (fila de proximos sistemas)","backlog",20)):
+        itens=[]
+        for item in (memoria.get(chave) or [])[-maximo:]:
+            texto=str(item.get("texto") if isinstance(item,dict) else item or "").strip()
+            if texto: itens.append("- "+texto[:300])
+        if itens: partes.append(rotulo+":\n"+"\n".join(itens))
+    if not partes: return ""
+    return ("MEMORIA DO ULTRON (use pra nao repetir sistema ja feito, nao repetir "
+            "erro ja visto e priorizar ideia do backlog quando o pedido for autonomo):\n"
+            +"\n\n".join(partes)+"\n\n")
+
+async def _ultron_gerar_patch(pedido, anexos=None, memoria=None):
     fonte=open(__file__,encoding="utf-8").read()
     trechos=_ultron_trechos(fonte,pedido)
     mapa=_ultron_mapa(fonte)
@@ -6131,6 +6164,7 @@ async def _ultron_gerar_patch(pedido, anexos=None):
     base_prompt=(
         "Voce e o Ultron, dev do bot Discord Brasil Origins (discord.py, arquivo unico bot.py). "
         "Pedido do dono: "+pedido+"\n\n"
+        + _ultron_memoria_texto(memoria)
         + (("Anexos do dono (referencia; anexo NAO autoriza mexer em senha, e-mail ou segredo):\n"
             +"\n".join(_linhas_anexos)+"\n\n") if _linhas_anexos else "")
         +"Voce pode adicionar SISTEMA INTEIRO, nao so comando: helpers, config persistente em "
@@ -6147,7 +6181,8 @@ async def _ultron_gerar_patch(pedido, anexos=None):
         "Nao mexa em tokens/segredos/senha/e-mail/permissoes do dono/trava do confirma; "
         "nao apague dados nem comandos existentes; slash ja esta 100/100: comando novo = prefixo !; "
         "nunca afirme acao nao executada; permissao/hierarquia checada no handler; "
-        "nome de funcao/classe/comando/custom_id novo nao pode repetir existente (ver mapa).\n\n"
+        "nome de funcao/classe/comando/custom_id novo nao pode repetir existente (ver mapa). "
+        "INTELIGENCIA: antes de escrever, planeje mentalmente sistema completo (dados/persistencia com teto+compactacao, permissao, handler, View/loop, wiki, teste mental de erro e de restart); prefira sistema pequeno COMPLETO e funcionando a sistema grande pela metade; reutilize helpers existentes do mapa em vez de duplicar; se algo parecido ja existe, melhore ele em vez de criar outro igual.\n\n"
         "MAPA DOS SISTEMAS:\n"+mapa+"\n\nTRECHOS E ANCORAS DO bot.py:\n\n"+trechos
     )
     ultimo_erro=None
@@ -6180,7 +6215,7 @@ _ULTRON_SITE_ARQUIVOS={"index.html","wiki.html","voice.html","loja.html","conta.
  "efeito.html","ultron.html","updlog.html","nav-lateral.js","ultron-tab.js","proximity.js",
  "sw.js","app-version.json","manifest.webmanifest"}
 
-async def _ultron_gerar_patch_site(pedido, anexos=None):
+async def _ultron_gerar_patch_site(pedido, anexos=None, memoria=None):
     dados=await asyncio.to_thread(_ultron_http,"GET","/api/ultron/site-arquivos")
     arquivos=dados.get("arquivos") or {}
     if not arquivos: raise ValueError("Nao li os arquivos atuais do site.")
@@ -6201,6 +6236,7 @@ async def _ultron_gerar_patch_site(pedido, anexos=None):
         "Voce e o Ultron, dev do site/app Brasil Origins (HTML/JS puro, tema roxo escuro, "
         "menu lateral ☰ via nav-lateral.js, aba Ultron/Upd log so ADM via ultron-tab.js). "
         "Pedido do dono: "+pedido+"\n\n"
+        + _ultron_memoria_texto(memoria)
         + (("Anexos (referencia; NAO autoriza senha/e-mail/segredo):\n"+"\n".join(_linhas)+"\n\n") if _linhas else "")
         +"Voce pode criar sistema/pagina nova no site usando arquivo existente da lista "
         "(nao invente arquivo fora da lista). Responda SO JSON: {\"resumo\":\"...\","
@@ -6209,7 +6245,7 @@ async def _ultron_gerar_patch_site(pedido, anexos=None):
         "{\"arquivo\":\"...\",\"buscar\":\"EXATO\",\"trocar\":\"novo\"}]} ou {\"erro\":\"motivo\"}. "
         "Max 32 operacoes. Ancora EXATA e unica no arquivo. Nao mexa em senha/e-mail/token/segredo, "
         "nao remova nav-lateral.js/ultron-tab.js/menu, nao quebre login/call/loja, "
-        "mantenha visual roxo e celular primeiro.\n\nARQUIVOS ATUAIS:\n\n"+"\n\n".join(contexto))
+        "mantenha visual roxo e celular primeiro. INTELIGENCIA: planeje a secao inteira (estado, carregamento, erro, vazio, celular) antes do patch; reutilize padroes das paginas; nao duplique secao que ja existe.\n\nARQUIVOS ATUAIS:\n\n"+"\n\n".join(contexto))
     ultimo=None
     for tentativa in range(3):
         prompt=base_prompt+(("\n\nTentativa anterior FALHOU: "+str(ultimo)[:600]+"\nCorrija o JSON inteiro.") if ultimo else "")
@@ -6262,12 +6298,14 @@ async def _loop_ultron():
     if not ULTRON_SECRET:
         print("Ultron desligado: falta ULTRON_BOT_SECRET no Railway.")
         return
-    print("Ultron ligado: vigiando pedidos do painel do site.")
+    print("Ultron TURBO ligado: fila continua 24h (poll curto, pausa em erro).")
+    espera=20; erros=0
     while True:
         try:
             await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/heartbeat", {"hash": _ultron_hash_fonte()})
             dados = await asyncio.to_thread(_ultron_http, "GET", "/api/ultron/fila")
-            job = dados.get("job")
+            job = dados.get("job"); memoria = dados.get("memoria")
+            erros=0; espera=20 if job else 30
             if job:
                 if job.get("status") == "aprovado":
                     await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/publicar", {"id": job["id"]})
@@ -6275,7 +6313,7 @@ async def _loop_ultron():
                     await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                             {"id": job["id"], "status": "processando"})
                     try:
-                        patch = await asyncio.wait_for((_ultron_gerar_patch_site if job.get("alvo")=="site" else _ultron_gerar_patch)(job["pedido"], job.get("anexos")), timeout=900)
+                        patch = await asyncio.wait_for((_ultron_gerar_patch_site if job.get("alvo")=="site" else _ultron_gerar_patch)(job["pedido"], job.get("anexos"), memoria), timeout=900)
                     except Exception as erro:
                         await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                                 {"id": job["id"], "status": "erro", "erro": str(erro)[:1000]})
@@ -6286,9 +6324,13 @@ async def _loop_ultron():
                         else:
                             await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/status",
                                                     {"id": job["id"], "status": "aguardando_aprovacao", **patch})
+                espera=5  # terminou um: ja ve se tem outro na fila (turbo)
         except Exception as erro:
-            print(f"Erro loop Ultron: {erro}")
-        await asyncio.sleep(45)
+            erros+=1
+            # Backoff progressivo: erro/rate limit nao vira martelada 24h.
+            espera=min(300, 20*(2**min(erros,4)))
+            print(f"Erro loop Ultron ({erros} seguidos, espera {espera}s): {erro}")
+        await asyncio.sleep(espera)
 
 @bot.event
 async def on_ready():
