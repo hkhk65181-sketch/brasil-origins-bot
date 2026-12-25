@@ -9722,10 +9722,16 @@ async def proibir_cmd(ctx, *, texto: str = ""):
 async def regras_cmd(ctx):
     """!regras_bot — lista as proibições salvas."""
     if not lista_regras:
-        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
+        await ctx.send("🚫 **Regras do Bot**: Nenhuma proibição salva no momento. Usa `!proibir <coisa>` para criar uma.")
         return
-    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
-    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
+    linhas = []
+    for i, r in enumerate(lista_regras, 1):
+        autor = r.get("autor", "?")
+        quando = r.get("quando", "")
+        data_str = f" • _{quando}_" if quando else ""
+        linhas.append(f"**{i}.** {r.get('texto', '')}\n└ 👤 Adicionado por **{autor}**{data_str}")
+    cabecalho = f"🚫 **Regras — Coisas que o bot NÃO pode fazer** ({len(lista_regras)})\n\n"
+    await _enviar_em_partes(ctx.send, cabecalho + "\n\n".join(linhas))
 
 
 @bot.command(name="esquecer_regra")
