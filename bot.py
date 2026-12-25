@@ -8643,6 +8643,49 @@ async def limpar_metas_cmd(ctx):
         await ctx.send("Você não possui metas salvas para limpar 🙂")
 
 
+def _otimizar_memorias_sistema(limite=50):
+    global memorias
+    if not isinstance(memorias, list):
+        memorias = []
+        return 0, 0
+    unicas = []
+    vistos = set()
+    removidos_dup = 0
+    for m in memorias:
+        if not isinstance(m, dict):
+            removidos_dup += 1
+            continue
+        txt = str(m.get("texto") or "").strip().lower()
+        if not txt or txt in vistos:
+            removidos_dup += 1
+            continue
+        vistos.add(txt)
+        unicas.append(m)
+    removidos_teto = 0
+    if len(unicas) > limite:
+        removidos_teto = len(unicas) - limite
+        unicas = unicas[-limite:]
+    if removidos_dup > 0 or removidos_teto > 0:
+        memorias[:] = unicas
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+    return removidos_dup, removidos_teto
+
+
+@bot.command(name="otimizar_memorias")
+@commands.has_permissions(manage_guild=True)
+async def otimizar_memorias_cmd(ctx, limite: int = 50):
+    """!otimizar_memorias [teto] — compacta e remove duplicatas das memórias salvas do bot."""
+    if limite < 5 or limite > 200:
+        await ctx.send("O limite deve ser entre 5 e 200 memórias 🙂")
+        return
+    rem_dup, rem_teto = _otimizar_memorias_sistema(limite)
+    total_atual = len(memorias)
+    if rem_dup == 0 and rem_teto == 0:
+        await ctx.send(f"🧹 As memórias do bot já estão otimizadas! ({total_atual} memórias ativas)")
+    else:
+        await ctx.send(f"✅ Memórias otimizadas! Duplicadas/vazias removidas: {rem_dup} | Removidas por teto: {rem_teto} | Total restante: {total_atual}")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
