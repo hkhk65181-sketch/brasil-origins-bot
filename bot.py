@@ -8826,6 +8826,128 @@ async def painel_metas_cmd(ctx):
     await ctx.send(embed=embed, view=PainelMetasView())
 
 
+# --- Sistema de Avisos Úteis Automáticos Periódicos (!avisos_auto) ---
+_AVISOS_COMUNIDADE = [
+    "📢 **Aviso Útil:** Resgate suas moedas diárias com o comando `!daily` para evoluir na economia do servidor!",
+    "📢 **Aviso Útil:** Para conectar no nosso servidor de Minecraft Bedrock, use o IP `jogar.brasilorigins.com` na porta `19132` (veja `!ip`)!",
+    "📢 **Aviso Útil:** Crie e acompanhe suas metas pessoais no servidor utilizando o comando `!meta`!",
+    "📢 **Aviso Útil:** Adicione itens à sua lista de desejos da comunidade usando `!desejo <seu pedido>`!",
+    "📢 **Aviso Útil:** Veja o resumo geral da comunidade e economia em tempo real com o comando `!resumo_comunidade`!",
+    "📢 **Aviso Útil:** Acesse nosso site oficial para criar sua conta ou tirar dúvidas: use `!site` ou `!app`!",
+    "📢 **Aviso Útil:** Confira as regras e diretrizes do servidor com o comando `!regras` e `!regras_bot`!",
+    "📢 **Aviso Útil:** Precisa de suporte ou parceria? Abra um ticket com o comando `!ticket`!",
+]
+
+def _cfg_avisos_auto():
+    cfg = config.get("avisos_auto")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["avisos_auto"] = cfg
+    cfg.setdefault("ativo", True)
+    cfg.setdefault("canal_id", None)
+    cfg.setdefault("intervalo_minutos", 120)
+    cfg.setdefault("ultimo_envio", 0.0)
+    cfg.setdefault("indice_aviso", 0)
+    return cfg
+
+async def _loop_avisos_auto():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_avisos_auto()
+            if cfg.get("ativo", True):
+                agora = time.time()
+                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 120))) * 60
+                ultimo = float(cfg.get("ultimo_envio", 0.0))
+                if agora - ultimo >= intervalo_sec:
+                    canal = None
+                    cid = cfg.get("canal_id")
+                    if cid:
+                        canal = bot.get_channel(int(cid))
+                    if canal is None:
+                        cid_setup = config.get("canal_setup_id")
+                        if cid_setup:
+                            canal = bot.get_channel(int(cid_setup))
+                    if canal is None:
+                        guild = bot.get_guild(GUILD_OFICIAL_ID)
+                        if guild:
+                            canal = discord.utils.get(guild.text_channels, name="anuncios") or discord.utils.get(guild.text_channels, name="avisos") or discord.utils.get(guild.text_channels, name="chat-br") or discord.utils.get(guild.text_channels, name="geral")
+                    if canal and hasattr(canal, "send"):
+                        idx = int(cfg.get("indice_aviso", 0)) % len(_AVISOS_COMUNIDADE)
+                        texto_aviso = _AVISOS_COMUNIDADE[idx]
+                        cfg["indice_aviso"] = (idx + 1) % len(_AVISOS_COMUNIDADE)
+                        cfg["ultimo_envio"] = agora
+                        salvar_json(ARQUIVO_CONFIG, config)
+                        await canal.send(
+                            texto_aviso,
+                            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
+                        )
+        except Exception as erro:
+            print(f"Erro no loop de avisos auto: {erro}")
+        await asyncio.sleep(60)
+
+@bot.command(name="avisos_auto")
+@commands.has_permissions(manage_guild=True)
+async def avisos_auto_cmd(ctx, acao: str = "", *, param: str = ""):
+    """!avisos_auto [on|off|canal #canal|intervalo <min>|agora|status] — Avisos periódicos úteis (só staff)."""
+    cfg = _cfg_avisos_auto()
+    sub = acao.strip().lower()
+    p = param.strip()
+
+    if sub in ("on", "ligar", "ativar"):
+        cfg["ativo"] = True
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("📢 **Avisos automáticos LIGADOS!** O bot enviará avisos periódicos úteis no canal configurado.")
+    elif sub in ("off", "desligar", "desativar"):
+        cfg["ativo"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("📢 **Avisos automáticos DESLIGADOS.**")
+    elif sub == "canal":
+        if ctx.message.channel_mentions:
+            canal_alvo = ctx.message.channel_mentions[0]
+        elif p.isdigit():
+            canal_alvo = ctx.guild.get_channel(int(p))
+        else:
+            canal_alvo = None
+        if canal_alvo:
+            cfg["canal_id"] = canal_alvo.id
+            salvar_json(ARQUIVO_CONFIG, config)
+            await ctx.send(f"📢 Canal de avisos automáticos definido para {canal_alvo.mention}!")
+        else:
+            await ctx.send("⚠️ Marque um canal válido ou passe a ID (ex: `!avisos_auto canal #anuncios`).")
+    elif sub == "intervalo":
+        if p.isdigit() and int(p) >= 15:
+            minutos = int(p)
+            cfg["intervalo_minutos"] = minutos
+            salvar_json(ARQUIVO_CONFIG, config)
+            await ctx.send(f"⏱️ Intervalo dos avisos automáticos ajustado para **{minutos} minutos**.")
+        else:
+            await ctx.send("⚠️ O intervalo mínimo é de 15 minutos (ex: `!avisos_auto intervalo 120`).")
+    elif sub == "agora":
+        idx = int(cfg.get("indice_aviso", 0)) % len(_AVISOS_COMUNIDADE)
+        texto_aviso = _AVISOS_COMUNIDADE[idx]
+        cfg["indice_aviso"] = (idx + 1) % len(_AVISOS_COMUNIDADE)
+        cfg["ultimo_envio"] = time.time()
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(
+            texto_aviso,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False)
+        )
+    else:
+        st = "🟢 Ligado" if cfg.get("ativo", True) else "🔴 Desligado"
+        cid = cfg.get("canal_id")
+        canal_obj = ctx.guild.get_channel(int(cid)) if cid else None
+        canal_nome = canal_obj.mention if canal_obj else "Automático (anuncios / chat-br / geral)"
+        inter = cfg.get("intervalo_minutos", 120)
+        await ctx.send(
+            f"📢 **Sistema de Avisos Automáticos**\n"
+            f"• **Status:** {st}\n"
+            f"• **Canal:** {canal_nome}\n"
+            f"• **Intervalo:** a cada {inter} minutos\n\n"
+            f"💡 *Uso:* `!avisos_auto on|off` | `!avisos_auto canal #canal` | `!avisos_auto intervalo <min>` | `!avisos_auto agora`"
+        )
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -8833,6 +8955,11 @@ async def on_ready():
     if not getattr(bot, "_loop_lembretes_auto_iniciado", False):
         bot._loop_lembretes_auto_iniciado = True
         bot.loop.create_task(_loop_lembretes_auto())
+
+
+    if not getattr(bot, "_loop_avisos_auto_iniciado", False):
+        bot._loop_avisos_auto_iniciado = True
+        bot.loop.create_task(_loop_avisos_auto())
 
     if not getattr(bot, "_loop_dicas_auto_iniciado", False):
         bot._loop_dicas_auto_iniciado = True
