@@ -526,6 +526,10 @@ def pode_administrar(member, acao):
     perms = member.guild_permissions
     if perms.administrator:
         return True
+    if acao == "tema_natalino":
+        # Renomeia TODOS os chats: só dono/Administrador (já liberados
+        # acima). Gerenciar Canais sozinho não basta.
+        return False
     if acao == "inspirar_servidor":
         return perms.manage_guild or (perms.manage_channels and perms.manage_roles)
     if acao in ("criar_canal", "renomear_canal", "refazer_canal", "apagar_canal",
@@ -637,6 +641,12 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     baixo = texto.lower()
     def limpa(v):
         return (v or "").strip(" .!?,#@")
+    # Tema natalino em todos os chats (2026-12-25: "Ele não tá deixando
+    # os chats tema natalino"): detector próprio antes dos genéricos,
+    # senão a frase caía na IA conversando sem renomear nada.
+    _tema_natal = _pedido_tema_natalino(texto)
+    if _tema_natal:
+        return {"acao": "tema_natalino", "nome": _tema_natal}
     m = re.search(r"\bcria(?:r)?\s+(?:uma\s+)?categoria\s+(?:chamada\s+)?(.+)$", texto, re.I)
     if m:
         return {"acao": "criar_categoria", "nome": limpa(m.group(1))}
@@ -1088,6 +1098,206 @@ async def _embelezar_todos_canais(guild, autor, estilo=""):
     return "\n".join(partes)
 
 
+# --- Tema natalino nos chats ------------------------------------------------
+# "deixa os chats tema natalino confirma" renomeia todos os chats com
+# emoji de Natal; "tira o tema natalino confirma" volta os nomes do
+# backup feito antes. Só dono/Administrador, com a trava do confirma
+# (mexe em todos os chats de uma vez, igual apagar/organizar em massa).
+_EMOJIS_NATAL_CANAL = [
+    (("anuncios", "anuncio", "avisos", "aviso", "novidades"), "🔔"),
+    (("eventos", "evento", "sorteio", "sorteios", "giveaway"), "🎁"),
+    (("loja", "shop", "vip", "premium", "economia", "coins"), "🎁"),
+    (("ticket", "tickets"), "🎁"),
+    (("midia", "fotos", "foto", "imagens", "clips", "memes", "meme"), "🎅"),
+    (("comandos", "comando", "bot", "assistente", "ia-"), "🎅"),
+    (("jogos", "jogo", "games", "minecraft", "smp", "raids", "raid"), "⛄"),
+    (("musica", "musicas", "voz", "call", "chamada"), "🔔"),
+    (("suporte", "ajuda", "denuncia", "denuncias", "logs", "log"), "🕯️"),
+    (("staff", "equipe", "admin", "cargos", "cargo"), "🦌"),
+    (("wiki", "info", "sugestoes", "sugestao", "ideias", "verificar", "verificacao"), "⭐"),
+    (("site", "links", "link", "youtube", "videos", "video"), "❄️"),
+    (("regras", "regra"), "⭐"),
+]
+
+
+def _pedido_tema_natalino(texto):
+    """'aplicar'/'restaurar'/None pra frase de tema natalino nos chats.
+
+    Só pedido de verdade: relato ("não tá deixando os chats tema
+    natalino", "tema natalino não funcionou"), pergunta ("como coloca
+    tema natalino nos chats?"), elogio e "feliz natal" não disparam.
+    Precisa mirar nos chats/canais/servidor (plural): "cria um chat
+    natalino" e "cargo natalino" não são renomear todos."""
+    bruto = texto or ""
+    norm = re.sub(r"<@!?\d+>", " ", _normalizar_texto(bruto))
+    if "natal" not in norm:
+        return None
+    # "tira o tema natalino confirma" não fala "chats", mas é o mesmo
+    # sistema: tema/nomes + natal também mira nos chats.
+    if not re.search(r"\b(chats|canais|servidor|server|tema|nomes)\b", norm) and "todos" not in norm:
+        return None
+    if re.search(r"\b(como|por ?que|pq|quando|onde|qual)\b", norm):
+        return None
+    if re.search(r"\b(nao funciona|nao funcionou|nao ta|nao esta|nao deixa|"
+                 r"nao deixando|nao consegue|nao quer|bugad|quebrad|falhou|"
+                 r"travou|erro)\b", norm):
+        return None
+    if re.search(r"\bnao\s+(deixa|coloca|faz|poe|bota|aplica|muda|renomeia|tira|remove)\b", norm):
+        return None
+    if re.search(r"\b(ta|esta|ficou)\s+(muito\s+)?(bonito|legal|dahora|top)\b", norm):
+        return None
+    if "foto" in norm or "imagem" in norm:
+        return None
+    # Criar chats novos não é renomear os que existem.
+    if re.search(r"\b(cria|criar|crie)\s+(os\s+|uns\s+|\d+\s+|maximos\s+|todos\s+)?"
+                 r"(de\s+)?(chats|canais)\b", norm):
+        return None
+    # Restaurar primeiro: "tira o tema natalino", "volta os nomes".
+    if re.search(r"\b(tira|tirar|remove|remover|desfaz|desfazer|volta|voltar|"
+                 r"restaura|restaurar|apaga|apagar|deleta|deletar|limpa|limpar)\b", norm):
+        return "restaurar"
+    if re.search(r"\b(deixa|deixar|coloca|colocar|faz|fazer|poe|por|bota|"
+                 r"botar|aplica|aplicar|ativa|ativar|muda|mudar|renomeia|"
+                 r"renomear|organiza|organizar|customiza|enfeita|enfeitar|"
+                 r"decora|decorar|quero)\b", norm):
+        return "aplicar"
+    if re.search(r"\btema\s+(de\s+)?natal", norm):
+        return "aplicar"
+    return None
+
+
+def _pode_tema_natalino(autor, guild):
+    """Só dono (da guild ou conta pessoal do Guilherme) ou Administrador."""
+    if autor is None or guild is None:
+        return False
+    return (autor.id == guild.owner_id or autor.id == DONO_PESSOAL_ID
+            or bool(getattr(autor.guild_permissions, "administrator", False)))
+
+
+def _nome_natalino_canal(nome_atual, tipo="text"):
+    """'🇧🇷┃chat-br' -> '🎄┃chat-br'; já natalino continua igual."""
+    base = re.sub(r"^[^\wÀ-ÿ]+[┃|・·-]*", "", (nome_atual or "").strip()).strip("┃|・·- ")
+    if not base:
+        base = (nome_atual or "").strip()
+    # Desfaz fonte sans anterior pra não empilhar estilo em cima de estilo.
+    base = "".join(
+        chr(ord(c) - 0x1D5EE + 97) if 0x1D5EE <= ord(c) <= 0x1D607 else
+        chr(ord(c) - 0x1D7EC + 48) if 0x1D7EC <= ord(c) <= 0x1D7F5 else c
+        for c in base)
+    chave = _normalizar_texto(base).replace("_", "-").replace(" ", "-")
+    emoji = "🎄"
+    for palavras, em in _EMOJIS_NATAL_CANAL:
+        if any(palavra in chave for palavra in palavras):
+            emoji = em
+            break
+    if tipo == "voice":
+        return f"{emoji}┃{base}"[:100]
+    return f"{emoji}┃{chave}"[:100]
+
+
+def _canais_tema_natalino(guild):
+    """Chats que o tema renomeia: sem categorias (restaurar categoria
+    pelo backup duplicaria), sem memória/backup e sem tickets abertos."""
+    return [c for c in sorted(guild.channels, key=lambda c: (c.position, c.id))
+            if not isinstance(c, discord.CategoryChannel)
+            and c.name not in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME)
+            and "ticket-" not in c.name]
+
+
+async def _aplicar_tema_natalino(guild, autor, canal_atual=None):
+    """Backup nomeado ANTES; se o backup falhar, não renomeia nada."""
+    canais = _canais_tema_natalino(guild)
+    nome_backup = f"Antes do tema natalino — {_agora_br().strftime('%d/%m/%Y %H:%M')}"
+    resultado_backup = await _fazer_backup(
+        guild, getattr(autor, "display_name", str(autor)), nome_backup)
+    if str(resultado_backup).startswith("Não consegui"):
+        return ("🎄 Não apliquei o tema natalino: o backup de antes falhou, "
+                "então não mexi em nenhum chat. " + str(resultado_backup))
+    renomeados, ja_natalinos, falhou = 0, 0, []
+    for canal in canais:
+        novo = _nome_natalino_canal(canal.name, str(canal.type))
+        if novo == canal.name:
+            ja_natalinos += 1
+            continue
+        try:
+            await canal.edit(name=novo, reason=f"Tema natalino pedido por {autor}")
+            renomeados += 1
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            falhou.append(f"#{canal.name} ({erro})")
+        if canal_atual is not None and renomeados and renomeados % 25 == 0:
+            try:
+                await canal_atual.send(f"🎄 Tema natalino... {renomeados}/{len(canais)} chats ⏳")
+            except Exception:
+                pass
+    config["tema_natalino"] = {"backup": nome_backup,
+                                "quando": _agora_br().isoformat(),
+                                "por": getattr(autor, "id", None)}
+    salvar_json(ARQUIVO_CONFIG, config)
+    partes = [f"🎄🎅 Pronto! Tema natalino aplicado: renomeei **{renomeados} chat(s)** "
+              f"com emoji de Natal."]
+    if ja_natalinos:
+        partes.append(f"{ja_natalinos} já estavam natalinos.")
+    if falhou:
+        partes.append("Não consegui mexer nestes (permissão/hierarquia): "
+                      + ", ".join(falhou[:10]))
+    partes.append(f"Fiz backup antes (**{nome_backup}**, canal privado + área ADM do site) "
+                  "e não mexi em categorias, no canal da minha memória, no de backup "
+                  "nem nos tickets. Pra voltar os nomes: `tira o tema natalino confirma`.")
+    return "\n".join(partes)
+
+
+async def _restaurar_tema_natalino(guild, autor, canal_atual=None):
+    """Volta SÓ os nomes dos chats do backup 'Antes do tema natalino'
+    (não mexe em cargo/tópico/categoria nem apaga nada)."""
+    lista = await _listar_backups(guild)
+    escolhido = None
+    for msg, anexo in reversed(lista):
+        if "antes do tema natalino" in _normalizar_texto(msg.content):
+            escolhido = (msg, anexo)
+            break
+    if escolhido is None:
+        return ("🎄 Não achei o backup **Antes do tema natalino** pra voltar os nomes. "
+                "Vê os backups com `!backups` ou na área ADM do site.")
+    _msg, anexo = escolhido
+    dados = json.loads((await anexo.read()).decode("utf-8"))
+    voltados, ja_estavam, falhou = 0, 0, []
+    for item in dados.get("canais", []):
+        nome = item.get("nome")
+        if not nome or item.get("tipo") == "category":
+            continue
+        if nome in (CANAL_MEMORIA_NOME, CANAL_BACKUP_NOME) or "ticket-" in nome:
+            continue
+        canal = guild.get_channel(item.get("id"))
+        if canal is None:
+            continue
+        if canal.name == nome:
+            ja_estavam += 1
+            continue
+        try:
+            await canal.edit(name=nome, reason=f"Tirar tema natalino pedido por {autor}")
+            voltados += 1
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            falhou.append(f"#{canal.name} ({erro})")
+        if canal_atual is not None and voltados and voltados % 25 == 0:
+            try:
+                await canal_atual.send(f"↩️ Voltando os nomes... {voltados} chats ⏳")
+            except Exception:
+                pass
+    config.pop("tema_natalino", None)
+    salvar_json(ARQUIVO_CONFIG, config)
+    partes = [f"↩️ Tema natalino tirado: voltei o nome de **{voltados} chat(s)** "
+              f"do backup **{dados.get('nome') or 'Antes do tema natalino'}**."]
+    if ja_estavam:
+        partes.append(f"{ja_estavam} já estavam com o nome de antes.")
+    if falhou:
+        partes.append("Não consegui mexer nestes (permissão/hierarquia): "
+                      + ", ".join(falhou[:10]))
+    partes.append("Nada foi apagado.")
+    return "\n".join(partes)
+
+
 
 # --- Inspirar em servidores (nao copiar) -----------------------------------
 # Catalogo de temas: cada tema tem variantes ORIGINAIS de categoria/canais/
@@ -1315,6 +1525,47 @@ def _relatorio_cargo(nome_cargo, acao, mudaram, ja_estavam, falhas):
 async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, message=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
+    # Tema natalino em todos os chats: antes do "renomear todos" genérico
+    # (que embelezaria sem Natal) e da IA. Só dono/ADM + trava do confirma.
+    tema_natal = _pedido_tema_natalino(pergunta)
+    if tema_natal:
+        if not _pode_tema_natalino(autor, guild):
+            return "🎄 Tema natalino nos chats é só dono/Administrador 🙂"
+        if "confirm" not in _normalizar_texto(pergunta):
+            if tema_natal == "aplicar":
+                qtd = len(_canais_tema_natalino(guild))
+                return (f"⚠️ Isso renomeia **{qtd} chats** com emoji natalino 🎄🎅 "
+                        "(faço backup antes e dá pra voltar os nomes depois). "
+                        "Se é isso mesmo, manda a mesma frase com **confirma** no fim. "
+                        "Ex: `deixa os chats tema natalino confirma`")
+            return ("⚠️ Isso volta o nome de todos os chats pro backup de antes "
+                    "do tema natalino. Se é isso mesmo, manda a mesma frase com "
+                    "**confirma** no fim. Ex: `tira o tema natalino confirma`")
+        meu = getattr(guild, "me", None)
+        if meu is not None and not meu.guild_permissions.manage_channels:
+            return ("🎄 Não tenho a permissão **Gerenciar Canais**, então não consigo "
+                    "renomear os chats. Ativa ela no meu cargo e manda de novo.")
+        async def _rodar_tema_natalino():
+            try:
+                if tema_natal == "aplicar":
+                    resultado = await _aplicar_tema_natalino(guild, autor, canal_atual)
+                else:
+                    resultado = await _restaurar_tema_natalino(guild, autor, canal_atual)
+            except asyncio.CancelledError:
+                raise
+            except Exception as erro:
+                resultado = f"🎄 Deu erro no tema natalino: {erro}"
+            if canal_atual is not None:
+                try:
+                    await canal_atual.send(resultado)
+                except Exception:
+                    pass
+        _registrar_acao(guild.id, _rodar_tema_natalino())
+        if tema_natal == "aplicar":
+            return ("🎄 Aplicando tema natalino nos chats... faço backup antes de "
+                    "renomear, pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
+        return ("↩️ Tirando o tema natalino e voltando os nomes dos chats... "
+                "pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
     # "refaz o nome de todos os chats pra deixar mais bonitos" — todos de uma vez.
     if "backup" in texto_baixo and any(p in texto_baixo for p in ("volta pro", "volta ao", "voltar pro", "restaura o backup", "restaurar backup", "volta pros nomes", "desfaz")):
         if not pode_administrar(autor, "renomear_canal"):
@@ -7582,7 +7833,7 @@ WIKI_CATEGORIAS = [
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "O bot entra na sua call e fala o texto com a voz configurada (ou pede falando: entra na call e fala oi)", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
-        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats)", "quem": "Staff", "slash": True},
+        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM: deixa os chats tema natalino confirma / tira o tema natalino confirma (backup antes, volta os nomes)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
@@ -12021,6 +12272,13 @@ async def on_message(message):
             await message.channel.send(f"🌐 Site: {SITE}")
             return
 
+        # Tema natalino falando normal executa de verdade, antes de
+        # recado/comando natural/IA poderem responder conversando.
+        if _pedido_tema_natalino(pergunta):
+            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel, message)
+            if feito:
+                await message.channel.send(feito)
+                return
         # Recado funciona sem IA: "manda Caine parar de pingar".
         feito = await executar_recado_natural(message.guild, message.author, pergunta, message.channel, message)
         if feito:
