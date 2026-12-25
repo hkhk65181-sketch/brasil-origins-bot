@@ -7759,6 +7759,70 @@ async def otimizar_regras_cmd(ctx):
     await ctx.send(f"🛡️ **Regras da IA Otimizadas**\n- Duplicatas removidas: **{dup}**\n- Excedentes removidas (teto 50): **{teto}**\n- Total de regras ativas: **{total}**")
 
 
+
+def _otimizar_anotacoes_sistema(max_por_usuario=10):
+    """Otimiza e compacta o bloco de notas dos membros: remove duplicados,
+    limpa entradas vazias e limita a um teto seguro de notas por usuario."""
+    anotacoes = config.get("anotacoes")
+    if not isinstance(anotacoes, dict):
+        return 0, 0
+    removidos_total = 0
+    usuarios_modificados = 0
+    novas_anotacoes = {}
+    for uid, lista in list(anotacoes.items()):
+        if not isinstance(lista, list):
+            continue
+        vistos = set()
+        unicas = []
+        for item in lista:
+            texto = ""
+            if isinstance(item, dict):
+                texto = str(item.get("texto") or "").strip()
+            elif isinstance(item, str):
+                texto = item.strip()
+            if not texto:
+                removidos_total += 1
+                continue
+            chave = texto.lower()
+            if chave in vistos:
+                removidos_total += 1
+                continue
+            vistos.add(chave)
+            if isinstance(item, dict):
+                unicas.append(item)
+            else:
+                unicas.append({"texto": texto, "quando": datetime.now().strftime("%d/%m/%Y")})
+        if len(unicas) > max_por_usuario:
+            removidos_total += (len(unicas) - max_por_usuario)
+            unicas = unicas[-max_por_usuario:]
+        if unicas:
+            novas_anotacoes[str(uid)] = unicas
+        if len(unicas) != len(lista):
+            usuarios_modificados += 1
+    if usuarios_modificados > 0 or len(novas_anotacoes) != len(anotacoes):
+        config["anotacoes"] = novas_anotacoes
+        salvar_json(ARQUIVO_CONFIG, config)
+    return usuarios_modificados, removidos_total
+
+
+@bot.command(name="otimizar_anotacoes")
+@commands.has_permissions(manage_guild=True)
+async def otimizar_anotacoes_cmd(ctx):
+    """!otimizar_anotacoes — compacta e otimiza o bloco de notas de todos os membros (só staff)."""
+    users_mod, removidos = _otimizar_anotacoes_sistema(max_por_usuario=10)
+    anotacoes = config.get("anotacoes", {})
+    total_notas = sum(len(v) for v in anotacoes.values() if isinstance(v, list))
+    embed = discord.Embed(
+        title="📝 Otimização do Bloco de Notas",
+        color=discord.Color.blue()
+    )
+    embed.add_field(name="👥 Usuários Modificados", value=str(users_mod), inline=True)
+    embed.add_field(name="🗑️ Notas/Duplicatas Removidas", value=str(removidos), inline=True)
+    embed.add_field(name="📌 Total de Notas Salvas", value=str(total_notas), inline=True)
+    embed.set_footer(text="Teto de segurança: máximo 10 notas por jogador")
+    await ctx.send(embed=embed)
+
+
 # --- Painel Persistente de Memórias do Bot ----------------------------------
 class AdicionarMemoriaModal(discord.ui.Modal, title="🧠 Adicionar Memória"):
     texto = discord.ui.TextInput(
