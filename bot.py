@@ -2515,27 +2515,6 @@ def _pediu_download_app(texto):
     return bool(re.search(r"\b(manda|passa|envia)\s+(o\s+)?download\b", t))
 
 
-
-def _texto_ip_servidor():
-    return (
-        "🎮 **Brasil Origins — Conexão ao Servidor**\n\n"
-        f"📍 **IP / Endereço:** `{SERVIDOR_IP}`\n"
-        f"🔌 **Porta:** `{SERVIDOR_PORTA}`\n"
-        f"🌐 **Site Oficial:** {SITE}\n\n"
-        "💡 *Copie o IP e a Porta acima para adicionar o servidor no Minecraft Bedrock.* Bom jogo! 🙂"
-    )
-
-
-def _pediu_ip_servidor(texto):
-    """Pedido falando normal do IP/porta do servidor, sem precisar de comando."""
-    t = _normalizar_texto(texto or "")
-    if re.search(r"\b(qual|passa|manda|envia|me passa|qual e|qual eh)\b[^.!?]{0,30}\b(ip|porta|endereco)\b", t):
-        return True
-    if re.search(r"\b(ip|porta)\b[^.!?]{0,30}\b(do server|do servidor|pra entrar|para entrar)\b", t):
-        return True
-    return False
-
-
 def _texto_tutorial_login():
     return (
         "🎮 **Tutorial: como fazer login e entrar no Brasil Origins**\n"
@@ -3880,6 +3859,12 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
             "parts": [f"Memórias salvas sobre o Brasil Origins (usa elas quando fizer sentido):\n{mem}"],
         })
     # O que o bot APRENDEU com o pessoal entra no contexto — é assim que ele evolui.
+    mente = _mente_texto_curto()
+    if mente:
+        contexto.append({"role": "user", "parts": [
+            "Mente compartilhada do Ultron (mesma memoria do site/app: resumo, "
+            "aprendizados e erros recentes achados nos chats/site — usa pra "
+            "nao repetir erro e saber o que anda quebrando, sem inventar):\n" + mente]})
     apr = texto_aprendizado(pergunta)
     if apr:
         contexto.append({
@@ -6166,7 +6151,8 @@ def _ultron_memoria_texto(memoria):
     if resumo: partes.append("RESUMO COMPACTADO DE UPDATES ANTIGOS:\n"+resumo[-2500:])
     for rotulo,chave,maximo in (("APRENDIZADOS (nao repetir erro)","aprendizados",25),
                                  ("RESULTADOS RECENTES (o que funcionou/nao funcionou/nao aceito)","resultados",30),
-                                 ("BACKLOG DE IDEIAS (fila de proximos sistemas)","backlog",20)):
+                                 ("BACKLOG DE IDEIAS (fila de proximos sistemas)","backlog",20),
+                                 ("ERROS RECENTES ACHADOS NOS CHATS/SITE (corrigir se o pedido tocar nisso)","erros",12)):
         itens=[]
         for item in (memoria.get(chave) or [])[-maximo:]:
             texto=str(item.get("texto") if isinstance(item,dict) else item or "").strip()
@@ -6176,6 +6162,82 @@ def _ultron_memoria_texto(memoria):
     return ("MEMORIA DO ULTRON (use pra nao repetir sistema ja feito, nao repetir "
             "erro ja visto e priorizar ideia do backlog quando o pedido for autonomo):\n"
             +"\n\n".join(partes)+"\n\n")
+
+# ---- Mente compartilhada site/app <-> bot + analise de erros dos chats ----
+# A memoria mora no Worker (resumo/aprendizados/backlog/resultados/erros):
+# Ultron do site le/escreve, bot le na fila e escreve sinal/aprendizado.
+# Sinal = so metadados + resumo sanitizado. Nunca DM, senha, token, e-mail.
+_mente_compartilhada = {}
+_sinais_enviados = {}
+
+def _sanitizar_sinal(texto, limite=200):
+    t = str(texto or "")
+    t = re.sub(r"https?://\S+", "[link]", t)
+    t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "[email]", t)
+    t = re.sub(r"<@[!&]?\d+>|<#\d+>", "[mencao]", t)
+    t = re.sub(r"\b\d{12,}\b", "[id]", t)
+    t = re.sub(r"(?i)(token|senha|password|secret|webhook)\s*[:=]\s*\S+", r"\1=[oculto]", t)
+    return re.sub(r"\s+", " ", t).strip()[:limite]
+
+def _mente_texto_curto():
+    m = _mente_compartilhada or {}
+    partes = []
+    if m.get("resumo"): partes.append("Resumo: " + str(m["resumo"])[-800:])
+    for rotulo, chave in (("Aprendizados", "aprendizados"), ("Erros recentes nos chats/site", "erros")):
+        itens = [str(i.get("texto") if isinstance(i, dict) else i)[:180] for i in (m.get(chave) or [])[-6:]]
+        itens = [i for i in itens if i.strip()]
+        if itens: partes.append(rotulo + ": " + " | ".join(itens))
+    return "\n".join(partes)[:1800]
+
+def _enviar_sinal_erro(fonte, tipo, resumo, canal=""):
+    """Fire-and-forget pro Worker analisar. Dedupe local 10 min."""
+    if not ULTRON_SECRET:
+        return
+    resumo = _sanitizar_sinal(resumo)
+    if len(resumo) < 4:
+        return
+    chave = (fonte, tipo, resumo.lower()[:100])
+    agora = time.time()
+    if agora - _sinais_enviados.get(chave, 0) < 600:
+        return
+    _sinais_enviados[chave] = agora
+    async def _manda():
+        try:
+            await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/sinal",
+                {"fonte": fonte, "tipo": tipo, "resumo": resumo, "canal": _sanitizar_sinal(canal, 60)})
+        except Exception as erro:
+            print(f"Sinal de erro nao enviado: {erro}")
+    try:
+        asyncio.get_running_loop().create_task(_manda())
+    except RuntimeError:
+        pass
+
+_RECLAMACAO = ("bug", "erro", "nao funciona", "não funciona", "quebrou", "crash",
+               "travou", "falhou", "nao consegui", "não consegui", "deu ruim",
+               "nao ta funcionando", "não tá funcionando", "parou de funcionar")
+_ALVO_RECLAMACAO = ("bot", "ultron", "site", "app", "aplicativo", "call", "efeito",
+                    "comando", "cargo", "login", "loja", "servidor", "minecraft")
+
+def _talvez_sinal_reclamacao(message):
+    """Chat de guild (nunca DM): reclamacao de erro vira sinal sanitizado,
+    sem autor e sem conteudo integral. Exige alvo (bot/site/app...) ou
+    mencao ao bot, pra conversa normal nao virar sinal."""
+    try:
+        if message.guild is None or message.author.bot:
+            return
+        texto = (message.content or "").strip()
+        baixo = texto.lower()
+        if len(texto) < 8 or texto.startswith("!"):
+            return
+        if not any(k in baixo for k in _RECLAMACAO):
+            return
+        mencionado = bool(bot.user and bot.user in message.mentions)
+        if not mencionado and not any(k in baixo for k in _ALVO_RECLAMACAO):
+            return
+        _enviar_sinal_erro("discord-chat", "reclamacao", texto, getattr(message.channel, "name", ""))
+    except Exception:
+        pass
+
 
 async def _ultron_gerar_patch(pedido, anexos=None, memoria=None):
     fonte=open(__file__,encoding="utf-8").read()
@@ -6326,6 +6388,8 @@ async def _loop_ultron():
             await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/heartbeat", {"hash": _ultron_hash_fonte()})
             dados = await asyncio.to_thread(_ultron_http, "GET", "/api/ultron/fila")
             job = dados.get("job"); memoria = dados.get("memoria")
+            if isinstance(memoria, dict) and memoria:
+                _mente_compartilhada.clear(); _mente_compartilhada.update(memoria)
             print(f"Ultron checagem fila: job={job.get('id') if job else None} status={job.get('status') if job else '-'} diag={dados.get('diagnostico')} turbo={dados.get('turbo')}")
             erros=0; espera=20 if job else (10 if (dados.get('turbo') or {}).get('intervaloMinutos', 20) <= 1 else 30)
             if job:
@@ -6354,185 +6418,9 @@ async def _loop_ultron():
             print(f"Erro loop Ultron ({erros} seguidos, espera {espera}s): {erro}")
         await asyncio.sleep(espera)
 
-
-# --- Sistema de Compactacao e Resumo de Memorias (Ultron Auto-Update) ---
-def _compactar_memorias_sistema(teto=30):
-    """Compacta memórias antigas mantendo o limite (teto), unindo excesso num resumo."""
-    mems = globals().get("memorias")
-    if not isinstance(mems, list) or len(mems) <= teto:
-        return 0
-    excesso = len(mems) - teto + 5
-    antigas = mems[:excesso]
-    restantes = mems[excesso:]
-    textos_antigos = []
-    for item in antigas:
-        if isinstance(item, dict):
-            txt = str(item.get("texto") or "").strip()
-        else:
-            txt = str(item or "").strip()
-        if txt and txt not in textos_antigos:
-            textos_antigos.append(txt[:100])
-    if textos_antigos:
-        resumo_texto = "Resumo compacto de memórias antigas: " + "; ".join(textos_antigos[:12])
-        if len(resumo_texto) > 400:
-            resumo_texto = resumo_texto[:397] + "..."
-        novo_resumo = {"texto": resumo_texto, "autor": "Sistema", "data": ""}
-        memorias[:] = [novo_resumo] + restantes
-    else:
-        memorias[:] = restantes
-    salvar = globals().get("salvar_memorias")
-    if callable(salvar):
-        try: salvar()
-        except Exception: pass
-    elif "ARQUIVO_MEMORIAS" in globals():
-        try: salvar_json(ARQUIVO_MEMORIAS, memorias)
-        except Exception: pass
-    return excesso
-
-
-@bot.command(name="resumir_memorias")
-@commands.has_permissions(manage_guild=True)
-async def resumir_memorias_cmd(ctx):
-    """!resumir_memorias — compacta memórias antigas para não lotar a memória do bot (só staff)."""
-    mems = globals().get("memorias", [])
-    qtd_antes = len(mems) if isinstance(mems, list) else 0
-    if qtd_antes <= 15:
-        await ctx.send(f"A lista de memórias tem apenas {qtd_antes} item(ns). A compactação só é necessária com mais de 15 memórias 🙂")
-        return
-    qtd_compactados = _compactar_memorias_sistema(teto=15)
-    qtd_depois = len(globals().get("memorias", []))
-    await ctx.send(f"🧠 **Compactação de Memória Concluída!**\nForam fundidas {qtd_compactados} memórias antigas em um resumo compactado.\nTotal de memórias agora: {qtd_depois} (era {qtd_antes}) ✅")
-
-
-
-@bot.command(name="status_sistema")
-async def status_sistema_cmd(ctx):
-    """!status_sistema — mostra um panorama geral de leitura com métricas e status dos sistemas do bot."""
-    ping = round(bot.latency * 1000) if getattr(bot, "latency", None) is not None else 0
-    mems_qtd = len(globals().get("memorias", [])) if isinstance(globals().get("memorias"), list) else 0
-    fatos_qtd = len(aprendizado.get("fatos", [])) if isinstance(aprendizado, dict) and isinstance(aprendizado.get("fatos"), list) else 0
-    regras_qtd = len(globals().get("lista_regras", [])) if isinstance(globals().get("lista_regras"), list) else 0
-    bloq_qtd = len(globals().get("bloqueados", [])) if isinstance(globals().get("bloqueados"), list) else 0
-    cfg_avisos = _cfg_avisos_uteis() if callable(globals().get("_cfg_avisos_uteis")) else {}
-    avisos_st = "🟢 Ativado" if cfg_avisos.get("ativo") else "🔴 Desativado"
-    modo_resp = str(config.get("modo", "mensagem")).capitalize()
-    xingar_st = str(config.get("xingar", "off")).upper()
-    msg = (
-        f"📊 **Status Geral dos Sistemas**\n"
-        f"⚡ **Latência:** {ping}ms\n"
-        f"🧠 **Memórias Salvas:** {mems_qtd} | 💡 **Aprendizados:** {fatos_qtd}\n"
-        f"📜 **Regras Ativas:** {regras_qtd} | 🔇 **Bloqueados:** {bloq_qtd}\n"
-        f"📢 **Lembretes Úteis:** {avisos_st}\n"
-        f"🔊 **Modo de Resposta:** {modo_resp} | 🤬 **Modo Xingar:** {xingar_st}"
-    )
-    await ctx.send(msg)
-
-
-# --- Painel de Aprendizados (View persistente) ----------------------------
-class PainelAprendizadosView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="📜 Ver aprendizados", style=discord.ButtonStyle.primary, custom_id="aprendizados_ver")
-    async def ver_aprendizados(self, interaction: discord.Interaction, button: discord.ui.Button):
-        fatos = aprendizado.get("fatos", [])
-        apelidos = aprendizado.get("apelidos", {})
-        if not fatos and not apelidos:
-            await interaction.response.send_message("Ainda não aprendi nada com o pessoal. Me ensina falando no chat! 🙂", ephemeral=True)
-            return
-        linhas = []
-        inicio = max(0, len(fatos) - 15)
-        for i, f in enumerate(fatos[-15:], inicio + 1):
-            linhas.append(f"**{i}.** {f.get('texto', '')} _(por {f.get('autor', '?')})_")
-        if apelidos:
-            linhas.append("\n**Apelidos:** " + ", ".join(sorted(set(apelidos.values()))[:10]))
-        msg = "🧠 **Aprendizados do Bot:**\n" + "\n".join(linhas)
-        if len(msg) > 1900:
-            msg = msg[:1900] + "..."
-        await interaction.response.send_message(msg, ephemeral=True)
-
-    @discord.ui.button(label="⚙️ Status", style=discord.ButtonStyle.secondary, custom_id="aprendizados_status")
-    async def ver_status(self, interaction: discord.Interaction, button: discord.ui.Button):
-        atual = "ATIVADO ✅" if config.get("aprendizado", True) else "DESATIVADO ❌"
-        await interaction.response.send_message(f"🧠 O aprendizado automático do bot está **{atual}**.", ephemeral=True)
-
-    @discord.ui.button(label="💡 Como ensinar", style=discord.ButtonStyle.success, custom_id="aprendizados_ajuda")
-    async def como_ensinar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        texto = (
-            "🧠 **Como ensinar o bot:**\n"
-            "• Fala no chat marcando o bot ou respondendo ele, ex:\n"
-            "  `@Brasil Origins aprende que o Luan é o dono do clan`\n"
-            "  `me chama de Capitão`\n"
-            "• Para apagar um aprendizado (staff): `!esquecer_aprendizado <número>`"
-        )
-        await interaction.response.send_message(texto, ephemeral=True)
-
-# --- Sistema de Enquetes Rápida (Ultron Auto-Update) ---------------------
-def _cfg_enquetes():
-    cfg = config.get("enquetes")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["enquetes"] = cfg
-    cfg.setdefault("total_criadas", 0)
-    return cfg
-
-
-@bot.command(name="enquete")
-async def enquete_cmd(ctx, *, texto: str = ""):
-    """!enquete <pergunta> | <opcao 1> | <opcao 2>... - cria uma votação com reações."""
-    texto = texto.strip()
-    if not texto:
-        await ctx.send("📊 **Como usar o comando de enquete:**\n• `!enquete Você gosta de jogar no servidor?` (Votação Sim/Não)\n• `!enquete Qual o melhor minério? | Diamante | Netherite | Ferro` (Até 10 opções)")
-        return
-    partes = [p.strip() for p in texto.split("|") if p.strip()]
-    emojis = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
-    if len(partes) == 1:
-        pergunta = partes[0]
-        embed = discord.Embed(
-            title="📊 Enquete",
-            description=f"**{pergunta}**\n\n✅ Sim\n❌ Não",
-            color=discord.Color.blue()
-        )
-        embed.set_footer(text=f"Criada por {ctx.author.display_name} • Reaja abaixo para votar!")
-        msg = await ctx.send(embed=embed)
-        try:
-            await msg.add_reaction("✅")
-            await msg.add_reaction("❌")
-        except Exception:
-            pass
-    else:
-        pergunta = partes[0]
-        opcoes = partes[1:11]
-        if len(opcoes) < 2:
-            await ctx.send("Coloque pelo menos 2 opções separadas por `|` 🙂")
-            return
-        desc = [f"**{pergunta}**\n"]
-        for idx, op in enumerate(opcoes):
-            desc.append(f"{emojis[idx]} {op}")
-        embed = discord.Embed(
-            title="📊 Enquete",
-            description="\n".join(desc),
-            color=discord.Color.blue()
-        )
-        embed.set_footer(text=f"Criada por {ctx.author.display_name} • Reaja para votar!")
-        msg = await ctx.send(embed=embed)
-        for idx in range(len(opcoes)):
-            try:
-                await msg.add_reaction(emojis[idx])
-            except Exception:
-                pass
-    cfg = _cfg_enquetes()
-    cfg["total_criadas"] = int(cfg.get("total_criadas", 0)) + 1
-    salvar_json(ARQUIVO_CONFIG, config)
-
-
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
-
-    if not getattr(bot, "_loop_avisos_uteis_iniciado", False):
-        bot._loop_avisos_uteis_iniciado = True
-        bot.loop.create_task(_loop_avisos_uteis())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -6561,8 +6449,6 @@ async def on_ready():
         bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
         bot.add_view(PainelFormularioView())
-
-        bot.add_view(PainelAprendizadosView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
@@ -6809,7 +6695,7 @@ WIKI_CATEGORIAS = [
     ("servidor", "🎮 Servidor", [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
-        {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link e tutorial detalhado para baixar ou atualizar o APK oficial do app no Android", "quem": "Todo mundo", "slash": True},
+        {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "login", "uso": "!login | /login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": True},
         {"nome": "candidatar", "uso": "!candidatar | /candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": True},
         {"nome": "formulario_staff", "uso": "!formulario_staff | /formulario_staff", "desc": "Posta o painel com botão pra abrir o formulário de staff", "quem": "Staff", "slash": True},
@@ -7104,14 +6990,8 @@ async def listar_memorias(ctx):
 @bot.command(name="esquecer")
 async def esquecer(ctx, numero: int = 0):
     """!esquecer <número> — apaga uma memória."""
-    if not memorias:
-        await ctx.send("Não tenho nenhuma memória salva no momento 🙂")
-        return
-    if numero == 0:
-        await ctx.send("Informa o número da memória que deseja apagar (ex: `!esquecer 1`). Veja a lista com `!memorias` 🙂")
-        return
     if numero < 1 or numero > len(memorias):
-        await ctx.send(f"Não tem memória #{numero}. Veja a lista com `!memorias` (1 a {len(memorias)}) 🙂")
+        await ctx.send(f"Não tem memória #{numero}. Vê a lista com `!memorias` 🙂")
         return
     removida = memorias.pop(numero - 1)
     salvar_json(ARQUIVO_MEMORIAS, memorias)
@@ -7894,7 +7774,7 @@ async def aprendizados_cmd(ctx):
     apelidos = aprendizado.get("apelidos", {})
     pessoas = aprendizado.get("pessoas", {})
     if not fatos and not apelidos and not pessoas:
-        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂", view=PainelAprendizadosView())
+        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂")
         return
     linhas = []
     inicio = max(0, len(fatos) - 20)
@@ -10670,78 +10550,6 @@ async def apelido_bot_cmd(ctx, acao: str = "", *, nome: str = ""):
     await ctx.send(f"🏷️ Pronto! Agora respondo quando chamarem **{novo}**, tipo: _{novo}, qual o ip?_")
 
 
-# --- Loop de Avisos e Lembretes Úteis (Ultron Auto-Update) -----------------
-def _cfg_avisos_uteis():
-    cfg = config.get("avisos_uteis")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["avisos_uteis"] = cfg
-    cfg.setdefault("ativo", False)
-    cfg.setdefault("canal_id", None)
-    cfg.setdefault("intervalo_minutos", 60)
-    cfg.setdefault("ultimo_envio", 0)
-    cfg.setdefault("indice", 0)
-    return cfg
-
-_DICAS_UTEIS = [
-    "💡 **Dica Origins:** Use `!ip` para ver o endereço e a porta do nosso servidor de Minecraft!",
-    "📖 **Dica Origins:** Quer aprender a usar todos os comandos? Digite `!wiki` ou `/wiki`!",
-    "🎮 **Dica Origins:** Precisa de ajuda com o login? Digite `!login` para ver o passo a passo completo.",
-    "🛡️ **Dica Origins:** Dúvidas ou problemas? Nossa staff está pronta para te atender! Use `!ticket` no chat correspondente.",
-    "📱 **Dica Origins:** Baixe nosso aplicativo oficial no celular usando o comando `!app`!",
-]
-
-async def _loop_avisos_uteis():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        try:
-            cfg = _cfg_avisos_uteis()
-            if cfg.get("ativo") and cfg.get("canal_id"):
-                agora = time.time()
-                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 60))) * 60
-                if agora - float(cfg.get("ultimo_envio", 0)) >= intervalo_sec:
-                    guild = bot.get_guild(GUILD_OFICIAL_ID)
-                    if guild is not None:
-                        canal = guild.get_channel(int(cfg.get("canal_id")))
-                        if canal is not None and hasattr(canal, "send"):
-                            idx = int(cfg.get("indice", 0)) % len(_DICAS_UTEIS)
-                            mensagem = _DICAS_UTEIS[idx]
-                            cfg["indice"] = idx + 1
-                            cfg["ultimo_envio"] = agora
-                            salvar_json(ARQUIVO_CONFIG, config)
-                            await canal.send(mensagem, allowed_mentions=discord.AllowedMentions.none())
-        except Exception as erro:
-            print(f"Erro no loop de avisos úteis: {erro}")
-        await asyncio.sleep(30)
-
-
-@bot.command(name="avisos_uteis")
-@commands.has_permissions(manage_guild=True)
-async def avisos_uteis_cmd(ctx, estado: str = "", canal: discord.TextChannel = None, minutos: int = 60):
-    """!avisos_uteis on|off [#canal] [minutos] — liga/desliga lembretes e dicas úteis (só staff)."""
-    cfg = _cfg_avisos_uteis()
-    estado_norm = estado.strip().lower()
-    if estado_norm in ("on", "ligar", "ativar"):
-        target_canal = canal or ctx.channel
-        min_intervalo = max(15, minutos)
-        cfg["ativo"] = True
-        cfg["canal_id"] = target_canal.id
-        cfg["intervalo_minutos"] = min_intervalo
-        cfg["ultimo_envio"] = time.time()
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send(f"📢 Avisos úteis ativados em {target_canal.mention} a cada {min_intervalo} minutos! (sem ping)", allowed_mentions=discord.AllowedMentions.none())
-    elif estado_norm in ("off", "desligar", "desativar"):
-        cfg["ativo"] = False
-        salvar_json(ARQUIVO_CONFIG, config)
-        await ctx.send("📢 Avisos úteis desativados.")
-    else:
-        st = "ativado" if cfg.get("ativo") else "desativado"
-        cid = cfg.get("canal_id")
-        c_mention = f"<#{cid}>" if cid else "nenhum"
-        interv = cfg.get("intervalo_minutos", 60)
-        await ctx.send(f"📢 **Avisos Úteis:** {st} | Canal: {c_mention} | Intervalo: {interv}m\nUso: `!avisos_uteis on #canal 60` ou `!avisos_uteis off`")
-
-
 @bot.command(name="antiraid")
 @commands.has_permissions(manage_guild=True)
 async def antiraid_cmd(ctx, estado: str = ""):
@@ -10958,6 +10766,8 @@ async def on_message(message):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
         return
 
+    _talvez_sinal_reclamacao(message)
+
     # Formulário de staff: canal privado consome as respostas do player.
     if await _processar_mensagem_formulario(message):
         return
@@ -10974,15 +10784,6 @@ async def on_message(message):
     if not message.content.strip().startswith("!") and _pediu_download_app(message.content):
         await message.channel.send(
             _texto_download_app(),
-            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
-        )
-        return
-
-
-    # Pedido do IP do servidor falando normal, antes da IA.
-    if not message.content.strip().startswith("!") and _pediu_ip_servidor(message.content):
-        await message.channel.send(
-            _texto_ip_servidor(),
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
         )
         return
@@ -11878,10 +11679,7 @@ async def google_cmd(ctx, *, termo: str = ""):
         await ctx.send("Escreve o que você quer pesquisar, ex: `!google como entrar no servidor` 🙂")
         return
     async with ctx.typing():
-        try:
-            resultados = await asyncio.to_thread(_buscar_na_web, termo)
-        except Exception:
-            resultados = []
+        resultados = await asyncio.to_thread(_buscar_na_web, termo)
     if not resultados:
         await ctx.send("Não achei nada pra isso agora 🙂")
         return
@@ -12032,6 +11830,9 @@ async def on_command_error(ctx, erro):
         mensagem = "Você não pode usar esse comando aqui 🙂"
     else:
         traceback.print_exception(type(erro), erro, erro.__traceback__)
+        _enviar_sinal_erro("bot-erro", "comando_erro",
+            f"{type(erro).__name__} no comando {ctx.command}: {erro}",
+            getattr(ctx.channel, "name", ""))
         mensagem = "Deu um erro aqui 😅 Tenta de novo em um pouquinho."
     try:
         await ctx.send(mensagem)
@@ -12042,6 +11843,9 @@ async def on_command_error(ctx, erro):
 @bot.tree.error
 async def on_app_command_error(interaction, erro):
     traceback.print_exception(type(erro), erro, erro.__traceback__)
+    _enviar_sinal_erro("bot-erro", "slash_erro",
+        f"{type(erro).__name__} no slash {getattr(interaction.command, 'name', '?')}: {erro}",
+        getattr(interaction.channel, "name", ""))
     mensagem = "Deu um erro aqui 😅 Tenta de novo em um pouquinho."
     try:
         if interaction.response.is_done():
