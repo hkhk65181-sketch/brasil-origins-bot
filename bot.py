@@ -12225,7 +12225,7 @@ async def executar_comando_natural(message, pergunta):
         (("servidor ta on", "servidor esta on", "servidor ta off", "status do servidor", "server ta on"), "server"),
         (("estatisticas dos tickets", "stats dos tickets"), "ticket_stats"),
         (("faz backup", "backup dos chats", "backup de todos"), "backup"),
-        (("meu perfil",), "perfil"),
+        (("meu perfil", "ver meu perfil", "mostrar meu perfil", "olhar meu perfil"), "perfil"),
         (("trabalhar", "quero trabalhar"), "trabalhar"),
         (("minerar", "quero minerar"), "minerar"),
         (("meu daily", "pegar daily", "resgatar daily", "coletar daily", "pegar meu daily"), "daily"),
