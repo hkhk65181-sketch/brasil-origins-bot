@@ -4354,6 +4354,8 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
     if ia_modelo is None:
         return None
+    if not pergunta or not str(pergunta).strip():
+        return "Escreve uma pergunta ou mensagem pra eu te responder 🙂"
     contexto = []
     # Regras ("não faça") entram no contexto de TODA resposta, para ela obedecer.
     reg = texto_regras()
