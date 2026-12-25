@@ -1150,60 +1150,184 @@ _EMOJIS_NATAL_CANAL = [
 ]
 
 
-def _pedido_tema_natalino(texto):
-    """'aplicar'/'restaurar'/None pra frase de tema natalino nos chats.
+def _norm_tema_natalino(texto):
+    """Texto normalizado só com palavras, pra detector do tema natalino."""
+    norm = re.sub(r"<@!?\d+>", " ", _normalizar_texto(texto or ""))
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", norm).split())
 
-    Só pedido de verdade: relato ("não tá deixando os chats tema
-    natalino", "tema natalino não funcionou"), pergunta ("como coloca
-    tema natalino nos chats?"), elogio e "feliz natal" não disparam.
-    Precisa mirar nos chats/canais/servidor (plural): "cria um chat
-    natalino" e "cargo natalino" não são renomear todos."""
-    bruto = texto or ""
-    norm = re.sub(r"<@!?\d+>", " ", _normalizar_texto(bruto))
+
+def _mencao_tema_natalino(texto):
+    """True se a frase FALA do tema natalino nos chats (pedido ou não).
+
+    "feliz natal" sozinho não é o sistema de renomear chats."""
+    norm = _norm_tema_natalino(texto)
     if "natal" not in norm:
+        return False
+    if re.search(r"\btema\s+(de\s+)?natal\w*\b", norm):
+        return True
+    return bool(re.search(r"\bnatal\w*\b", norm) and re.search(
+        r"\b(chats|canais|servidor|server|emojis?)\b", norm))
+
+
+def _pedido_tema_natalino(texto):
+    """'aplicar'/'restaurar'/None — SÓ pedido claro, com verbo de ordem.
+
+    2026-12-25: "Eu citei tema natalino ele falou do nada". Antes, só
+    citar "tema natalino" já caía como pedido (fallback tema+natal) e o
+    bot respondia do nada pedindo confirma. Agora menção, citação
+    (aspas/>/relato "ele falou..."), relato ("não funcionou", "ficou
+    bonito", passado) e pergunta ("como coloca...?", sem confirma)
+    NÃO são pedido. Pedido claro é verbo imperativo mirando nos
+    chats/canais/servidor/tema/emojis natalinos; executar continua
+    exigindo "confirma" (trava em executar_pedido_admin)."""
+    bruto = (texto or "").strip()
+    if not _mencao_tema_natalino(bruto):
         return None
-    # "tira o tema natalino confirma" não fala "chats", mas é o mesmo
-    # sistema: tema/nomes + natal também mira nos chats. Idem o pedido
-    # de variar: "colocar mais emoji variado de natal" / "varia os
-    # emojis natalinos" mira nos emojis dos chats já natalinos.
-    _pede_variar = bool(re.search(r"\bemojis?\b", norm) and re.search(
-        r"\b(variad\w*|varia|variar|repetid\w*|diferentes?|divers\w*)\b", norm))
-    if not re.search(r"\b(chats|canais|servidor|server|tema|nomes)\b", norm) \
-            and "todos" not in norm and not _pede_variar:
+    norm = _norm_tema_natalino(bruto)
+    tem_confirma = bool(re.search(r"\bconfirm\w*\b", norm))
+    # Citação: frase entre aspas/crase ou quote do Discord (>) é citar
+    # o pedido, não pedir. Aspas de ênfase depois do verbo não barram.
+    if bruto.startswith((">", '"', "'", "`", "“", "«")):
         return None
-    if re.search(r"\b(como|por ?que|pq|quando|onde|qual)\b", norm):
+    # Relato de fala/citação: "citei/mencionei/falei/ele falou/disse...".
+    if re.search(r"\b(citei|citando|citou|citar|mencionei|mencionando|"
+                 r"mencionou|falei|falou|falamos|disse|dizia|comentei|"
+                 r"comentou|escrevi|escreveu|mandei|pedi)\b", norm):
         return None
-    if re.search(r"\b(nao funciona|nao funcionou|nao ta|nao esta|nao deixa|"
-                 r"nao deixando|nao consegue|nao quer|bugad|quebrad|falhou|"
-                 r"travou|erro)\b", norm):
+    # Pergunta não é pedido ("como coloca...?", "deixa...?" sem confirma).
+    if re.search(r"\b(como|porque|por que|pq|quando|onde|qual|quais|quem|"
+                 r"o que|sera que|cade)\b", norm):
         return None
-    if re.search(r"\bnao\s+(deixa|coloca|faz|poe|bota|aplica|muda|renomeia|tira|remove)\b", norm):
+    if "?" in bruto and not tem_confirma:
         return None
-    if re.search(r"\b(ta|esta|ficou)\s+(muito\s+)?(bonito|legal|dahora|top)\b", norm):
+    # Negação/relato de falha: "não tá deixando", "não funcionou".
+    if re.search(r"\b(nao|nunca|jamais|nem)\b", norm):
         return None
-    if "foto" in norm or "imagem" in norm:
+    # Hipotético/conversa sobre: "se deixar...", "quero saber/falar...".
+    if re.search(r"\b(se|caso|talvez|pensando|imaginando)\b", norm):
         return None
-    # Criar chats novos não é renomear os que existem.
-    if re.search(r"\b(cria|criar|crie)\s+(os\s+|uns\s+|\d+\s+|maximos\s+|todos\s+)?"
-                 r"(de\s+)?(chats|canais)\b", norm):
+    if re.search(r"\b(quero|queria)\s+(saber|falar|conversar)\b", norm) \
+            or re.search(r"\b(sobre|a respeito d[oe])\s+(o\s+)?tema\b", norm):
         return None
-    # "limpa os emojis repetidos de natal" é reaplicar variando, não tirar.
-    if _pede_variar and re.search(r"\b(limpa|limpar|varia|variar|troca|trocar)\b", norm):
-        return "aplicar"
-    # Restaurar primeiro: "tira o tema natalino", "volta os nomes".
-    if re.search(r"\b(tira|tirar|remove|remover|desfaz|desfazer|volta|voltar|"
-                 r"restaura|restaurar|apaga|apagar|deleta|deletar|limpa|limpar)\b", norm):
+    # Criar chat/cargo/foto natalino é outro sistema, não renomear todos.
+    if re.search(r"\b(cargo|foto|imagem|desenho|arte)\b", norm):
+        return None
+    if re.search(r"\b(cria|criar|crie)\b", norm):
+        return None
+    # Tira vocativo/filler do começo pra ordem ficar no início:
+    # "bot, deixa...", "por favor coloca...", "mano, tira...".
+    s = norm
+    _fillers = ("ei", "oi", "ola", "bot", "ultron", "brasil", "origins",
+                "por", "favor", "porfavor", "pfv", "pf", "mano", "bro",
+                "cara", "agora", "entao", "tipo", "assim", "vai", "bora",
+                "anda", "ai", "ae", "ow")
+    while True:
+        m = re.match(r"(" + "|".join(_fillers) + r")\s+", s)
+        if not m:
+            break
+        s = s[m.end():]
+    # Passado/opinião/estado é relato, não ordem: "ele deixou os chats
+    # tema natalino", "ficou bonito". Exceção: a frase real do dono
+    # "ele deixou monte de emoji repetido faz ele colocar mais emoji
+    # variado de natal" tem a ordem clara depois do relato; idem
+    # "limpa/varia os emojis repetidos de natal" (repetidos é o alvo).
+    _ordem_variar = bool(re.search(
+        r"\bfaz\s+(ele\s+)?colocar\s+mais\s+emojis?\b.*\bnatal\w*\b", norm)
+        or re.search(r"^(varia|variar|limpa|limpar|troca|trocar)\b.*"
+                     r"\bemojis?\b.*\b(repetid\w*|variad\w*|diferentes?)\b.*"
+                     r"\bnatal\w*\b", s))
+    if not _ordem_variar and re.search(
+            r"\b(deixou|colocou|fez|renomeou|aplicou|tirou|removeu|voltou|"
+            r"ficou|era|foi|funcionou|funciona|gostei|amei|odiei|bonito|"
+            r"bonita|legal|dahora|top|feio|estranho|repetido|repetidos)\b",
+            norm):
+        return None
+    if re.search(r"\bfaz\s+(tempo|dias|horas)\b", norm):
+        return None
+    _alvo = r"(?:o\s+|os\s+|a\s+|as\s+|todos\s+(?:os\s+)?)?(?:chats|canais|servidor|server)\b"
+    # Restaurar primeiro ("deixa os chats sem tema natalino" é tirar).
+    if re.search(r"^(deixa|deixar|coloca|colocar|faz|fazer)\s+" + _alvo +
+                 r".*\bsem\s+(o\s+)?(tema\s+)?natal\w*\b", s):
         return "restaurar"
-    if re.search(r"\b(deixa|deixar|coloca|colocar|faz|fazer|poe|por|bota|"
+    if re.search(r"^(tira|tirar|remove|remover|desfaz|desfazer|apaga|"
+                 r"apagar|deleta|deletar|limpa|limpar)\s+(o\s+|os\s+)?"
+                 r"(tema\s+(de\s+)?natal\w*|natal\w*)\b", s):
+        return "restaurar"
+    if re.search(r"^(tira|tirar|remove|remover|desfaz|desfazer)\b.*"
+                 r"\b(chats|canais|servidor|server)\b.*\bnatal\w*\b", s):
+        return "restaurar"
+    if re.search(r"^(volta|voltar|restaura|restaurar)\s+(os\s+)?nomes\b.*"
+                 r"\bnatal\w*\b", s):
+        return "restaurar"
+    if re.search(r"^(volta|voltar)\b.*\b(chats|canais)\b.*\bnatal\w*\b", s):
+        return "restaurar"
+    # Variar/limpar emojis natalinos repetidos = reaplicar variando.
+    if _ordem_variar:
+        return "aplicar"
+    if re.search(r"^(varia|variar)\b.*\bemojis?\b.*\bnatal\w*\b", s):
+        return "aplicar"
+    if re.search(r"^(troca|trocar|limpa|limpar|coloca|"
+                 r"colocar|poe|bota|botar|faz|fazer)\b.*\bemojis?\b.*"
+                 r"\b(variad\w*|diferentes?|divers\w*|repetid\w*)\b.*"
+                 r"\bnatal\w*\b", s):
+        return "aplicar"
+    if re.search(r"^(coloca|colocar|poe|bota|botar)\s+mais\s+emojis?\b.*"
+                 r"\bnatal\w*\b", s):
+        return "aplicar"
+    # Aplicar: verbo de ordem + alvo (chats/canais/servidor) + natal,
+    # ou verbo + tema natalino ("coloca tema natalino nos chats").
+    # "deixa o tema natalino" sozinho NÃO entra (é "não mexe").
+    if re.search(r"^(deixa|deixar|coloca|colocar|faz|fazer|poe|bota|"
                  r"botar|aplica|aplicar|ativa|ativar|muda|mudar|renomeia|"
-                 r"renomear|organiza|organizar|customiza|enfeita|enfeitar|"
-                 r"decora|decorar|quero|varia|variar|troca|trocar)\b", norm):
+                 r"renomear|organiza|organizar|enfeita|enfeitar|decora|"
+                 r"decorar|customiza|customizar)\s+" + _alvo +
+                 r".*\bnatal\w*\b", s):
         return "aplicar"
-    if _pede_variar and "confirm" in norm:
+    if re.search(r"^(coloca|colocar|faz|fazer|poe|bota|botar|aplica|"
+                 r"aplicar|ativa|ativar)\s+(o\s+|um\s+)?"
+                 r"tema\s+(de\s+)?natal\w*\b", s):
         return "aplicar"
-    if re.search(r"\btema\s+(de\s+)?natal", norm):
+    if re.search(r"^(coloca|colocar|poe|bota|botar|aplica|aplicar)\s+"
+                 r"(o\s+)?natal\w*\s+(nos|em|para|pra|pro)\s+"
+                 r"(os\s+)?(chats|canais|servidor|server)\b", s):
         return "aplicar"
+    # "quero/queria (deixar|colocar|tirar...) ... natal" e
+    # "quero tema natalino nos chats" são pedido claro.
+    m = re.search(r"^(quero|queria|queremos)\s+(que\s+(voce|vc|tu)\s+)?"
+                  r"(deixa|deixar|coloca|colocar|faz|fazer|aplica|aplicar|"
+                  r"renomeia|renomear|tira|tirar|remove|remover)?\s*.*"
+                  r"\bnatal\w*\b", s)
+    if m and re.search(r"\b(chats|canais|servidor|server|tema)\b", s):
+        return "restaurar" if (m.group(4) or "").startswith(
+            ("tira", "remove")) else "aplicar"
+    # "pode/da pra deixar...?" só é pedido com confirma junto.
+    m = re.search(r"^(pode|da pra|consegue)\s+(deixar|colocar|fazer|"
+                  r"aplicar|renomear|tirar|remover)\b.*\bnatal\w*\b", s)
+    if m and tem_confirma and re.search(
+            r"\b(chats|canais|servidor|server|tema)\b", s):
+        return "restaurar" if m.group(2) in ("tirar", "remover") else "aplicar"
     return None
+
+
+def _tema_natalino_silencioso(texto):
+    """True: fala do tema natalino mas NÃO é pedido claro — bot fica
+    quieto (não responde tema, não desvia pra IA nem pro genérico de
+    renomear todos). Criar chat/cargo/foto natalino e renomear/apagar
+    UM chat são outros sistemas e não são silenciados aqui."""
+    if not _mencao_tema_natalino(texto):
+        return False
+    if _pedido_tema_natalino(texto):
+        return False
+    norm = _norm_tema_natalino(texto)
+    if re.search(r"\b(cargo|foto|imagem|desenho|arte)\b", norm):
+        return False
+    if re.search(r"\b(cria|criar|crie)\s+(um\s+|uma\s+|o\s+|a\s+)?"
+                 r"(chat|canal|categoria|cargo)\b", norm):
+        return False
+    if re.search(r"\b(renomeia|renomear|muda|apaga|apagar|exclui|refaz)\s+"
+                 r"(o\s+|esse\s+|este\s+)?(chat|canal)\b", norm):
+        return False
+    return True
 
 
 def _pode_tema_natalino(autor, guild):
@@ -1666,6 +1790,11 @@ def _relatorio_cargo(nome_cargo, acao, mudaram, ja_estavam, falhas):
 async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, message=None):
     """Tenta executar um pedido de canal/cargo. Devolve texto ou None se não for pedido."""
     texto_baixo = pergunta.lower()
+    # Menção/citação/relato/pergunta sobre tema natalino: silêncio.
+    # Sem isso caía no "renomear todos" genérico ou na IA interpretadora
+    # e o bot falava do nada (2026-12-25: "Eu citei tema natalino...").
+    if _tema_natalino_silencioso(pergunta):
+        return None
     # Tema natalino em todos os chats: antes do "renomear todos" genérico
     # (que embelezaria sem Natal) e da IA. Só dono/ADM + trava do confirma.
     tema_natal = _pedido_tema_natalino(pergunta)
@@ -7588,87 +7717,6 @@ async def _loop_backups_site():
         await asyncio.sleep(15)
 
 
-# --- Bloco de Notas / Anotações Pessoais do Player ---------------------------
-def _cfg_anotacoes():
-    cfg = config.get("anotacoes_players")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["anotacoes_players"] = cfg
-    return cfg
-
-def _salvar_anotacoes():
-    config["anotacoes_players"] = _cfg_anotacoes()
-    salvar_json(ARQUIVO_CONFIG, config)
-
-def _obter_anotacoes_usuario(uid):
-    cfg = _cfg_anotacoes()
-    uid_str = str(uid)
-    lista = cfg.get(uid_str)
-    if not isinstance(lista, list):
-        lista = []
-        cfg[uid_str] = lista
-    return lista
-
-@bot.command(name="anotar")
-async def anotar_cmd(ctx, *, texto: str = ""):
-    """!anotar <texto> — Salva uma anotação pessoal rápida."""
-    texto = texto.strip()
-    if not texto:
-        await ctx.send("📝 Escreva o que deseja anotar! Ex: `!anotar Construir base nas coordenadas X:100 Z:200`")
-        return
-    if len(texto) > 300:
-        await ctx.send("⚠️ Sua anotação é muito longa. Limite de 300 caracteres por anotação.")
-        return
-    anotacoes = _obter_anotacoes_usuario(ctx.author.id)
-    if len(anotacoes) >= 10:
-        await ctx.send("⚠️ Você atingiu o limite de 10 anotações salvas. Remova alguma com `!limpar_anotacoes` antes de adicionar mais.")
-        return
-    anotacoes.append({"texto": texto, "data": _agora_br().strftime("%d/%m/%Y %H:%M")})
-    _salvar_anotacoes()
-    await ctx.send(f"📝 **Anotação salva com sucesso!** (Total: {len(anotacoes)}/10)\nConsulte com `!anotacoes`.")
-
-@bot.command(name="anotacoes", aliases=["minhas_anotacoes", "bloco"])
-async def anotacoes_cmd(ctx):
-    """!anotacoes — Exibe suas anotações pessoais salvas."""
-    anotacoes = _obter_anotacoes_usuario(ctx.author.id)
-    if not anotacoes:
-        await ctx.send("📝 Você não tem nenhuma anotação salva no momento. Use `!anotar <texto>` para guardar algo.")
-        return
-    linhas = [f"**{i+1}.** {item['texto']} *({item.get('data', 'recentemente')})*" for i, item in enumerate(anotacoes)]
-    embed = discord.Embed(
-        title=f"📝 Bloco de Notas — {ctx.author.display_name}",
-        description="\n".join(linhas),
-        color=discord.Color.blue()
-    )
-    embed.set_footer(text="Para apagar, use !limpar_anotacoes <número> ou !limpar_anotacoes tudo")
-    await ctx.send(embed=embed)
-
-@bot.command(name="limpar_anotacoes")
-async def limpar_anotacoes_cmd(ctx, opcao: str = ""):
-    """!limpar_anotacoes [número|tudo] — Remove anotações salvas."""
-    anotacoes = _obter_anotacoes_usuario(ctx.author.id)
-    if not anotacoes:
-        await ctx.send("📝 Você não tem nenhuma anotação para remover.")
-        return
-    opcao = opcao.strip().lower()
-    if opcao in ("tudo", "todas", "all"):
-        anotacoes.clear()
-        _salvar_anotacoes()
-        await ctx.send("🧹 Todas as suas anotações foram apagadas com sucesso!")
-        return
-    if opcao.isdigit():
-        idx = int(opcao) - 1
-        if 0 <= idx < len(anotacoes):
-            removido = anotacoes.pop(idx)
-            _salvar_anotacoes()
-            await ctx.send(f"🗑️ Anotação **#{opcao}** (\"{removido['texto'][:30]}\") removida com sucesso!")
-            return
-        else:
-            await ctx.send(f"⚠️ Número inválido. Você tem {len(anotacoes)} anotação(ões). Use de 1 a {len(anotacoes)}.")
-            return
-    await ctx.send("📝 Uso correto: `!limpar_anotacoes <número>` (ex: `!limpar_anotacoes 1`) ou `!limpar_anotacoes tudo`.")
-
-
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -8056,7 +8104,7 @@ WIKI_CATEGORIAS = [
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "O bot entra na sua call e fala o texto com a voz configurada (ou pede falando: entra na call e fala oi)", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
-        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido)", "quem": "Staff", "slash": True},
+        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
@@ -8066,10 +8114,6 @@ WIKI_CATEGORIAS = [
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
         {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": True},
-
-        {"nome": "anotar", "uso": "!anotar <texto>", "desc": "Salva uma anotação pessoal no seu bloco de notas", "quem": "Todos os membros", "slash": False},
-        {"nome": "anotacoes", "uso": "!anotacoes", "desc": "Exibe suas anotações pessoais salvas", "quem": "Todos os membros", "slash": False},
-        {"nome": "limpar_anotacoes", "uso": "!limpar_anotacoes <número|tudo>", "desc": "Remove anotações do seu bloco de notas", "quem": "Todos os membros", "slash": False},
     ]),
 ]
 
@@ -10882,6 +10926,8 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     pergunta = pergunta.strip()
     if esta_bloqueado(ctx.author.id):
         return
+    if _tema_natalino_silencioso(pergunta):
+        return  # menção/citação/relato/pergunta de tema natalino: silêncio
     if not pergunta:
         await ctx.send("Escreve a pergunta junto, tipo: `!ia como eu entro no servidor?`")
         return
@@ -11427,57 +11473,6 @@ async def _loop_status_server():
         except Exception as erro:
             print(f"Erro ao buscar status do servidor no site: {erro}")
         await asyncio.sleep(60)
-
-
-@bot.command(name="visao_geral")
-async def visao_geral_cmd(ctx):
-    """!visao_geral — mostra um panorama consolidado de estatísticas e configurações ativas do servidor."""
-    guild = ctx.guild
-    tot_membros = guild.member_count if guild else 0
-    tot_canais_texto = len(guild.text_channels) if guild else 0
-    tot_canais_voz = len(guild.voice_channels) if guild else 0
-    tot_cargos = len(guild.roles) if guild else 0
-
-    regras_cnt = len(lista_regras) if isinstance(lista_regras, list) else 0
-    mems_cnt = len(memorias) if isinstance(memorias, list) else 0
-    bloq_cnt = len(bloqueados) if isinstance(bloqueados, list) else 0
-
-    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
-    fatos_cnt = len(fatos) if isinstance(fatos, list) else 0
-
-    agendamentos = config.get("agendamentos", []) if isinstance(config, dict) else []
-    agend_cnt = len(agendamentos) if isinstance(agendamentos, list) else 0
-
-    modo_ia = config.get("modo", "mensagem")
-    xingar_st = config.get("xingar", "off")
-    terror_st = config.get("terror", "off")
-    vigia_st = "ligado" if config.get("vigia_ativo") else "desligado"
-    antiraid_st = "ligado" if config.get("antiraid", True) else "desligado"
-
-    embed = discord.Embed(
-        title="📊 Visão Geral do Servidor & Bot",
-        color=0x2b2d31
-    )
-    if guild and getattr(guild, "icon", None):
-        embed.set_thumbnail(url=guild.icon.url)
-
-    embed.add_field(
-        name="👥 Servidor",
-        value=f"• **Membros:** {tot_membros}\n• **Canais Texto:** {tot_canais_texto}\n• **Canais Voz:** {tot_canais_voz}\n• **Cargos:** {tot_cargos}",
-        inline=True
-    )
-    embed.add_field(
-        name="🧠 IA & Dados",
-        value=f"• **Regras:** {regras_cnt}\n• **Memórias:** {mems_cnt}\n• **Aprendizados:** {fatos_cnt}\n• **Bloqueados:** {bloq_cnt}",
-        inline=True
-    )
-    embed.add_field(
-        name="⚙️ Configurações Ativas",
-        value=f"• **Modo IA:** {modo_ia}\n• **Xingar:** {xingar_st}\n• **Terror:** {terror_st}\n• **Vigia:** {vigia_st}\n• **Anti-raid:** {antiraid_st}\n• **Agendamentos:** {agend_cnt}",
-        inline=False
-    )
-    embed.set_footer(text=f"Solicitado por {ctx.author.display_name}")
-    await ctx.send(embed=embed)
 
 
 @bot.command(name="server")
@@ -12550,6 +12545,19 @@ async def on_message(message):
             await message.channel.send(f"🌐 Site: {SITE}")
             return
 
+        # Menção/citação/relato/pergunta sobre tema natalino: silêncio,
+        # sem responder tema e sem desviar pra IA. Reply citando uma
+        # mensagem do tema, sem pedido claro novo, também é citação.
+        if _tema_natalino_silencioso(pergunta):
+            return
+        _ref_citada = getattr(message.reference, "resolved", None) \
+            if message.reference else None
+        if (_ref_citada is not None
+                and _mencao_tema_natalino(getattr(_ref_citada, "content", ""))
+                and not _pedido_tema_natalino(pergunta)
+                and (_mencao_tema_natalino(pergunta)
+                     or len(pergunta.split()) <= 3)):
+            return
         # Tema natalino falando normal executa de verdade, antes de
         # recado/comando natural/IA poderem responder conversando.
         if _pedido_tema_natalino(pergunta):
