@@ -8036,9 +8036,109 @@ class PainelAprendizadoView(discord.ui.View):
         await interaction.response.send_message(f"Sistema de aprendizado agora está **{status}**.", ephemeral=True)
 
 
+
+# --- Lembretes e Avisos Automáticos Periódicos -------------------------------
+def _cfg_lembretes_auto():
+    cfg = config.get("lembretes_auto")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["lembretes_auto"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", 0)
+    cfg.setdefault("intervalo_minutos", 60)
+    cfg.setdefault("ultimo_envio", 0.0)
+    cfg.setdefault("indice", 0)
+    return cfg
+
+
+async def _loop_lembretes_auto():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_lembretes_auto()
+            if cfg.get("ativo"):
+                canal_id = cfg.get("canal_id") or config.get("canal_setup_id")
+                agora = time.time()
+                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 60))) * 60
+                if canal_id and (agora - float(cfg.get("ultimo_envio", 0.0))) >= intervalo_sec:
+                    canal = bot.get_channel(canal_id)
+                    if canal is not None and hasattr(canal, "send"):
+                        mensagens = [
+                            "💡 **Dica do Servidor:** Use `!daily` todos os dias para resgatar suas Origins Coins gratuitas!",
+                            "🎮 **Dica do Servidor:** Digite `!ip` para ver os dados de conexão do servidor Minecraft Bedrock/Java!",
+                            "📜 **Dica do Servidor:** Fique por dentro das normas do servidor consultando `!regras`!",
+                            "🪪 **Dica do Servidor:** Veja seus dados e nível usando `!ficha` ou `!perfil`!",
+                            "📝 **Dica do Servidor:** Guarde notas importantes usando `!anotar <sua nota>`!",
+                            "🎫 **Dica do Servidor:** Precisa de ajuda com suporte ou parcerias? Digite `!ticket`!",
+                        ]
+                        idx = int(cfg.get("indice", 0)) % len(mensagens)
+                        msg = mensagens[idx]
+                        cfg["indice"] = idx + 1
+                        cfg["ultimo_envio"] = agora
+                        salvar_json(ARQUIVO_CONFIG, config)
+                        await canal.send(msg, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
+        except Exception as erro:
+            print(f"Erro no loop lembretes auto: {erro}")
+        await asyncio.sleep(30)
+
+
+@bot.command(name="lembretes_auto")
+@commands.has_permissions(manage_guild=True)
+async def lembretes_auto_cmd(ctx, acao: str = "", *, param: str = ""):
+    """!lembretes_auto on|off|canal #canal|intervalo <min>|status — configura avisos periódicos no servidor (só staff)."""
+    cfg = _cfg_lembretes_auto()
+    acao_norm = acao.strip().lower()
+    if acao_norm in ("on", "ligar", "ativar"):
+        cfg["ativo"] = True
+        if not cfg.get("canal_id"):
+            cfg["canal_id"] = ctx.channel.id
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"🔔 **Lembretes automáticos LIGADOS** no canal <#{cfg['canal_id']}> (intervalo: {cfg.get('intervalo_minutos', 60)} min).")
+    elif acao_norm in ("off", "desligar", "desativar"):
+        cfg["ativo"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🔕 **Lembretes automáticos DESLIGADOS**.")
+    elif acao_norm in ("canal", "chat"):
+        if ctx.message.channel_mentions:
+            canal = ctx.message.channel_mentions[0]
+        else:
+            canal = ctx.channel
+        cfg["canal_id"] = canal.id
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"📌 Canal dos lembretes automáticos definido para {canal.mention} ✅")
+    elif acao_norm in ("tempo", "intervalo", "minutos"):
+        try:
+            val = int(param.strip().split()[0])
+            if val < 15:
+                await ctx.send("O intervalo mínimo é de 15 minutos 🙂")
+                return
+            cfg["intervalo_minutos"] = val
+            salvar_json(ARQUIVO_CONFIG, config)
+            await ctx.send(f"⏱️ Intervalo dos lembretes ajustado para **{val} minutos** ✅")
+        except Exception:
+            await ctx.send("Uso: `!lembretes_auto intervalo <minutos>` (ex: `!lembretes_auto intervalo 60`)")
+    else:
+        st = "LIGADO ✅" if cfg.get("ativo") else "DESLIGADO ❌"
+        ch = f"<#{cfg.get('canal_id')}>" if cfg.get("canal_id") else "não definido"
+        await ctx.send(
+            f"🔔 **Lembretes Automáticos:** {st}\n"
+            f"📌 **Canal:** {ch}\n"
+            f"⏱️ **Intervalo:** {cfg.get('intervalo_minutos', 60)} minutos\n\n"
+            f"Comandos (só staff):\n"
+            f"`!lembretes_auto on` — Liga o sistema\n"
+            f"`!lembretes_auto off` — Desliga o sistema\n"
+            f"`!lembretes_auto canal #canal` — Define o canal de avisos\n"
+            f"`!lembretes_auto intervalo <min>` — Altera o intervalo"
+        )
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    if not getattr(bot, "_loop_lembretes_auto_iniciado", False):
+        bot._loop_lembretes_auto_iniciado = True
+        bot.loop.create_task(_loop_lembretes_auto())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
