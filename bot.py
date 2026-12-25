@@ -6890,35 +6890,184 @@ _HIERARQUIA_STAFF = [
 ]
 _PADROES_CARGO_STAFF = [
     (5, r"\b(adms?|admins?|administrador(?:a|es|as)?|administracao|"
-        r"subdono|co-?dono|dono|dona|owner)\b"),
+        r"administrativ[oa]s?|subadm|subadmin|coadm|subdono|co-?dono|"
+        r"dono|dona|owner|fundador(?:a|es|as)?)\b"),
     (4, r"\b(gerentes?|gerencia|managers?|coordenador(?:a|es|as)?|"
-        r"coordenacao)\b"),
-    (3, r"\b(supervisor(?:a|es|as)?|supervisao)\b"),
-    (2, r"\b(moderador(?:a|es|as)?|moderacao|mods?)\b"),
-    (1, r"\b(suportes?|helpers?|atendentes?|ajudantes?|staffs?|equipe|"
-        r"trial|estagiari[oa]s?|aprendiz(?:es)?)\b"),
+        r"coordenacao|coord|diretor(?:a|es|as)?|diretoria|lider(?:es)?|"
+        r"lideranca|chefia)\b"),
+    (3, r"\b(supervisor(?:a|es|as)?|supervisao|superv|fiscal(?:es)?|"
+        r"fiscalizacao|inspetor(?:a|es|as)?|inspecao)\b"),
+    (2, r"\b(moderador(?:a|es|as)?|moderacao|moderators?|mods?|"
+        r"submod|mini-?mod|head-?mod)\b"),
+    (1, r"\b(suportes?|support(?:ers?)?|helpers?|atendentes?|atendimento|"
+        r"ajudantes?|auxiliar(?:es)?|assistente(?:s)?|staffs?|equipe|"
+        r"trial|estagiari[oa]s?|aprendiz(?:es)?|recepcionista(?:s)?|sup)\b"),
 ]
-# Raizes longas casam tambem grudadas ("suportetecnico", "moderadorchefe")
-# e com letras espacadas ("s u p o r t e" -> compacto "suporte").
+# Raizes casam tambem grudadas ("suportetecnico", "moderadorchefe",
+# "subadm", "headmod", "modtrial", "staffsuporte") e com letras
+# espacadas ("s u p o r t e" -> compacto "suporte"). O resto do nome
+# precisa ser modificador conhecido, senao "modelo"/"modern" viraria Mod.
 _RAIZES_CARGO_STAFF = [
-    (5, ("administrador", "administracao")),
-    (4, ("gerente", "coordenador")),
-    (3, ("supervisor", "supervisao")),
-    (2, ("moderador", "moderacao")),
-    (1, ("suporte", "atendente", "ajudante", "helper", "estagiario")),
+    (5, ("administrador", "administracao", "administrativo",
+         "administrativa", "fundador", "fundadora", "subdono", "codono",
+         "admin", "adm", "dono", "dona", "owner")),
+    (4, ("coordenador", "coordenadora", "coordenacao", "gerente",
+         "gerencia", "diretor", "diretora", "diretoria", "manager",
+         "lideranca", "lider", "chefia", "coord")),
+    (3, ("supervisor", "supervisora", "supervisao", "fiscalizacao",
+         "inspetor", "inspetora", "inspecao", "fiscal", "superv")),
+    (2, ("moderador", "moderadora", "moderacao", "moderator", "mod")),
+    (1, ("suporte", "supporter", "support", "atendente", "atendimento",
+         "ajudante", "auxiliar", "assistente", "estagiario",
+         "estagiaria", "recepcionista", "helper", "aprendiz", "staff",
+         "equipe", "trial", "sup")),
 ]
+_MODIFICADORES_CARGO_STAFF = {
+    "sub", "mini", "head", "vice", "co", "chefe", "geral", "trial",
+    "junior", "jr", "senior", "sr", "master", "elite", "pro", "plus",
+    "br", "oficial", "lider", "supremo", "suprema", "tecnico", "tecnica",
+    "atendimento", "staff", "equipe", "s", "es", "a", "o", "as", "os",
+    "i", "ii", "iii", "iv", "v", "x", "1", "2", "3", "4", "5",
+    "novo", "nova", "antigo", "antiga", "reserva", "backup",
+}
+
+
+def _resto_e_modificador_cargo(resto):
+    """Resto de nome grudado so com modificadores/numeros conhecidos."""
+    resto = resto or ""
+    while resto:
+        if resto.isdigit():
+            return True
+        for mod in sorted(_MODIFICADORES_CARGO_STAFF, key=len, reverse=True):
+            if resto == mod:
+                return True
+            if resto.startswith(mod) and \
+                    _resto_e_modificador_cargo(resto[len(mod):]):
+                return True
+            if resto.endswith(mod) and \
+                    _resto_e_modificador_cargo(resto[:-len(mod)]):
+                return True
+        return False
+    return True
 
 
 def _nivel_do_nome_cargo(nome):
-    """Nivel staff pelo nome do cargo, com variantes/plural/grudado."""
+    """Nivel staff pelo nome do cargo: TODAS as variantes de
+    suporte/mod/supervisor/gerente/adm (plural, genero, abreviacao,
+    grudado, espacado, com numero/modificador)."""
     norm = _normalizar_texto(nome or "")
     niveis = [nv for nv, padrao in _PADROES_CARGO_STAFF
               if re.search(padrao, norm)]
     compacto = re.sub(r"[^a-z0-9]+", "", norm)
     for nivel, raizes in _RAIZES_CARGO_STAFF:
-        if any(raiz in compacto for raiz in raizes):
-            niveis.append(nivel)
+        for raiz in raizes:
+            inicio = compacto.find(raiz)
+            while inicio >= 0:
+                resto = compacto[:inicio] + compacto[inicio + len(raiz):]
+                if _resto_e_modificador_cargo(resto):
+                    niveis.append(nivel)
+                    break
+                inicio = compacto.find(raiz, inicio + 1)
     return max(niveis) if niveis else 0
+
+
+# Permissao de moderacao tambem marca cargo de staff, mesmo com nome
+# diferente de qualquer variante conhecida ("Guardiao", "Sentinela"...):
+# o dono tem muitos cargos e TODOS entram, ordenados pela posicao.
+_PERMISSOES_CARGO_STAFF = (
+    "administrator", "manage_guild", "manage_roles", "manage_channels",
+    "kick_members", "ban_members", "moderate_members", "manage_messages",
+)
+
+
+def _cargo_tem_permissao_staff(cargo):
+    perms = getattr(cargo, "permissions", None)
+    if perms is None:
+        return False
+    return any(bool(getattr(perms, nome, False))
+               for nome in _PERMISSOES_CARGO_STAFF)
+
+
+def _escada_cargos_staff(guild):
+    """Todos os cargos de staff do servidor, do MENOR pro MAIOR
+    (baixo -> cima) pela posicao no Discord. Cada degrau e um cargo
+    real: variante de suporte/mod/supervisor tambem e degrau, entao
+    promover e subir pro cargo logo acima e rebaixar e descer pro
+    logo abaixo. Cargo sem nome conhecido mas com permissao de
+    moderacao entra tambem, com nivel estimado pela posicao entre
+    os cargos conhecidos."""
+    ids_cargo_bot = {getattr(c, "id", None) for c in
+                     getattr(getattr(guild, "me", None), "roles", []) or []}
+    cargos = []
+    for cargo in getattr(guild, "roles", []) or []:
+        if getattr(cargo, "managed", False) or cargo.id in ids_cargo_bot:
+            continue
+        if getattr(cargo, "is_default", None) and cargo.is_default():
+            continue
+        nivel_nome = _nivel_do_nome_cargo(getattr(cargo, "name", ""))
+        if not nivel_nome and not _cargo_tem_permissao_staff(cargo):
+            continue
+        cargos.append({"cargo": cargo, "id": cargo.id,
+                       "nome": cargo.name, "nivel_nome": nivel_nome,
+                       "posicao": getattr(cargo, "position", 0) or 0})
+    cargos.sort(key=lambda c: (c["posicao"], _normalizar_texto(c["nome"])))
+    conhecidos = [c for c in cargos if c["nivel_nome"]]
+    for ordem, item in enumerate(cargos, start=1):
+        item["ordem"] = ordem
+        nivel = item["nivel_nome"]
+        if not nivel:
+            abaixo = [c["nivel_nome"] for c in conhecidos
+                      if c["posicao"] < item["posicao"]]
+            acima = [c["nivel_nome"] for c in conhecidos
+                     if c["posicao"] > item["posicao"]]
+            if abaixo:
+                nivel = max(abaixo)
+            elif acima:
+                nivel = max(1, min(acima) - 1) if min(acima) > 1 else 1
+            else:
+                perms = getattr(item["cargo"], "permissions", None)
+                nivel = (5 if getattr(perms, "administrator", False)
+                         else 4 if getattr(perms, "manage_guild", False)
+                         or getattr(perms, "manage_roles", False)
+                         else 2)
+        item["nivel"] = nivel
+        item["rotulo"] = next(n for nv, n, _e in _HIERARQUIA_STAFF
+                              if nv == nivel)
+    return cargos
+
+
+def _degrau_staff_membro(membro, escada=None):
+    """Degrau atual do membro: o cargo de staff mais ALTO (maior
+    posicao no Discord) que ele tem. None se nao e da equipe.
+    So o dono da guild e a conta pessoal do Guilherme ficam fora;
+    co-dono entra (no topo) e quem tem Administrator sem cargo de
+    staff reconhecido entra como ADM pelo cargo mais alto dele."""
+    if membro is None or getattr(membro, "bot", False):
+        return None
+    guild = getattr(membro, "guild", None)
+    if membro.id == DONO_PESSOAL_ID or \
+            (guild and membro.id == guild.owner_id):
+        return None
+    if escada is None and guild is not None:
+        escada = _escada_cargos_staff(guild)
+    ids_membro = {getattr(c, "id", None)
+                  for c in getattr(membro, "roles", []) or []}
+    degraus = [d for d in (escada or []) if d["id"] in ids_membro]
+    if degraus:
+        topo = max(degraus, key=lambda d: (d["posicao"], d["ordem"]))
+        return dict(topo)
+    if bool(getattr(getattr(membro, "guild_permissions", None),
+                    "administrator", False)):
+        cargos = [c for c in getattr(membro, "roles", []) or []
+                  if not (getattr(c, "is_default", None) and c.is_default())]
+        topo = max(cargos, key=lambda c: getattr(c, "position", 0),
+                   default=None)
+        return {"cargo": topo, "id": getattr(topo, "id", None),
+                "nome": getattr(topo, "name", "ADM"), "nivel_nome": 5,
+                "nivel": 5, "rotulo": "ADM",
+                "posicao": getattr(topo, "position", 0) or 0,
+                "ordem": None}
+    return None
 _promocao_staff_rodando = set()
 # Cancelamento da avaliacao: evento cooperativo (coleta para de ler) +
 # task registrada (interrompe ate canal travado esperando o Discord).
@@ -6935,33 +7084,15 @@ def _pode_avaliar_staff(autor, guild):
                             "administrator", False)))
 
 
-def _nivel_cargo_staff(membro):
-    """(nível, nome, cargo) do maior cargo da hierarquia, ou (0, '', None).
-    Só o dono da guild e a conta pessoal do Guilherme ficam fora. Quem tem
-    cargo Dono (ex.: co-dono) ou permissão Administrator entra como ADM —
-    ninguém da equipe pode faltar na lista por nome de cargo diferente."""
-    if membro is None or getattr(membro, "bot", False):
+def _nivel_cargo_staff(membro, escada=None):
+    """(nível, nome, cargo) do cargo de staff mais alto do membro pela
+    POSIÇÃO no Discord, ou (0, '', None). Todas as variantes de
+    suporte/mod/supervisor entram; ninguém da equipe falta na lista
+    por nome de cargo diferente."""
+    degrau = _degrau_staff_membro(membro, escada)
+    if degrau is None:
         return (0, "", None)
-    guild = getattr(membro, "guild", None)
-    if membro.id == DONO_PESSOAL_ID or (guild and membro.id == guild.owner_id):
-        return (0, "", None)
-    melhor = (0, "", None)
-    for cargo in getattr(membro, "roles", []) or []:
-        if getattr(cargo, "is_default", None) and cargo.is_default():
-            continue
-        nivel = _nivel_do_nome_cargo(getattr(cargo, "name", ""))
-        if nivel > melhor[0]:
-            rotulo = next(n for nv, n, _e in _HIERARQUIA_STAFF if nv == nivel)
-            melhor = (nivel, rotulo, cargo)
-    if not melhor[0] and bool(getattr(
-            getattr(membro, "guild_permissions", None),
-            "administrator", False)):
-        cargos = [c for c in getattr(membro, "roles", []) or []
-                  if not (getattr(c, "is_default", None) and c.is_default())]
-        topo = max(cargos, key=lambda c: getattr(c, "position", 0),
-                   default=None)
-        melhor = (5, "ADM", topo)
-    return melhor
+    return (degrau["nivel"], degrau["rotulo"], degrau["cargo"])
 
 
 def _tem_cargo_dono(membro):
@@ -7139,6 +7270,23 @@ def _cancelar_pendentes_promocao_staff(guild, autor_id=None,
     """Marca recomendacoes pendentes como canceladas (botao antigo morre,
     nenhum cargo e mexido). Devolve quantas foram canceladas."""
     cfg = _cfg_promocoes_staff()
+    # #1, #2... e o numero da lista (desde 1, baixo -> cima), nao o id
+    # interno: resolve pro pendente mais novo com aquele numero.
+    if pid is not None and not (
+            str(pid) in cfg["pendentes"]
+            and cfg["pendentes"][str(pid)].get("status") == "pendente"):
+        try:
+            numero = int(str(pid).lstrip("#"))
+        except ValueError:
+            numero = None
+        if numero is not None:
+            candidatos = [reg_id for reg_id, reg in cfg["pendentes"].items()
+                          if reg.get("status") == "pendente"
+                          and reg.get("guild_id") == guild.id
+                          and reg.get("numero") == numero]
+            if candidatos:
+                pid = max(candidatos, key=lambda reg_id: (
+                    cfg["pendentes"][reg_id].get("criado_em") or 0))
     cancelados = 0
     for reg_id, reg in cfg["pendentes"].items():
         if reg.get("status") != "pendente" or reg.get("guild_id") != guild.id:
@@ -7407,25 +7555,38 @@ def _aplicar_exclusao_staff(guild, acao, membros, cargos):
 
 # Linguajar da equipe: lista propria, NAO depende do filtro de palavrao
 # estar ligado (antes, filtro desligado = linguajar sempre "limpo").
+# Xingamento ABREVIADO conta igual ao inteiro: crl/krl, pqp, fdp, vsf,
+# vtnc/tnc, pnc, bct, kct, mrd, vgb, fdc, sfd... e tambem censurado
+# (p*ta, f*da), leet (p0rra, c4ralho), repetido (porraaa) e espacado
+# (p o r r a). Texto ja vem normalizado sem acento, entao a lista e
+# sem acento. "fds" (fim de semana) e "mds" NAO contam.
 _PALAVROES_LINGUAJAR = (
-    "porra", "caralho", "carai", "krl", "cacete", "merda", "bosta",
-    "foda", "foder", "fodase", "foda-se", "puta", "puto", "cu", "cuzão",
-    "cuzao", "viado", "bicha", "arrombado", "desgracado", "desgraçado",
-    "filho da puta", "fdp", "pqp", "vsf", "vai se foder", "tmnc",
-    "corno", "vagabundo", "vagabunda", "piranha", "safado", "safada",
+    "porra", "caralho", "carai", "cacete", "merda", "bosta", "foda",
+    "fode", "foder", "fodido", "fodida", "fodendo", "fodase", "foda-se",
+    "puta", "puto", "putaria", "cu", "cuzao", "viado", "bicha",
+    "arrombado", "arrombada", "desgracado", "desgracada", "desgraca",
+    "filho da puta", "vai se foder", "vai tomar no cu", "tomar no cu",
+    "pau no cu", "corno", "corna", "vagabundo", "vagabunda", "piranha",
+    "safado", "safada", "buceta", "pepeca",
+    # abreviado
+    "crl", "krl", "crlh", "krlh", "pqp", "fdp", "vsf", "vsfd", "vtnc",
+    "tnc", "tmnc", "pnc", "bct", "ppk", "kct", "mrd", "bsta", "vgb",
+    "vgbd", "fdc", "sfd", "fdm",
 )
 _OFENSAS_LINGUAJAR = (
-    "burro", "burra", "idiota", "imbecil", "otario", "otário", "trouxa",
-    "lixo", "inutil", "inútil", "nojento", "nojenta", "ridiculo",
-    "ridículo", "palhaco", "palhaço", "cala a boca", "cala boca",
-    "sai daqui", "some daqui", "ninguem te chamou", "ninguém te chamou",
-    "seu merda", "maldito", "maldita", "praga", "doente mental",
+    "burro", "burra", "burrice", "idiota", "imbecil", "otario", "otaria",
+    "trouxa", "troxa", "lixo", "inutil", "nojento", "nojenta",
+    "ridiculo", "ridicula", "palhaco", "palhaca", "cala a boca",
+    "cala boca", "calaboca", "sai daqui", "some daqui",
+    "ninguem te chamou", "maldito", "maldita", "praga", "doente mental",
+    "retardado", "retardada", "escroto", "escrota", "babaca", "verme",
+    "imprestavel", "fracassado", "fracassada",
 )
 _EDUCACAO_LINGUAJAR = (
     "por favor", "obrigado", "obrigada", "desculpa", "com licenca",
-    "com licença", "bom dia", "boa tarde", "boa noite", "bem-vindo",
-    "bem vindo", "bem-vinda", "bem vinda", "seja bem", "posso ajudar",
-    "precisa de ajuda", "qualquer duvida", "qualquer dúvida",
+    "bom dia", "boa tarde", "boa noite", "bem-vindo", "bem vindo",
+    "bem-vinda", "bem vinda", "seja bem", "posso ajudar",
+    "precisa de ajuda", "qualquer duvida",
 )
 
 
@@ -7436,12 +7597,50 @@ _PROMOCAO_STAFF_PRAZO_S = 20
 _PROMOCAO_STAFF_PARALELO = 14
 _PROMOCAO_STAFF_CACHE_TTL_S = 1800
 _cache_avaliacao_staff = {}
+# Padroes com letra repetida (porraaa, caralhooo, fodaaa) e abreviado
+# repetido (krlll, pqpp). Frases longas primeiro pra nao contar 2x.
 _RE_PALAVROES_LINGUAJAR = re.compile(
-    r"\b(?:" + "|".join(re.escape(x) for x in _PALAVROES_LINGUAJAR) + r")\b")
+    r"\b(?:filho da puta|vai se foder|vai tomar no cu|tomar no cu|"
+    r"pau no cu|foda[-\s]?se|"
+    r"porr+a+|caralh+o+|cara+i+|cacet+e+|merd+a+|bost+a+|"
+    r"fod+a+|fod+e+|foder|fodid[oa]+|fodendo|put+a+|put+o+|putaria|"
+    r"cu|cuza+o+|viad+o+|bich+a+|arrombad[oa]+|desgracad[oa]+|"
+    r"desgrac+a+|corn[oa]+|vagabund[oa]+|piranh+a+|safad[oa]+|"
+    r"bucet+a+|pepec+a+|"
+    r"crlh+|krlh+|crl+|krl+|pqp+|fdp+|vsfd+|vsf+|vtnc+|tnc+|tmnc+|"
+    r"pnc+|bct+|ppk+|kct+|mrd+|bsta+|vgbd+|vgb+|fdc+|sfd+|fdm+)\b")
+# Censurado com asterisco: p*ta, f*da, p*rra, c*ralho, m*rda, b*sta.
+_RE_PALAVRAO_CENSURADO = re.compile(
+    r"\b(?:p\*+ta|f\*+da|p\*+rra|c\*+ralho|m\*+rda|b\*+sta|"
+    r"c\*+zao|v\*+ado|f\*+dido|f\*+dida)\b")
+# Espacado letra a letra: p o r r a / c a r a l h o / f o d a / m e r d a.
+_RE_PALAVRAO_ESPACADO = re.compile(
+    r"\b(?:p\s+o\s+r\s+r\s+a+|c\s+a\s+r\s+a\s+l\s+h\s+o+|"
+    r"f\s+o\s+d\s+a+|m\s+e\s+r\s+d\s+a+|p\s+u\s+t\s+a+)\b")
 _RE_OFENSAS_LINGUAJAR = re.compile(
-    "|".join(re.escape(x) for x in _OFENSAS_LINGUAJAR))
+    r"\b(?:" + "|".join(re.escape(x) for x in _OFENSAS_LINGUAJAR) + r")\b")
 _RE_EDUCACAO_LINGUAJAR = re.compile(
     "|".join(re.escape(x) for x in _EDUCACAO_LINGUAJAR))
+_LEET_LINGUAJAR = str.maketrans({
+    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+    "@": "a", "$": "s"})
+
+
+def _contar_linguajar(norm):
+    """(palavroes, ofensas) em OCORRENCIAS na mensagem normalizada,
+    abreviado/censurado/leet/repetido/espacado incluso. Teto de 5 por
+    mensagem pra uma mensagem so nao explodir a nota."""
+    texto = norm or ""
+    # Leet so em token com letra (p0rra, c4ralho); numero puro fica.
+    texto = re.sub(r"[a-z0-9@$*]+",
+                   lambda m: m.group(0).translate(_LEET_LINGUAJAR)
+                   if any(c.isalpha() for c in m.group(0)) else m.group(0),
+                   texto)
+    palavroes = (len(_RE_PALAVROES_LINGUAJAR.findall(texto))
+                 + len(_RE_PALAVRAO_CENSURADO.findall(texto))
+                 + len(_RE_PALAVRAO_ESPACADO.findall(texto)))
+    ofensas = len(_RE_OFENSAS_LINGUAJAR.findall(texto))
+    return min(palavroes, 5), min(ofensas, 5)
 _RE_AJUDA_STAFF = re.compile(
     r"ajuda|ajudar|ticket|regra|suporte|como faz|tenta|verifica|print|"
     r"prova|bem-vindo|bem vindo|duvida|atendimento")
@@ -7510,10 +7709,9 @@ def _registrar_msg_avaliacao_staff(staff, registro):
     if _RE_MODERACAO_STAFF.search(norm) or norm.strip().startswith(
             ("!warn", "!mute", "!kick", "!ban")):
         m["moderacao"] += 1
-    if _RE_PALAVROES_LINGUAJAR.search(norm):
-        m["palavroes"] += 1
-    if _RE_OFENSAS_LINGUAJAR.search(norm):
-        m["ofensas"] += 1
+    _pal, _ofe = _contar_linguajar(norm)
+    m["palavroes"] += _pal
+    m["ofensas"] += _ofe
     if _RE_EDUCACAO_LINGUAJAR.search(norm):
         m["educacao"] += 1
     if m["_ultimo_canal"] == canal_id and m["_ultima_hora"] and abs(
@@ -7590,17 +7788,21 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
             await asyncio.wait_for(guild.chunk(), timeout=3)
     except Exception:
         pass
+    escada = _escada_cargos_staff(guild)
     staff, excluidos = {}, []
     for membro in guild.members:
-        nivel, rotulo, cargo = _nivel_cargo_staff(membro)
-        if nivel and (alvo_id is None or membro.id == alvo_id):
+        degrau = _degrau_staff_membro(membro, escada)
+        if degrau and (alvo_id is None or membro.id == alvo_id):
             if _motivo_exclusao_staff(membro):
                 excluidos.append(membro.display_name)
                 continue
-            staff[membro.id] = {"membro": membro, "nivel": nivel,
-                                "rotulo": rotulo, "cargo": cargo,
-                                "dono_cargo": _tem_cargo_dono(membro),
-                                "m": _metricas_staff_vazias()}
+            staff[membro.id] = {
+                "membro": membro, "nivel": degrau["nivel"],
+                "rotulo": degrau["rotulo"], "cargo": degrau["cargo"],
+                "cargo_id": degrau["id"], "cargo_nome": degrau["nome"],
+                "posicao": degrau["posicao"], "ordem_cargo": degrau["ordem"],
+                "dono_cargo": _tem_cargo_dono(membro),
+                "m": _metricas_staff_vazias()}
     canais_brutos = list(guild.text_channels)
     for atributo in ("threads", "voice_channels", "stage_channels"):
         try:
@@ -7776,6 +7978,9 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
         "parcial": bool(pendentes or parciais), "cobertura": cobertura,
         "tempo_s": round(loop.time() - inicio, 1),
         "cache_canais": cache_canais,
+        "escada": [{"id": d["id"], "nome": d["nome"], "nivel": d["nivel"],
+                    "rotulo": d["rotulo"], "posicao": d["posicao"],
+                    "ordem": d["ordem"]} for d in escada],
         "limite_min": min((i["limite"] for i in itens), default=0),
         "limite_max": max((i["limite"] for i in itens), default=0)}
 
@@ -7804,8 +8009,8 @@ def _avaliar_metricas_staff(nivel, m, dias=30):
         postura = 1.0  # neutro: pouco dado não é má postura
     else:
         postura = 2.0
-        postura -= min(1.2, 6 * m["palavroes"] / msgs)
-        postura -= min(1.0, 8 * m.get("ofensas", 0) / msgs)
+        postura -= min(1.6, 10 * m["palavroes"] / msgs)
+        postura -= min(1.4, 12 * m.get("ofensas", 0) / msgs)
         postura -= min(0.4, 2 * m["caps"] / msgs)
         postura -= min(0.4, 2 * (m["repetidas"] + m.get("flood", 0)) / msgs)
         postura += min(0.3, 2 * m.get("educacao", 0) / msgs)
@@ -7823,6 +8028,24 @@ def _avaliar_metricas_staff(nivel, m, dias=30):
                  "Postura/linguajar": postura,
                  "Responsabilidade": responsabilidade}
     nota = round(min(sum(criterios.values()), 10.0), 1)
+    # Teto pelo linguajar: xingando muito (abreviado incluso) a nota
+    # NAO fica alta so porque o resto foi bem, e nao promove.
+    ruins = m["palavroes"] + m.get("ofensas", 0)
+    taxa_ruim = ruins / msgs if msgs else 0
+    teto_linguajar = None
+    if msgs >= 5:
+        if taxa_ruim >= 0.15 or m.get("ofensas", 0) >= 8:
+            teto_linguajar = 4.9
+        elif taxa_ruim >= 0.10 or m.get("ofensas", 0) >= 5:
+            teto_linguajar = 5.9
+        elif taxa_ruim >= 0.05 or ruins >= 5:
+            teto_linguajar = 6.9
+        elif taxa_ruim >= 0.03:
+            teto_linguajar = 7.4
+    if teto_linguajar is not None and nota > teto_linguajar:
+        nota = teto_linguajar
+    else:
+        teto_linguajar = None
     confianca = ("alta" if msgs >= 40 and dias_ativos >= 5 else
                  "média" if msgs >= 15 else "baixa")
     fortes, fracos = [], []
@@ -7835,7 +8058,7 @@ def _avaliar_metricas_staff(nivel, m, dias=30):
     if parcerias_feitas >= meta_parceria:
         fortes.append(f"{parcerias_feitas} parceria(s) em servidores patrocinados")
     linguajar, taxa_linguajar = _classificar_linguajar(m)
-    if postura >= 1.8 and msgs >= 15:
+    if postura >= 1.8 and msgs >= 15 and not ruins:
         fortes.append("linguajar limpo nas mensagens lidas")
     if m.get("educacao", 0) >= 5:
         fortes.append(f"educação no linguajar ({m['educacao']} msgs com "
@@ -7851,10 +8074,14 @@ def _avaliar_metricas_staff(nivel, m, dias=30):
     elif parcerias_feitas < meta_parceria:
         fracos.append(f"parcerias abaixo da meta do cargo ({parcerias_feitas}/{int(meta_parceria)})")
     if m["palavroes"]:
-        fracos.append(f"{m['palavroes']} mensagem(ns) com palavrão")
+        fracos.append(f"{m['palavroes']} ocorrência(s) de palavrão "
+                      "(abreviado também conta)")
     if m.get("ofensas"):
-        fracos.append(f"{m['ofensas']} mensagem(ns) com ofensa/xingamento "
+        fracos.append(f"{m['ofensas']} ocorrência(s) de ofensa/xingamento "
                       "a membro")
+    if teto_linguajar is not None:
+        fracos.append(f"nota limitada a {teto_linguajar} pelo linguajar "
+                      f"({ruins} xingamento(s) em {msgs} msgs lidas)")
     if m.get("flood", 0) >= 5:
         fracos.append(f"flood/spam no chat ({m['flood']} msgs seguidas "
                       "rápidas)")
@@ -7868,15 +8095,27 @@ def _avaliar_metricas_staff(nivel, m, dias=30):
     taxa_palavrao = m["palavroes"] / msgs if msgs else 0
     taxa_ofensa = m.get("ofensas", 0) / msgs if msgs else 0
     promover = rebaixar = False
+    linguajar_preocupante = msgs >= 5 and (
+        taxa_ruim >= 0.10 or m.get("ofensas", 0) >= 5)
     if nota >= 7.5 and confianca != "baixa" and nivel < 5 \
-            and taxa_palavrao < 0.05 and taxa_ofensa < 0.02:
+            and taxa_palavrao < 0.05 and taxa_ofensa < 0.02 \
+            and not linguajar_preocupante:
         recomendacao = f"⬆️ Recomendo promover pra **{proximo}** (dono aprova)"
         promover = True
+    elif linguajar_preocupante and (taxa_ruim >= 0.20
+                                    or m.get("ofensas", 0) >= 10):
+        recomendacao = (f"⬇️ Recomendo rebaixar pra **{anterior}** pelo "
+                        "linguajar (xingando muito, abreviado incluso; "
+                        "dono aprova)")
+        rebaixar = True
     elif nota <= 3.5 and (confianca != "baixa" or msgs == 0):
         # Rebaixar também nunca é automático: vira botão pro dono.
         recomendacao = (f"⬇️ Recomendo rebaixar pra **{anterior}** "
                         "(dono aprova)")
         rebaixar = True
+    elif linguajar_preocupante:
+        recomendacao = ("⚠️ Linguajar preocupante — não recomendo promover; "
+                        "dono decide manter, reprovar ou rebaixar nos botões")
     elif nivel >= 5:
         recomendacao = "👑 ADM (máximo) — manter/reconhecer, sem cargo acima"
     elif confianca == "baixa":
@@ -7889,7 +8128,18 @@ def _avaliar_metricas_staff(nivel, m, dias=30):
             "fortes": fortes, "fracos": fracos, "recomendacao": recomendacao,
             "promover": promover, "rebaixar": rebaixar, "proximo": proximo,
             "anterior": anterior, "parcerias_feitas": parcerias_feitas,
-            "linguajar": linguajar, "taxa_linguajar": taxa_linguajar}
+            "linguajar": linguajar, "taxa_linguajar": taxa_linguajar,
+            "teto_linguajar": teto_linguajar}
+
+
+def _ordenar_avaliados_staff(staff):
+    """Menor -> maior, baixo -> cima: posicao do cargo no Discord.
+    Mesmo cargo: nota maior primeiro, depois nome. E essa ordem que
+    numera a lista e os botoes desde o #1."""
+    return sorted(staff.values(), key=lambda d: (
+        d.get("posicao") or 0, d.get("nivel") or 0,
+        -d["avaliacao"]["nota"],
+        _normalizar_texto(d["membro"].display_name)))
 
 
 def _resumo_avaliacao_staff(staff, coleta):
@@ -7898,8 +8148,9 @@ def _resumo_avaliacao_staff(staff, coleta):
     promocoes = sum(1 for d in avaliados if d["avaliacao"]["promover"])
     rebaixamentos = sum(1 for d in avaliados if d["avaliacao"].get("rebaixar"))
     por_cargo = {}
-    for dados in avaliados:
-        por_cargo.setdefault(dados["rotulo"], []).append(
+    for dados in _ordenar_avaliados_staff(staff):
+        chave = dados.get("cargo_nome") or dados["rotulo"]
+        por_cargo.setdefault(chave, []).append(
             dados["membro"].display_name)
     return {"avaliados": len(avaliados), "promocoes": promocoes,
             "rebaixamentos": rebaixamentos,
@@ -7928,9 +8179,16 @@ def _texto_avaliacao_staff(guild, staff, coleta):
              + (f", {coleta['cache_canais']} canais do cache"
                 if coleta.get("cache_canais") else "") + "."),
         "Hierarquia: 💬 Suporte < 🛡️ Mod < 🎖️ Supervisor < ⚙️ Gerente < 👑 ADM. "
-        "**Não promovi nem rebaixei ninguém** — recomendação só vira cargo "
-        "com aprovação do dono.",
+        "**Não promovi nem rebaixei ninguém** — só o dono decide nos "
+        "botões (promover/reprovar/rebaixar pra TODOS os avaliados, "
+        "numerados desde o #1 do cargo mais baixo pro mais alto).",
     ]
+    if coleta.get("escada"):
+        linhas.append(
+            "🪜 Cargos da staff (menor → maior, baixo → cima, posição do "
+            "Discord): " + " → ".join(
+                f"{d['ordem']}. {d['nome']} ({d['rotulo']})"
+                for d in coleta["escada"]))
     if coleta.get("parcial"):
         linhas.append(
             f"⏳ **Leitura parcial**: {coleta.get('canais_concluidos', 0)}/"
@@ -7941,27 +8199,28 @@ def _texto_avaliacao_staff(guild, staff, coleta):
             + (" Cobertura baixa: **sem botão de promoção/rebaixamento** "
                "nesta rodada." if coleta.get("cobertura", 1) < 0.8 else ""))
     if resumo["por_cargo"]:
-        linhas.append("👥 Equipe encontrada: " + " · ".join(
-            f"{rotulo} ({len(nomes)}): {', '.join(sorted(nomes))}"
-            for rotulo, nomes in sorted(
-                resumo["por_cargo"].items(),
-                key=lambda item: -next(
-                    nv for nv, n, _e in _HIERARQUIA_STAFF if n == item[0]))))
+        # por_cargo ja vem baixo -> cima (posicao do Discord).
+        linhas.append("👥 Equipe encontrada (baixo → cima): " + " · ".join(
+            f"{cargo} ({len(nomes)}): {', '.join(nomes)}"
+            for cargo, nomes in resumo["por_cargo"].items()))
     if coleta.get("excluidos"):
         linhas.append("🚫 Fora da lista (seleção do dono, nem li as "
                       "mensagens): " + ", ".join(coleta["excluidos"]))
     linhas.append("")
-    ordenados = sorted(staff.values(),
-                       key=lambda d: (-d["avaliacao"]["nota"], -d["nivel"]))
+    ordenados = _ordenar_avaliados_staff(staff)
     if not ordenados:
         linhas.append("Não achei ninguém com cargo Suporte/Mod/Supervisor/"
                       "Gerente/ADM pra avaliar 🙂")
-    for dados in ordenados:
+    for numero, dados in enumerate(ordenados, start=1):
         membro, m, av = dados["membro"], dados["m"], dados["avaliacao"]
         emoji = next(e for nv, _n, e in _HIERARQUIA_STAFF if nv == dados["nivel"])
         ultima = m["ultima"].strftime("%d/%m/%Y") if m["ultima"] else "—"
+        cargo_txt = dados.get("cargo_nome") or dados["rotulo"]
+        if cargo_txt != dados["rotulo"]:
+            cargo_txt = f"{cargo_txt} ({dados['rotulo']})"
         linhas += [
-            f"{emoji} **{membro.display_name}** — {dados['rotulo']} · "
+            f"#{dados.get('numero') or numero} {emoji} "
+            f"**{membro.display_name}** — {cargo_txt} · "
             f"**nota {av['nota']}/10** (confiança {av['confianca']})",
             "  Critérios: " + " · ".join(f"{k} {v}" for k, v in av["criterios"].items()),
             f"  Evidência: {m['msgs']} msgs em {len(m['dias'])} dias/"
@@ -7986,26 +8245,53 @@ def _texto_avaliacao_staff(guild, staff, coleta):
 
 
 class PromocaoStaffView(discord.ui.View):
-    """Botões aprovar/recusar por candidato. Só o DONO clica; aprovar é o
-    único caminho que mexe em cargo, e nunca passa de ADM."""
+    """Botoes pra TODOS os avaliados, numerados desde o #1 (cargo mais
+    baixo primeiro): promover pro degrau acima, reprovar (manter o
+    cargo) ou rebaixar pro degrau abaixo. So o DONO clica; nada e
+    automatico. Pendencia antiga (sem numero) mantem aprovar/recusar
+    da recomendacao. Maximo 25 botoes por mensagem: quem chama manda
+    em lotes de 8 avaliados (24 botoes)."""
 
     def __init__(self, ids=None):
         super().__init__(timeout=None)
-        for pid in list(ids or [])[:12]:
-            aprovar = discord.ui.Button(
-                label=f"✅ Aprovar #{pid}", style=discord.ButtonStyle.success,
-                custom_id=f"promocao_staff_aprovar:{pid}")
-            recusar = discord.ui.Button(
-                label=f"❌ Recusar #{pid}", style=discord.ButtonStyle.danger,
-                custom_id=f"promocao_staff_recusar:{pid}")
-            aprovar.callback = self._decidir(str(pid), True)
-            recusar.callback = self._decidir(str(pid), False)
-            self.add_item(aprovar)
-            self.add_item(recusar)
+        pendentes_cfg = _cfg_promocoes_staff()["pendentes"]
+        botoes = 0
+        for pid in list(ids or []):
+            reg = pendentes_cfg.get(str(pid)) or {}
+            if reg.get("numero") is None:
+                # Legado: aprovar = aceitar a recomendacao (promocao ou
+                # rebaixamento), recusar = reprovar.
+                definicoes = [
+                    (f"✅ Aprovar #{pid}", discord.ButtonStyle.success,
+                     f"promocao_staff_aprovar:{pid}", "aprovar_legado"),
+                    (f"❌ Recusar #{pid}", discord.ButtonStyle.danger,
+                     f"promocao_staff_recusar:{pid}", "reprovar"),
+                ]
+            else:
+                numero = reg["numero"]
+                definicoes = [
+                    (f"⬆️ Promover #{numero}",
+                     discord.ButtonStyle.success,
+                     f"promocao_staff_promover:{pid}", "promover"),
+                    (f"❌ Reprovar #{numero}",
+                     discord.ButtonStyle.secondary,
+                     f"promocao_staff_reprovar:{pid}", "reprovar"),
+                    (f"⬇️ Rebaixar #{numero}",
+                     discord.ButtonStyle.danger,
+                     f"promocao_staff_rebaixar:{pid}", "rebaixar"),
+                ]
+            if botoes + len(definicoes) > 25:
+                break
+            for label, style, custom_id, acao in definicoes:
+                botao = discord.ui.Button(label=label, style=style,
+                                          custom_id=custom_id)
+                botao.callback = self._decidir(str(pid), acao)
+                self.add_item(botao)
+                botoes += 1
 
-    def _decidir(self, pid, aprovado):
+    def _decidir(self, pid, acao):
         async def callback(interaction):
-            await _decidir_promocao_staff(interaction, pid, aprovado)
+            await _decidir_promocao_staff(interaction, pid, acao)
         return callback
 
 
@@ -8152,99 +8438,186 @@ def _nivel_do_cargo(cargo):
     return _nivel_do_nome_cargo(getattr(cargo, "name", ""))
 
 
-async def _decidir_promocao_staff(interaction, pid, aprovado):
+async def _decidir_promocao_staff(interaction, pid, acao):
+    """Botao do dono pra um avaliado: 'promover' sobe pro cargo logo
+    acima na escada (posicao do Discord), 'rebaixar' desce pro logo
+    abaixo (ou sem cargo staff), 'reprovar' mantem o cargo sem mexer
+    em nada. 'aprovar_legado' e o botao antigo: aceita a recomendacao.
+    So o dono clica, uma decisao por avaliado."""
     cfg = _cfg_promocoes_staff()
     reg = cfg["pendentes"].get(str(pid))
-    tipo = (reg or {}).get("tipo") or "promocao"
-    rotulo = "Rebaixamento" if tipo == "rebaixamento" else "Promoção"
+    if acao is True:
+        acao = "aprovar_legado"
+    elif acao is False:
+        acao = "reprovar"
+    if acao == "aprovar_legado":
+        acao = "rebaixar" if (reg or {}).get("tipo") == "rebaixamento" \
+            else "promover"
+    numero = (reg or {}).get("numero")
+    rotulo_num = f"#{numero}" if numero is not None else f"#{pid}"
     if not reg or reg.get("status") != "pendente":
         await interaction.response.send_message(
-            f"Esse {rotulo.lower()} já foi decidido ou expirou 🙂",
+            f"Esse {rotulo_num} já foi decidido ou expirou 🙂",
             ephemeral=True)
         return
     guild = bot.get_guild(reg.get("guild_id") or 0)
     if not _eh_dono_staff(interaction.user, guild) and \
             interaction.user.id != DONO_PESSOAL_ID:
         await interaction.response.send_message(
-            "Só o dono aprova promoção/rebaixamento de staff 🙂",
+            "Só o dono decide promoção/reprovação/rebaixamento de staff 🙂",
             ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
     membro = guild.get_member(reg.get("membro_id") or 0) if guild else None
-    # Excluído depois da recomendação: botão não vale mais.
+    # Excluído depois da avaliação: botão não vale mais.
     if membro is not None and _motivo_exclusao_staff(membro):
         reg["status"] = "excluido"
         reg["decidido_em"] = time.time()
         _salvar_promocoes_staff()
         await interaction.followup.send(
             f"{membro.display_name} tá fora da lista de promoção/"
-            "rebaixamento; cancelei essa recomendação sem mexer em cargo 🚫",
+            "rebaixamento; cancelei essa decisão sem mexer em cargo 🚫",
             ephemeral=True)
         return
+    aprovado = acao in ("promover", "rebaixar")
     if aprovado:
         if membro is None:
             await interaction.followup.send(
                 "Não achei o membro; nada foi mexido 🙂", ephemeral=True)
             return
-        nivel_atual = _nivel_cargo_staff(membro)[0]
-        if nivel_atual != int(reg.get("de_nivel") or 0):
+        if reg.get("dono_cargo"):
+            await interaction.followup.send(
+                f"{membro.display_name} tem cargo de dono/co-dono: não "
+                "promovo nem rebaixo pelo botão. Dá pra reprovar "
+                "(manter) 🙂", ephemeral=True)
+            return
+        escada = _escada_cargos_staff(guild) if guild else []
+        degrau_atual = _degrau_staff_membro(membro, escada)
+        # Cargo mudou desde a avaliacao: nao mexe no escuro.
+        if reg.get("de_cargo_id") is not None:
+            if degrau_atual is None or \
+                    degrau_atual["id"] != reg.get("de_cargo_id"):
+                await interaction.followup.send(
+                    f"O cargo de {membro.display_name} já mudou desde a "
+                    "avaliação; não mexi em nada. Roda a avaliação de "
+                    "novo 🙂", ephemeral=True)
+                return
+        elif (degrau_atual or {}).get("nivel", 0) != \
+                int(reg.get("de_nivel") or 0):
             await interaction.followup.send(
                 f"O cargo de {membro.display_name} já mudou desde a "
                 "avaliação; não mexi em nada. Roda a avaliação de novo 🙂",
                 ephemeral=True)
             return
-        para_nivel = int(reg.get("para_nivel") or 0)
-        cargo_novo = _cargo_do_nivel_staff(guild, para_nivel) \
-            if para_nivel else None
-        if para_nivel and cargo_novo is None:
+        posicao_atual = (degrau_atual or {}).get("posicao") or 0
+        if acao == "promover":
+            destino = reg.get("para_promocao") or {}
+            if reg.get("numero") is None:
+                # Legado: destino era o nivel seguinte da hierarquia.
+                para_nivel = int(reg.get("para_nivel") or 0)
+                cargo_legado = _cargo_do_nivel_staff(guild, para_nivel) \
+                    if para_nivel else None
+                destino = {"id": getattr(cargo_legado, "id", None),
+                           "nome": getattr(cargo_legado, "name", None),
+                           "nivel": para_nivel}
+            if destino.get("nome") and re.search(
+                    r"\b(dono|dona|owner)\b",
+                    _normalizar_texto(destino["nome"])):
+                destino = {}
+            if not destino.get("id"):
+                await interaction.followup.send(
+                    f"{membro.display_name} já tá no cargo mais alto da "
+                    "staff (máximo) — não tem degrau acima pra promover. "
+                    "Dá pra reprovar (manter) ou rebaixar 🙂",
+                    ephemeral=True)
+                return
+        else:
+            destino = reg.get("para_rebaixamento")
+            if destino is None and reg.get("numero") is None:
+                para_nivel = int(reg.get("para_nivel") or 0)
+                cargo_legado = _cargo_do_nivel_staff(guild, para_nivel) \
+                    if para_nivel else None
+                destino = {"id": getattr(cargo_legado, "id", None),
+                           "nome": getattr(cargo_legado, "name",
+                                           "sem cargo staff"),
+                           "nivel": para_nivel}
+            destino = destino or {"id": None, "nome": "sem cargo staff",
+                                  "nivel": 0}
+        cargo_novo = guild.get_role(destino["id"]) \
+            if destino.get("id") and guild else None
+        if destino.get("id") and cargo_novo is None:
             await interaction.followup.send(
-                "Não achei o cargo do nível de destino; nada foi mexido. "
+                "Não achei o cargo de destino; nada foi mexido. "
                 "Confere se o cargo existe 🙂", ephemeral=True)
             return
         tirar = []
-        if tipo == "rebaixamento":
+        if acao == "rebaixar":
+            ids_escada = {d["id"] for d in escada
+                          if d["posicao"] >= posicao_atual}
             tirar = [c for c in membro.roles
-                     if _nivel_do_cargo(c) >= int(reg.get("de_nivel") or 0)
-                     and not c.managed and not c.is_default()
+                     if c.id in ids_escada and not c.managed
+                     and not c.is_default()
                      and not re.search(r"\b(dono|dona|owner)\b",
                                        _normalizar_texto(c.name))]
+            if not tirar and reg.get("numero") is None:
+                tirar = [c for c in membro.roles
+                         if _nivel_do_cargo(c) >=
+                         int(reg.get("de_nivel") or 0)
+                         and not c.managed and not c.is_default()
+                         and not re.search(r"\b(dono|dona|owner)\b",
+                                           _normalizar_texto(c.name))]
+        rotulo = "Rebaixamento" if acao == "rebaixar" else "Promoção"
         # Preflight: meu cargo precisa estar acima de tudo que vou mexer.
         mexer = ([cargo_novo] if cargo_novo and cargo_novo not in membro.roles
                  else []) + tirar
         if guild.me and any(not c < guild.me.top_role for c in mexer):
             await interaction.followup.send(
                 "Meu cargo não tá acima de algum cargo envolvido; nada foi "
-                "mexido. Sobe meu cargo e aprova de novo 🙂", ephemeral=True)
+                "mexido. Sobe meu cargo e decide de novo 🙂", ephemeral=True)
             return
         try:
             if cargo_novo is not None and cargo_novo not in membro.roles:
                 await membro.add_roles(
                     cargo_novo,
-                    reason=f"{rotulo} aprovado pelo dono (avaliação #{pid}, "
-                           f"nota {reg.get('nota')}/10)")
+                    reason=f"{rotulo} aprovado pelo dono (avaliação "
+                           f"{rotulo_num}, nota {reg.get('nota')}/10)")
                 reg["cargo_dado"] = cargo_novo.name
             if tirar:
                 await membro.remove_roles(
                     *tirar,
                     reason=f"Rebaixamento aprovado pelo dono "
-                           f"(avaliação #{pid}, nota {reg.get('nota')}/10)")
+                           f"(avaliação {rotulo_num}, "
+                           f"nota {reg.get('nota')}/10)")
                 reg["cargos_tirados"] = [c.name for c in tirar]
         except Exception as erro:
             await interaction.followup.send(
                 f"Não consegui mexer nos cargos: {erro}. Confere a posição "
                 "do meu cargo 🙂", ephemeral=True)
             return
+        reg["tipo"] = "rebaixamento" if acao == "rebaixar" else "promocao"
+        reg["para_nome"] = destino.get("nome") or "sem cargo staff"
+        reg["para_nivel"] = destino.get("nivel") or 0
     reg["status"] = "aprovado" if aprovado else "recusado"
+    reg["decisao"] = {"promover": "promovido", "rebaixar": "rebaixado",
+                      "reprovar": "reprovado"}[acao]
     reg["decidido_em"] = time.time()
     reg["decidido_por"] = interaction.user.id
     _salvar_promocoes_staff()
     restantes = [i for i, r in cfg["pendentes"].items()
                  if r.get("status") == "pendente"
-                 and r.get("guild_id") == reg.get("guild_id")]
+                 and r.get("guild_id") == reg.get("guild_id")
+                 and r.get("avaliacao_id") == reg.get("avaliacao_id")
+                 and r.get("lote") == reg.get("lote")]
+    resultado_txt = {
+        "promover": f"⬆️ Promovido {rotulo_num}: "
+                    f"{reg.get('membro_nome')} → {reg.get('para_nome')}",
+        "rebaixar": f"⬇️ Rebaixado {rotulo_num}: "
+                    f"{reg.get('membro_nome')} → {reg.get('para_nome')}",
+        "reprovar": f"❌ Reprovado {rotulo_num}: "
+                    f"{reg.get('membro_nome')} (cargo mantido)",
+    }[acao]
     try:
-        texto = (interaction.message.content or "") + (
-            f"\n{'✅ Aprovado' if aprovado else '❌ Recusado'} #{pid}: "
-            f"{reg.get('membro_nome')} → {reg.get('para_nome')}")
+        texto = (interaction.message.content or "") + "\n" + resultado_txt
         await interaction.message.edit(
             content=texto[:1900],
             view=PromocaoStaffView(restantes) if restantes else None)
@@ -8252,16 +8625,14 @@ async def _decidir_promocao_staff(interaction, pid, aprovado):
         pass
     if aprovado and reg.get("canal_origem_id") and not reg.get("publicado_em"):
         await interaction.followup.send(
-            f"{rotulo} #{pid} aprovado e cargo mexido ✅\n"
+            f"{resultado_txt} ✅\n"
             "Quer mandar o resultado pro chat onde você fez o comando? "
             "Resumo vai sem nota; detalhado vai com nota e pontos.",
             view=PublicarPromocaoStaffView(pid), ephemeral=True)
     else:
         await interaction.followup.send(
-            f"{rotulo} #{pid} "
-            f"{'aprovado e cargo mexido ✅' if aprovado else 'recusado ❌'}",
+            f"{resultado_txt} {'✅' if aprovado else '❌'}",
             ephemeral=True)
-
 
 async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                                  canal_origem_id=None, progresso=None):
@@ -8308,12 +8679,18 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                 dados["nivel"], dados["m"], coleta["dias"])
             _aplicar_leitura_parcial_staff(dados, coleta)
             if dados.get("dono_cargo"):
-                # Co-dono entra na lista como ADM, mas nunca e rebaixado.
+                # Co-dono entra na lista e tem botao (reprovar/manter),
+                # mas promover/rebaixar pelo botao e bloqueado.
                 dados["avaliacao"]["rebaixar"] = False
                 dados["avaliacao"]["promover"] = False
                 dados["avaliacao"]["recomendacao"] = (
                     "👑 ADM/co-dono (máximo) — manter/reconhecer, "
-                    "sem promoção nem rebaixamento")
+                    "sem promoção nem rebaixamento pelo botão")
+        # Numeracao desde o #1, menor -> maior (baixo -> cima pela
+        # posicao do cargo no Discord): lista, relatorio e botoes.
+        ordenados = _ordenar_avaliados_staff(staff)
+        for numero, dados in enumerate(ordenados, start=1):
+            dados["numero"] = numero
         if evento_cancelar.is_set():
             return texto_cancelada
         resumo_contagem = _resumo_avaliacao_staff(staff, coleta)
@@ -8326,29 +8703,62 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
             if reg.get("status") == "pendente" and reg.get("guild_id") == guild.id \
                     and reg.get("membro_id") in staff:
                 reg["status"] = "substituido"
+        # Botao pra TODOS os avaliados (nao so recomendados): dono pode
+        # promover, reprovar (manter) ou rebaixar qualquer um, inclusive
+        # quem foi recomendado manter. Leitura parcial com cobertura
+        # baixa continua sem botao de cargo nesta rodada.
+        sem_botoes = bool(coleta.get("parcial")
+                          and coleta.get("cobertura", 1) < 0.8)
+        escada = coleta.get("escada") or []
+        avaliacao_id = int(time.time() * 1000)
         pendentes = []
-        for dados in sorted(staff.values(),
-                            key=lambda d: -d["avaliacao"]["nota"]):
-            av = dados["avaliacao"]
-            if not (av["promover"] or av.get("rebaixar")):
-                continue
-            tipo = "rebaixamento" if av.get("rebaixar") else "promocao"
-            cfg["contador"] = int(cfg.get("contador") or 0) + 1
-            pid = str(cfg["contador"])
-            cfg["pendentes"][pid] = {
-                "guild_id": guild.id, "membro_id": dados["membro"].id,
-                "membro_nome": dados["membro"].display_name,
-                "tipo": tipo,
-                "de_nivel": dados["nivel"], "de_nome": dados["rotulo"],
-                "para_nivel": dados["nivel"] + (1 if tipo == "promocao" else -1),
-                "para_nome": av["proximo"] if tipo == "promocao" else av["anterior"],
-                "nota": av["nota"], "status": "pendente",
-                "fortes": list(av.get("fortes") or [])[:4],
-                "fracos": list(av.get("fracos") or [])[:4],
-                "canal_origem_id": canal_origem_id,
-                "criado_em": time.time(), "solicitante_id": solicitante.id,
-            }
-            pendentes.append(pid)
+        if not sem_botoes:
+            for dados in ordenados:
+                av = dados["avaliacao"]
+                tipo = ("rebaixamento" if av.get("rebaixar")
+                        else "promocao" if av.get("promover") else "manter")
+                posicao = dados.get("posicao") or 0
+                # Promover nunca da cargo Dono/co-dono: degrau acima
+                # so conta se nao for cargo de dono.
+                acima = [d for d in escada if d["posicao"] > posicao
+                         and not re.search(r"\b(dono|dona|owner)\b",
+                                           _normalizar_texto(d["nome"]))]
+                abaixo = [d for d in escada if d["posicao"] < posicao]
+                para_promocao = (dict(acima[0]) if acima else None)
+                para_rebaixamento = (dict(abaixo[-1]) if abaixo else
+                                     {"id": None, "nome": "sem cargo staff",
+                                      "nivel": 0, "rotulo": "sem cargo staff",
+                                      "posicao": 0, "ordem": 0})
+                cfg["contador"] = int(cfg.get("contador") or 0) + 1
+                pid = str(cfg["contador"])
+                cfg["pendentes"][pid] = {
+                    "guild_id": guild.id, "membro_id": dados["membro"].id,
+                    "membro_nome": dados["membro"].display_name,
+                    "numero": dados["numero"],
+                    "avaliacao_id": avaliacao_id,
+                    "lote": (dados["numero"] - 1) // 8,
+                    "tipo": tipo, "recomendacao": av["recomendacao"],
+                    "dono_cargo": bool(dados.get("dono_cargo")),
+                    "de_cargo_id": dados.get("cargo_id"),
+                    "de_cargo_nome": dados.get("cargo_nome"),
+                    "de_posicao": posicao,
+                    "de_ordem": dados.get("ordem_cargo"),
+                    "de_nivel": dados["nivel"], "de_nome": dados["rotulo"],
+                    "para_promocao": para_promocao,
+                    "para_rebaixamento": para_rebaixamento,
+                    "para_nivel": (para_promocao or {}).get("nivel")
+                    if tipo == "promocao" else
+                    para_rebaixamento.get("nivel"),
+                    "para_nome": (para_promocao or {}).get("nome")
+                    if tipo == "promocao" else
+                    para_rebaixamento.get("nome"),
+                    "nota": av["nota"], "status": "pendente",
+                    "fortes": list(av.get("fortes") or [])[:4],
+                    "fracos": list(av.get("fracos") or [])[:4],
+                    "canal_origem_id": canal_origem_id,
+                    "criado_em": time.time(), "solicitante_id": solicitante.id,
+                }
+                pendentes.append(pid)
         _salvar_promocoes_staff()
         if evento_cancelar.is_set():
             # Cancelou entre criar e mandar: pendencia nova morre tambem.
@@ -8362,10 +8772,10 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
         resumo = texto if len(texto) <= 1900 else (
             "📈 **Avaliação de staff pra promoção/rebaixamento** (relatório completo no "
             "arquivo anexo, privado)\n" + cabecalho + "\n".join(
-                f"• {d['membro'].display_name} ({d['rotulo']}): "
+                f"#{d['numero']} {d['membro'].display_name} "
+                f"({d.get('cargo_nome') or d['rotulo']}): "
                 f"**{d['avaliacao']['nota']}/10** — {d['avaliacao']['recomendacao']}"
-                for d in sorted(staff.values(),
-                                key=lambda d: -d["avaliacao"]["nota"])[:15]))
+                for d in ordenados[:15]))
         destinos = {solicitante.id: solicitante}
         dono = guild.get_member(guild.owner_id)
         if dono is not None:
@@ -8389,23 +8799,39 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                         everyone=False, roles=False, users=False))
                 if pendentes and (destino.id == DONO_PESSOAL_ID
                                   or destino.id == guild.owner_id):
-                    lista = "\n".join(
-                        f"{'⬇️' if cfg['pendentes'][pid].get('tipo') == 'rebaixamento' else '⬆️'} "
-                        f"#{pid}: {cfg['pendentes'][pid]['membro_nome']} "
-                        f"{cfg['pendentes'][pid]['de_nome']} → "
-                        f"{cfg['pendentes'][pid]['para_nome']} "
-                        f"(nota {cfg['pendentes'][pid]['nota']}/10)"
-                        for pid in pendentes)
-                    await destino.send(
-                        "📈 **Promoções/rebaixamentos recomendados — só você "
-                        "(dono) aprova:**\n"
-                        f"📊 Quantidade: {resumo_contagem['promocoes']} "
-                        f"promoção(ões) e {resumo_contagem['rebaixamentos']} "
-                        "rebaixamento(s).\n"
-                        + lista + "\nNinguém foi promovido nem rebaixado ainda.",
-                        view=PromocaoStaffView(pendentes),
-                        allowed_mentions=discord.AllowedMentions(
-                            everyone=False, roles=False, users=False))
+                    # Lotes de 8: 3 botoes por avaliado cabem nos 25
+                    # componentes por mensagem, pra TODOS terem botao.
+                    for lote_inicio in range(0, len(pendentes), 8):
+                        lote = pendentes[lote_inicio:lote_inicio + 8]
+                        lista = "\n".join(
+                            f"#{cfg['pendentes'][pid]['numero']} "
+                            f"{cfg['pendentes'][pid]['membro_nome']} "
+                            f"({cfg['pendentes'][pid].get('de_cargo_nome') or cfg['pendentes'][pid]['de_nome']}, "
+                            f"nota {cfg['pendentes'][pid]['nota']}/10) — "
+                            f"⬆️ {(cfg['pendentes'][pid].get('para_promocao') or {}).get('nome') or 'máximo'} · "
+                            f"⬇️ {(cfg['pendentes'][pid].get('para_rebaixamento') or {}).get('nome') or 'sem cargo staff'}"
+                            for pid in lote)
+                        cab = ""
+                        if lote_inicio == 0:
+                            cab = (
+                                "📈 **Botões pra todos os avaliados — só "
+                                "você (dono) decide:** ⬆️ Promover (degrau "
+                                "acima) · ❌ Reprovar (manter o cargo) · "
+                                "⬇️ Rebaixar (degrau abaixo). Numerados "
+                                "desde o #1, do cargo mais baixo pro mais "
+                                "alto (posição do Discord).\n"
+                                f"📊 Quantidade recomendada: "
+                                f"{resumo_contagem['promocoes']} "
+                                f"promoção(ões) e "
+                                f"{resumo_contagem['rebaixamentos']} "
+                                "rebaixamento(s); o botão vale pra todos, "
+                                "recomendado ou não.\n")
+                        await destino.send(
+                            cab + lista
+                            + "\nNinguém foi promovido nem rebaixado ainda.",
+                            view=PromocaoStaffView(lote),
+                            allowed_mentions=discord.AllowedMentions(
+                                everyone=False, roles=False, users=False))
                 return True
             except Exception as erro:
                 print(f"Avaliação staff: DM pra {destino.id} falhou: {erro}")
@@ -8426,7 +8852,10 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                 f"rebaixamento(s)** recomendados "
                 f"({resumo_contagem['avaliados']} avaliados, "
                 f"{resumo_contagem['excluidos']} fora da lista), "
-                "aguardando aprovação do dono.")
+                + ("botões numerados desde o #1 pra todos no DM do dono "
+                   "(promover/reprovar/rebaixar)."
+                   if pendentes else
+                   "sem botões nesta rodada (leitura parcial)."))
     except asyncio.CancelledError:
         if not evento_cancelar.is_set():
             raise
@@ -9403,8 +9832,11 @@ async def on_ready():
                 bot.add_view(DecisaoFormularioView(_fid))
         _pend_prom = [i for i, r in _cfg_promocoes_staff()["pendentes"].items()
                       if r.get("status") == "pendente"]
-        if _pend_prom:
-            bot.add_view(PromocaoStaffView(_pend_prom))
+        # Lotes de 8 (3 botoes por avaliado, teto de 25 por mensagem):
+        # registra todos pra botao sobreviver a restart.
+        for _lote_inicio in range(0, len(_pend_prom), 8):
+            bot.add_view(PromocaoStaffView(
+                _pend_prom[_lote_inicio:_lote_inicio + 8]))
         for _pid_pub, _reg_pub in list(_cfg_promocoes_staff()["pendentes"].items()):
             if _reg_pub.get("status") == "aprovado" \
                     and _reg_pub.get("canal_origem_id") \
@@ -9574,7 +10006,7 @@ def texto_ajuda():
         "`!site` — site do servidor | `!app` ou `/app` — baixar o aplicativo\n"
         "`!login` ou `/login` — tutorial de como fazer login e entrar no servidor\n"
         "`!candidatar` ou `/candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` ou `/formulario_staff` — staff posta o painel do formulário\n"
-        "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff pra promoção/rebaixamento (nota por cargo, relatório no DM, dono aprova)\n"
+        "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff (todas as variantes de cargo, baixo→cima pela posição do Discord; xingamento abreviado conta na nota) e manda no DM botões numerados desde o #1 pra todos: promover/reprovar/rebaixar, só o dono decide\n"
         "`!cancelar_promocao [@membro|#id]` — só dono/ADM: para a avaliação que tá lendo e cancela as recomendações pendentes (sem mexer em cargo)\n"
         "`!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo]` — só o dono: seleciona quem não entra na lista de promoção/rebaixamento\n"
         "`!discord` — convite do Discord\n"
@@ -9738,7 +10170,7 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: faz a promoção / avalia os mods e suporte pra promoção (pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: faz a promoção / avalia os mods e suporte pra promoção (pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão inteiro e abreviado tipo crl/pqp/fdp/vsf, ofensa, educação, flood; xingando muito a nota tem teto e não fica alta), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, TODAS as variantes de suporte/mod/supervisor e cargo com permissão de moderação inclusos, ordenados menor→maior/baixo→cima pela posição do Discord, promover sobe um degrau e rebaixar desce um) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho: no DM do dono vão botões numerados desde o #1 pra TODOS os avaliados (⬆️ promover, ❌ reprovar/manter, ⬇️ rebaixar, recomendado ou não), só o dono clica e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
         {"nome": "cancelar_promocao", "uso": "!cancelar_promocao [@membro|#id] (só com !, sem slash) ou falando: cancela a promoção / para a avaliação da staff", "desc": "Para na hora a avaliação de staff que tá lendo as mensagens (sem relatório nem recomendação nova) e cancela as recomendações pendentes de promoção/rebaixamento, então botão antigo de aprovar não vale mais; nenhum cargo é mexido. Com @membro ou #id cancela só aquela pendência. Confirmação no chat só com quantidade, sem nome/nota", "quem": "Só dono/Administrador", "slash": False},
     ]),
