@@ -8269,6 +8269,105 @@ async def limpar_desejos_cmd(ctx):
         await ctx.send("Você não possui nenhum desejo salvo para limpar 🙂")
 
 
+# --- Painel Persistente de Regras do Bot ------------------------------------
+class AdicionarRegraModal(discord.ui.Modal, title="🚫 Nova Regra do Bot"):
+    texto = discord.ui.TextInput(
+        label="Regra / Proibição para a IA",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: Não responda com gírias ofensivas",
+        min_length=3,
+        max_length=300,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
+            await interaction.response.send_message("Só a staff pode adicionar regras ao bot 🙂", ephemeral=True)
+            return
+        conteudo = self.texto.value.strip()
+        if not conteudo:
+            await interaction.response.send_message("Escreva uma regra válida 🙂", ephemeral=True)
+            return
+        res = salvar_regra(conteudo, interaction.user.display_name)
+        if res:
+            await interaction.response.send_message(f"Regra salva com sucesso! ✅\n> _{conteudo}_", ephemeral=True)
+        else:
+            await interaction.response.send_message("Essa regra já existe ou o limite de 100 foi atingido 🙂", ephemeral=True)
+
+
+class RemoverRegraModal(discord.ui.Modal, title="🗑️ Remover Regra do Bot"):
+    numero = discord.ui.TextInput(
+        label="Número da Regra",
+        style=discord.TextStyle.short,
+        placeholder="Ex: 1",
+        min_length=1,
+        max_length=5,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
+            await interaction.response.send_message("Só a staff pode remover regras do bot 🙂", ephemeral=True)
+            return
+        num_str = self.numero.value.strip()
+        if not num_str.isdigit():
+            await interaction.response.send_message("Informe um número inteiro válido 🙂", ephemeral=True)
+            return
+        idx = int(num_str)
+        if idx < 1 or idx > len(lista_regras):
+            await interaction.response.send_message(f"Número inválido! Escolha entre 1 e {len(lista_regras)}.", ephemeral=True)
+            return
+        removida = lista_regras.pop(idx - 1)
+        salvar_json(ARQUIVO_REGRAS, lista_regras)
+        txt = removida.get("texto", str(removida)) if isinstance(removida, dict) else str(removida)
+        await interaction.response.send_message(f"Regra #{idx} removida com sucesso! ✅\n> _{txt}_", ephemeral=True)
+
+
+class PainelRegrasView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 Listar Regras", style=discord.ButtonStyle.primary, custom_id="regras_bot_painel_listar")
+    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not lista_regras:
+            await interaction.response.send_message("Nenhuma regra cadastrada no momento 🙂", ephemeral=True)
+            return
+        linhas = []
+        inicio = max(0, len(lista_regras) - 20)
+        for i, r in enumerate(lista_regras[-20:], inicio + 1):
+            if isinstance(r, dict):
+                txt = r.get("texto", "")
+                autor = r.get("autor", "?")
+                quando = r.get("quando", "")
+                linhas.append(f"**{i}.** {txt} _(por {autor}, {quando})_")
+            else:
+                linhas.append(f"**{i}.** {r}")
+        embed = discord.Embed(
+            title="📜 Regras Persistentes do Bot",
+            description="\n".join(linhas),
+            color=discord.Color.orange()
+        )
+        embed.set_footer(text=f"Total: {len(lista_regras)} regra(s) cadastrada(s)")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Nova Regra", style=discord.ButtonStyle.success, custom_id="regras_bot_painel_adicionar")
+    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
+            await interaction.response.send_message("Só a staff pode adicionar regras ao bot 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(AdicionarRegraModal())
+
+    @discord.ui.button(label="🗑️ Remover Regra", style=discord.ButtonStyle.danger, custom_id="regras_bot_painel_remover")
+    async def btn_remover(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not (interaction.user.guild_permissions.manage_guild or (interaction.guild and interaction.user.id == interaction.guild.owner_id)):
+            await interaction.response.send_message("Só a staff pode remover regras do bot 🙂", ephemeral=True)
+            return
+        if not lista_regras:
+            await interaction.response.send_message("Não há regras cadastradas para remover 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(RemoverRegraModal())
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -8309,6 +8408,8 @@ async def on_ready():
         bot.add_view(PainelMemoriaView())
 
         bot.add_view(PainelAprendizadoView())
+
+        bot.add_view(PainelRegrasView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
