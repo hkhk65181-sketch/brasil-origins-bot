@@ -11833,6 +11833,8 @@ async def executar_marcar_natural(guild, autor, pergunta, canal, mensagem=None):
     e manda a menção de verdade (membro.mention = <@id>).
     Devolve texto ou None se não for um pedido de marcar.
     """
+    if guild is None or autor is None:
+        return None
     texto_baixo = (pergunta or "").lower().strip()
     if not texto_baixo:
         return None
