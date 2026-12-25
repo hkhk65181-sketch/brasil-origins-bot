@@ -8542,6 +8542,20 @@ async def painel_sistemas_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+def _pediu_ver_painel_sistemas(texto):
+    t = (texto or "").strip().lower()
+    return t in (
+        "painel de sistemas",
+        "ver painel de sistemas",
+        "mostrar painel de sistemas",
+        "status dos sistemas",
+        "ver status dos sistemas",
+        "painel dos sistemas",
+        "status dos modulos",
+        "painel de modulos",
+    )
+
+
 def _pediu_ver_resumo_ia(texto):
     t = (texto or "").strip().lower()
     return t in ("resumo da ia", "ver resumo ia", "mostrar resumo ia", "status da ia", "painel da ia", "como ta a ia")
@@ -13987,6 +14001,15 @@ async def on_message(message):
         if ctx:
             await ver_bio_cmd(ctx)
             return
+
+
+    if _pediu_ver_painel_sistemas(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            cmd = bot.get_command("painel_sistemas")
+            if cmd:
+                await ctx.invoke(cmd)
+                return
 
 
     if _pediu_ver_resumo_ia(texto_baixo):
