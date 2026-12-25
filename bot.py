@@ -7916,6 +7916,126 @@ class PainelMemoriaView(discord.ui.View):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
+# --- Painel Persistente de Aprendizados do Bot --------------------------------
+class AdicionarAprendizadoModal(discord.ui.Modal, title="🧠 Ensinar Aprendizado"):
+    fato = discord.ui.TextInput(
+        label="O que a IA deve aprender?",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: O Luan é o construtor oficial do servidor",
+        min_length=3,
+        max_length=300,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        conteudo = self.fato.value.strip()
+        if not conteudo:
+            await interaction.response.send_message("Escreva um aprendizado válido 🙂", ephemeral=True)
+            return
+        fatos = aprendizado.setdefault("fatos", [])
+        if len(fatos) >= 100:
+            await interaction.response.send_message("Limite de 100 aprendizados atingido! Apague algum antes.", ephemeral=True)
+            return
+        item = {
+            "texto": conteudo,
+            "autor": interaction.user.display_name,
+            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        }
+        fatos.append(item)
+        salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
+        await interaction.response.send_message(f"Aprendizado registrado com sucesso! ✅\n> _{conteudo}_", ephemeral=True)
+
+
+class RemoverAprendizadoModal(discord.ui.Modal, title="🗑️ Remover Aprendizado"):
+    numero = discord.ui.TextInput(
+        label="Número do Aprendizado",
+        style=discord.TextStyle.short,
+        placeholder="Ex: 1",
+        min_length=1,
+        max_length=5,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        perms = getattr(interaction.user, "guild_permissions", None)
+        eh_staff = (interaction.user.id == getattr(interaction.guild, "owner_id", None)) or (perms and perms.manage_guild)
+        if not eh_staff:
+            await interaction.response.send_message("Apenas membros da staff podem remover aprendizados 🙂", ephemeral=True)
+            return
+        num_str = self.numero.value.strip()
+        if not num_str.isdigit():
+            await interaction.response.send_message("Informe um número inteiro válido 🙂", ephemeral=True)
+            return
+        fatos = aprendizado.get("fatos", [])
+        idx = int(num_str)
+        if idx < 1 or idx > len(fatos):
+            await interaction.response.send_message(f"Número inválido! Escolha entre 1 e {len(fatos)}.", ephemeral=True)
+            return
+        removido = fatos.pop(idx - 1)
+        salvar_json(ARQUIVO_APRENDIZADO, aprendizado)
+        txt = removido.get("texto", str(removido)) if isinstance(removido, dict) else str(removido)
+        await interaction.response.send_message(f"Aprendizado #{idx} removido com sucesso! ✅\n> _{txt}_", ephemeral=True)
+
+
+class PainelAprendizadoView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🧠 Ensinar", style=discord.ButtonStyle.success, custom_id="aprendizado_painel_adicionar")
+    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarAprendizadoModal())
+
+    @discord.ui.button(label="🗑️ Remover", style=discord.ButtonStyle.danger, custom_id="aprendizado_painel_remover")
+    async def btn_remover(self, interaction: discord.Interaction, button: discord.ui.Button):
+        fatos = aprendizado.get("fatos", [])
+        if not fatos:
+            await interaction.response.send_message("Não há aprendizados registrados para remover 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(RemoverAprendizadoModal())
+
+    @discord.ui.button(label="📜 Listar", style=discord.ButtonStyle.primary, custom_id="aprendizado_painel_listar")
+    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        fatos = aprendizado.get("fatos", [])
+        apelidos = aprendizado.get("apelidos", {})
+        pessoas = aprendizado.get("pessoas", {})
+        if not fatos and not apelidos and not pessoas:
+            await interaction.response.send_message("Ainda não aprendi nada com o pessoal 🙂", ephemeral=True)
+            return
+        linhas = []
+        inicio = max(0, len(fatos) - 20)
+        for i, f in enumerate(fatos[-20:], inicio + 1):
+            if isinstance(f, dict):
+                txt = f.get("texto", "")
+                autor = f.get("autor", "?")
+                quando = f.get("quando", "")
+                linhas.append(f"**{i}.** {txt} _(por {autor}, {quando})_")
+            else:
+                linhas.append(f"**{i}.** {f}")
+        if apelidos:
+            linhas.append("")
+            linhas.append("**Apelidos:** " + ", ".join(sorted(set(apelidos.values()))))
+        embed = discord.Embed(
+            title="🧠 Aprendizados da IA",
+            description="\n".join(linhas)[:3900],
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text=f"Total: {len(fatos)} fato(s) aprendido(s)")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="⚙️ Toggle Sistema", style=discord.ButtonStyle.secondary, custom_id="aprendizado_painel_toggle")
+    async def btn_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
+        perms = getattr(interaction.user, "guild_permissions", None)
+        eh_staff = (interaction.user.id == getattr(interaction.guild, "owner_id", None)) or (perms and perms.manage_guild)
+        if not eh_staff:
+            await interaction.response.send_message("Apenas membros da staff podem alterar as configurações 🙂", ephemeral=True)
+            return
+        novo_estado = not config.get("aprendizado", True)
+        config["aprendizado"] = novo_estado
+        salvar_json(ARQUIVO_CONFIG, config)
+        status = "LIGADO ✅" if novo_estado else "DESLIGADO ❌"
+        await interaction.response.send_message(f"Sistema de aprendizado agora está **{status}**.", ephemeral=True)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -7950,6 +8070,8 @@ async def on_ready():
         bot.add_view(PainelFormularioView())
 
         bot.add_view(PainelMemoriaView())
+
+        bot.add_view(PainelAprendizadoView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
@@ -9294,7 +9416,7 @@ async def aprendizados_cmd(ctx):
     apelidos = aprendizado.get("apelidos", {})
     pessoas = aprendizado.get("pessoas", {})
     if not fatos and not apelidos and not pessoas:
-        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂")
+        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂", view=PainelAprendizadoView())
         return
     linhas = []
     inicio = max(0, len(fatos) - 20)
