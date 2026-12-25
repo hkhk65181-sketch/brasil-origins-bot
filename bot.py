@@ -6610,7 +6610,7 @@ WIKI_CATEGORIAS = [
     ("servidor", "🎮 Servidor", [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
-        {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": True},
+        {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link e tutorial detalhado para baixar ou atualizar o APK oficial do app no Android", "quem": "Todo mundo", "slash": True},
         {"nome": "login", "uso": "!login | /login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": True},
         {"nome": "candidatar", "uso": "!candidatar | /candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": True},
         {"nome": "formulario_staff", "uso": "!formulario_staff | /formulario_staff", "desc": "Posta o painel com botão pra abrir o formulário de staff", "quem": "Staff", "slash": True},
