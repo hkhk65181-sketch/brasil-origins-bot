@@ -8486,6 +8486,60 @@ async def dicas_auto_cmd(ctx, acao: str = "", *, param: str = ""):
         )
 
 
+@bot.command(name="painel_sistemas")
+async def painel_sistemas_cmd(ctx):
+    """!painel_sistemas — exibe o status de operação dos módulos e estatísticas de dados salvos."""
+    dicas_cfg = _cfg_dicas_auto() if callable(globals().get("_cfg_dicas_auto")) else {}
+    lembretes_cfg = _cfg_lembretes_auto() if callable(globals().get("_cfg_lembretes_auto")) else {}
+    
+    st_dicas = "🟢 Ativo" if dicas_cfg.get("ativo") else "🔴 Inativo"
+    st_lembretes = "🟢 Ativo" if lembretes_cfg.get("ativo") else "🔴 Inativo"
+    st_antiraid = "🟢 Ativo" if config.get("antiraid") else "🔴 Inativo"
+    st_terror = f"🟢 ({config.get('terror')})" if config.get("terror") else "🔴 Inativo"
+    st_xingar = f"⚙️ {config.get('xingar', 'off')}"
+
+    tot_regras = len(lista_regras) if isinstance(lista_regras, list) else 0
+    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
+    tot_fatos = len(fatos) if isinstance(fatos, list) else 0
+    tot_mems = len(memorias) if isinstance(memorias, list) else 0
+    
+    desejos_cfg = config.get("desejos_players") if isinstance(config, dict) else {}
+    tot_desejos = sum(len(v) for v in desejos_cfg.values() if isinstance(v, list)) if isinstance(desejos_cfg, dict) else 0
+    tot_bloq = len(bloqueados) if isinstance(bloqueados, list) else 0
+
+    embed = discord.Embed(
+        title="⚙️ Painel de Sistemas e Módulos",
+        description="Visão geral do status de operação dos módulos e estatísticas do bot:",
+        color=discord.Color.blue()
+    )
+    embed.add_field(
+        name="🤖 Módulos & Modos",
+        value=(
+            f"• **Dicas Automáticas:** {st_dicas}\n"
+            f"• **Lembretes Automáticos:** {st_lembretes}\n"
+            f"• **Anti-Raid:** {st_antiraid}\n"
+            f"• **Modo Terror:** {st_terror}\n"
+            f"• **Modo Xingar:** {st_xingar}"
+        ),
+        inline=False
+    )
+    embed.add_field(
+        name="📊 Registros no Banco de Dados",
+        value=(
+            f"• **Regras Salvas:** {tot_regras}\n"
+            f"• **Memórias:** {tot_mems}\n"
+            f"• **Fatos Aprendidos:** {tot_fatos}\n"
+            f"• **Desejos Registrados:** {tot_desejos}\n"
+            f"• **Players Bloqueados:** {tot_bloq}"
+        ),
+        inline=False
+    )
+    if ctx.guild and getattr(ctx.guild, "icon", None):
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    embed.set_footer(text="Consulta de leitura • Dados consolidados em tempo real")
+    await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
