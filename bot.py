@@ -6403,6 +6403,46 @@ async def resumir_memorias_cmd(ctx):
     qtd_depois = len(globals().get("memorias", []))
     await ctx.send(f"🧠 **Compactação de Memória Concluída!**\nForam fundidas {qtd_compactados} memórias antigas em um resumo compactado.\nTotal de memórias agora: {qtd_depois} (era {qtd_antes}) ✅")
 
+
+# --- Painel de Aprendizados (View persistente) ----------------------------
+class PainelAprendizadosView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 Ver aprendizados", style=discord.ButtonStyle.primary, custom_id="aprendizados_ver")
+    async def ver_aprendizados(self, interaction: discord.Interaction, button: discord.ui.Button):
+        fatos = aprendizado.get("fatos", [])
+        apelidos = aprendizado.get("apelidos", {})
+        if not fatos and not apelidos:
+            await interaction.response.send_message("Ainda não aprendi nada com o pessoal. Me ensina falando no chat! 🙂", ephemeral=True)
+            return
+        linhas = []
+        inicio = max(0, len(fatos) - 15)
+        for i, f in enumerate(fatos[-15:], inicio + 1):
+            linhas.append(f"**{i}.** {f.get('texto', '')} _(por {f.get('autor', '?')})_")
+        if apelidos:
+            linhas.append("\n**Apelidos:** " + ", ".join(sorted(set(apelidos.values()))[:10]))
+        msg = "🧠 **Aprendizados do Bot:**\n" + "\n".join(linhas)
+        if len(msg) > 1900:
+            msg = msg[:1900] + "..."
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @discord.ui.button(label="⚙️ Status", style=discord.ButtonStyle.secondary, custom_id="aprendizados_status")
+    async def ver_status(self, interaction: discord.Interaction, button: discord.ui.Button):
+        atual = "ATIVADO ✅" if config.get("aprendizado", True) else "DESATIVADO ❌"
+        await interaction.response.send_message(f"🧠 O aprendizado automático do bot está **{atual}**.", ephemeral=True)
+
+    @discord.ui.button(label="💡 Como ensinar", style=discord.ButtonStyle.success, custom_id="aprendizados_ajuda")
+    async def como_ensinar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        texto = (
+            "🧠 **Como ensinar o bot:**\n"
+            "• Fala no chat marcando o bot ou respondendo ele, ex:\n"
+            "  `@Brasil Origins aprende que o Luan é o dono do clan`\n"
+            "  `me chama de Capitão`\n"
+            "• Para apagar um aprendizado (staff): `!esquecer_aprendizado <número>`"
+        )
+        await interaction.response.send_message(texto, ephemeral=True)
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -6434,6 +6474,8 @@ async def on_ready():
         bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
         bot.add_view(PainelFormularioView())
+
+        bot.add_view(PainelAprendizadosView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
@@ -7759,7 +7801,7 @@ async def aprendizados_cmd(ctx):
     apelidos = aprendizado.get("apelidos", {})
     pessoas = aprendizado.get("pessoas", {})
     if not fatos and not apelidos and not pessoas:
-        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂")
+        await ctx.send("Ainda não aprendi nada com o pessoal. Me ensina falando, ex: `@Brasil Origins aprende que o Luan é o melhor jogador` 🙂", view=PainelAprendizadosView())
         return
     linhas = []
     inicio = max(0, len(fatos) - 20)
