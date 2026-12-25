@@ -11344,6 +11344,57 @@ async def _loop_status_server():
         await asyncio.sleep(60)
 
 
+@bot.command(name="visao_geral")
+async def visao_geral_cmd(ctx):
+    """!visao_geral — mostra um panorama consolidado de estatísticas e configurações ativas do servidor."""
+    guild = ctx.guild
+    tot_membros = guild.member_count if guild else 0
+    tot_canais_texto = len(guild.text_channels) if guild else 0
+    tot_canais_voz = len(guild.voice_channels) if guild else 0
+    tot_cargos = len(guild.roles) if guild else 0
+
+    regras_cnt = len(lista_regras) if isinstance(lista_regras, list) else 0
+    mems_cnt = len(memorias) if isinstance(memorias, list) else 0
+    bloq_cnt = len(bloqueados) if isinstance(bloqueados, list) else 0
+
+    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
+    fatos_cnt = len(fatos) if isinstance(fatos, list) else 0
+
+    agendamentos = config.get("agendamentos", []) if isinstance(config, dict) else []
+    agend_cnt = len(agendamentos) if isinstance(agendamentos, list) else 0
+
+    modo_ia = config.get("modo", "mensagem")
+    xingar_st = config.get("xingar", "off")
+    terror_st = config.get("terror", "off")
+    vigia_st = "ligado" if config.get("vigia_ativo") else "desligado"
+    antiraid_st = "ligado" if config.get("antiraid", True) else "desligado"
+
+    embed = discord.Embed(
+        title="📊 Visão Geral do Servidor & Bot",
+        color=0x2b2d31
+    )
+    if guild and getattr(guild, "icon", None):
+        embed.set_thumbnail(url=guild.icon.url)
+
+    embed.add_field(
+        name="👥 Servidor",
+        value=f"• **Membros:** {tot_membros}\n• **Canais Texto:** {tot_canais_texto}\n• **Canais Voz:** {tot_canais_voz}\n• **Cargos:** {tot_cargos}",
+        inline=True
+    )
+    embed.add_field(
+        name="🧠 IA & Dados",
+        value=f"• **Regras:** {regras_cnt}\n• **Memórias:** {mems_cnt}\n• **Aprendizados:** {fatos_cnt}\n• **Bloqueados:** {bloq_cnt}",
+        inline=True
+    )
+    embed.add_field(
+        name="⚙️ Configurações Ativas",
+        value=f"• **Modo IA:** {modo_ia}\n• **Xingar:** {xingar_st}\n• **Terror:** {terror_st}\n• **Vigia:** {vigia_st}\n• **Anti-raid:** {antiraid_st}\n• **Agendamentos:** {agend_cnt}",
+        inline=False
+    )
+    embed.set_footer(text=f"Solicitado por {ctx.author.display_name}")
+    await ctx.send(embed=embed)
+
+
 @bot.command(name="server")
 async def server_cmd(ctx):
     """!server — mostra se o servidor Minecraft está on ou off (pelo site)."""
