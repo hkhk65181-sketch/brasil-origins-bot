@@ -10246,9 +10246,9 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: faz a promoção / avalia os mods e suporte pra promoção (pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão inteiro e abreviado tipo crl/pqp/fdp/vsf, ofensa, educação, flood; xingando muito a nota tem teto justo pela taxa nas msgs lidas, sem punir só pelo volume), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, TODAS as variantes de suporte/mod/supervisor e cargo com permissão de moderação inclusos, menos Assistente e Dono/Co-dono em qualquer variação (não contam nem com permissão; quem tem cargo de dono nem é avaliado), ordenados menor→maior/baixo→cima pela posição do Discord, promover sobe um degrau e rebaixar desce um) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho: no DM do dono vão botões numerados desde o #1 pra TODOS os avaliados (⬆️ promover, ❌ reprovar/manter, ⬇️ rebaixar, recomendado ou não), só o dono clica e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
-        {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
-        {"nome": "cancelar_promocao", "uso": "!cancelar_promocao [@membro|#id] (só com !, sem slash) ou falando: cancela a promoção / para a avaliação da staff", "desc": "Para na hora a avaliação de staff que tá lendo as mensagens (sem relatório nem recomendação nova) e cancela as recomendações pendentes de promoção/rebaixamento, então botão antigo de aprovar não vale mais; nenhum cargo é mexido. Com @membro ou #id cancela só aquela pendência. Confirmação no chat só com quantidade, sem nome/nota", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou marcando/chamando o bot e falando: faz a promoção / avalia os mods e suporte pra promoção (só citar promoção sem chamar não ativa; pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão inteiro e abreviado tipo crl/pqp/fdp/vsf, ofensa, educação, flood; xingando muito a nota tem teto justo pela taxa nas msgs lidas, sem punir só pelo volume), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, TODAS as variantes de suporte/mod/supervisor e cargo com permissão de moderação inclusos, menos Assistente e Dono/Co-dono em qualquer variação (não contam nem com permissão; quem tem cargo de dono nem é avaliado), ordenados menor→maior/baixo→cima pela posição do Discord, promover sobe um degrau e rebaixar desce um) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho: no DM do dono vão botões numerados desde o #1 pra TODOS os avaliados (⬆️ promover, ❌ reprovar/manter, ⬇️ rebaixar, recomendado ou não), só o dono clica e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou marcando/chamando o bot e falando: não coloca cruel e nem multi face na lista de promoção (só citar sem chamar não ativa)", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
+        {"nome": "cancelar_promocao", "uso": "!cancelar_promocao [@membro|#id] (só com !, sem slash) ou marcando/chamando o bot e falando: cancela a promoção / para a avaliação da staff (só citar sem chamar não ativa)", "desc": "Para na hora a avaliação de staff que tá lendo as mensagens (sem relatório nem recomendação nova) e cancela as recomendações pendentes de promoção/rebaixamento, então botão antigo de aprovar não vale mais; nenhum cargo é mexido. Com @membro ou #id cancela só aquela pendência. Confirmação no chat só com quantidade, sem nome/nota", "quem": "Só dono/Administrador", "slash": False},
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
         {"nome": "ticket", "uso": "!ticket <parceria|suporte|denuncia|outros> [motivo]", "desc": "Abre um ticket", "quem": "Todo mundo", "slash": True},
@@ -14090,6 +14090,34 @@ def _apelido_chamado(texto):
     return None
 
 
+def _chamou_bot(message):
+    """Chamou o bot de verdade: marcou ele, respondeu uma mensagem dele,
+    chamou pelo apelido configurado ou pelo nome no vocativo ("bot, ...",
+    "ei bot ...", "brasil origins, ...", "..., bot"). Só citar o assunto
+    na conversa (ex.: falar "promoção" com outra pessoa) NÃO é chamar:
+    sistema que exige chamada fica em silêncio sem isso aqui."""
+    if bot.user and bot.user in getattr(message, "mentions", []):
+        return True
+    referencia = getattr(message, "reference", None)
+    resolvida = getattr(referencia, "resolved", None) if referencia else None
+    if (bot.user and resolvida is not None
+            and getattr(getattr(resolvida, "author", None), "id", None)
+            == bot.user.id):
+        return True
+    texto = getattr(message, "content", "") or ""
+    if _apelido_chamado(texto):
+        return True
+    t = _normalizar_texto(texto).strip()
+    # Vocativo no comeco: "bot faz...", "ei bot, faz...", "brasil origins faz..."
+    if re.match(r"(ei\s+|oi\s+|ola\s+|opa\s+)?(bot|brasil\s+origins)\b"
+                r"\s*[,!:]?\s+\S", t):
+        return True
+    # Vocativo no fim: "faz a promocao, bot"
+    if re.search(r",\s*(bot|brasil\s+origins)\s*[.!?]*$", t):
+        return True
+    return False
+
+
 @bot.command(name="apelido_bot")
 @commands.has_permissions(manage_guild=True)
 async def apelido_bot_cmd(ctx, acao: str = "", *, nome: str = ""):
@@ -14385,12 +14413,19 @@ async def on_message(message):
                 await postar_setup_ticket(message.channel, message.guild, _secao_setup_ticket)
             return
 
+    # Promocao de staff falando normal SO com chamar/marcar o bot
+    # (ordem do dono: so citar "promocao" na conversa ativava). Sem
+    # chamar, promocao/exclusao/cancelar ficam em silencio; com comando
+    # ! (!promocao_staff, !exclusao_promocao, !cancelar_promocao) vale
+    # direto, sem precisar marcar.
+    _chamou_promocao = _chamou_bot(message)
+
     # Cancelar a promocao falando normal: para a leitura em andamento e
     # cancela as pendencias. Antes da exclusao/avaliacao pra frase nao
     # cair no sistema errado. "para"/"cancela" sozinho so vale aqui se a
     # avaliacao tiver rodando (senao e o parar de acao em massa, abaixo).
     _texto_cancelar_prom = _normalizar_texto(message.content).strip("!. ")
-    if not message.content.strip().startswith("!") and (
+    if _chamou_promocao and not message.content.strip().startswith("!") and (
             _pedido_cancelar_promocao_staff(message.content)
             or (_texto_cancelar_prom in ("para", "parar", "cancela",
                                          "cancelar", "stop")
@@ -14418,9 +14453,11 @@ async def on_message(message):
     # ("faz a promoção, não coloca cruel na lista"), aplica a seleção
     # primeiro e SEGUE pra promoção — exclusão repetida ("já estava
     # assim") não bloqueia nem vira a resposta.
-    _pediu_promocao = (not message.content.strip().startswith("!")
+    _pediu_promocao = (_chamou_promocao
+                       and not message.content.strip().startswith("!")
                        and _pedido_promocao_staff(message.content))
-    _acao_exclusao = ("" if message.content.strip().startswith("!")
+    _acao_exclusao = ("" if (not _chamou_promocao
+                             or message.content.strip().startswith("!"))
                       else _pedido_exclusao_promocao_staff(message.content))
     _prefixo_exclusao = ""
     if _acao_exclusao:
