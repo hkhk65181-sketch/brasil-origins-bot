@@ -14137,6 +14137,25 @@ async def executar_comando_natural(message, pergunta):
 
 
 @bot.event
+def _pediu_ver_top_xp(texto):
+    t = (texto or "").strip().lower()
+    if t.startswith("!"):
+        return False
+    return t in (
+        "top xp",
+        "ver top xp",
+        "mostrar top xp",
+        "ranking de xp",
+        "ver ranking de xp",
+        "mostrar ranking de xp",
+        "ranking do servidor",
+        "top ranking",
+        "top jogadores",
+        "ver ranking",
+        "mostrar ranking",
+    )
+
+
 async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
     if message.author.bot:
@@ -14477,6 +14496,15 @@ async def on_message(message):
         if ctx:
             await resumo_social_cmd(ctx)
             return
+
+
+    if _pediu_ver_top_xp(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            cmd = bot.get_command("top")
+            if cmd:
+                await ctx.invoke(cmd)
+                return
 
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
