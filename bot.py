@@ -7166,6 +7166,7 @@ async def on_ready():
         bot.add_view(PainelSetupView())
         bot.add_view(ConfigurarTicketView())
         bot.add_view(PainelFormularioView())
+        bot.add_view(PainelRegrasView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
@@ -10232,14 +10233,98 @@ async def proibir_cmd(ctx, *, texto: str = ""):
         await ctx.send("Isso já tá anotado como regra 🙂")
 
 
+class AdicionarRegraModal(discord.ui.Modal, title="➕ Adicionar Regra ao Bot"):
+    texto = discord.ui.TextInput(
+        label="Regra (o que o bot NÃO pode fazer)",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: não agendar pings para @everyone",
+        min_length=3, max_length=300, required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        perms = getattr(interaction.user, "guild_permissions", None)
+        if not (interaction.user and perms and perms.manage_guild):
+            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode adicionar regras 🙂", ephemeral=True)
+            return
+        regra_texto = self.texto.value.strip()
+        num = salvar_regra(regra_texto, interaction.user.display_name)
+        if num:
+            await interaction.response.send_message(f"Regra #{num} adicionada com sucesso! ✅\n_{regra_texto}_", ephemeral=True)
+        else:
+            await interaction.response.send_message("Essa regra já existe ou a lista de regras está cheia 🙂", ephemeral=True)
+
+
+class RemoverRegraModal(discord.ui.Modal, title="🗑️ Remover Regra do Bot"):
+    numero = discord.ui.TextInput(
+        label="Número da Regra",
+        style=discord.TextStyle.short,
+        placeholder="Ex: 1",
+        min_length=1, max_length=5, required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        perms = getattr(interaction.user, "guild_permissions", None)
+        if not (interaction.user and perms and perms.manage_guild):
+            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode remover regras 🙂", ephemeral=True)
+            return
+        try:
+            idx = int(self.numero.value.strip()) - 1
+            if 0 <= idx < len(lista_regras):
+                removida = lista_regras.pop(idx)
+                salvar_json(ARQUIVO_REGRAS, lista_regras)
+                await interaction.response.send_message(f"Regra #{idx + 1} removida: _{removida.get('texto', '')}_ ✅", ephemeral=True)
+            else:
+                await interaction.response.send_message("Número de regra inválido 🙂", ephemeral=True)
+        except ValueError:
+            await interaction.response.send_message("Por favor, digite um número válido 🙂", ephemeral=True)
+
+
+class PainelRegrasView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 Ver Regras", style=discord.ButtonStyle.primary, custom_id="regras_bot_ver", row=0)
+    async def ver_regras(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not lista_regras:
+            await interaction.response.send_message("Não há nenhuma regra cadastrada no momento 🙂", ephemeral=True)
+            return
+        linhas = [f"**{i + 1}.** {r.get('texto', '')} *(por {r.get('autor', '?')})*" for i, r in enumerate(lista_regras)]
+        texto = "🚫 **Regras do Bot (Proibições)**\n\n" + "\n".join(linhas)
+        if len(texto) > 1900:
+            texto = texto[:1900] + "\n...(lista truncada por tamanho)"
+        await interaction.response.send_message(texto, ephemeral=True)
+
+    @discord.ui.button(label="➕ Nova Regra", style=discord.ButtonStyle.success, custom_id="regras_bot_add", row=0)
+    async def add_regra(self, interaction: discord.Interaction, button: discord.ui.Button):
+        perms = getattr(interaction.user, "guild_permissions", None)
+        if not (interaction.user and perms and perms.manage_guild):
+            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode adicionar regras 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(AdicionarRegraModal())
+
+    @discord.ui.button(label="🗑️ Remover", style=discord.ButtonStyle.danger, custom_id="regras_bot_rem", row=0)
+    async def rem_regra(self, interaction: discord.Interaction, button: discord.ui.Button):
+        perms = getattr(interaction.user, "guild_permissions", None)
+        if not (interaction.user and perms and perms.manage_guild):
+            await interaction.response.send_message("Só a staff (Gerenciar Servidor) pode remover regras 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(RemoverRegraModal())
+
+
 @bot.command(name="regras_bot")
 async def regras_cmd(ctx):
-    """!regras_bot — lista as proibições salvas."""
-    if not lista_regras:
-        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
-        return
-    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
-    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
+    """!regras_bot — lista as proibições salvas e abre o painel interativo."""
+    embed = discord.Embed(
+        title="🚫 Regras do Bot — Brasil Origins",
+        description="Painel de gerenciamento de regras e proibições da IA.\nUse os botões abaixo para visualizar, adicionar ou remover regras.",
+        color=discord.Color.red()
+    )
+    if lista_regras:
+        linhas = [f"**{i + 1}.** {r.get('texto', '')}" for i, r in enumerate(lista_regras[:15])]
+        embed.add_field(name=f"Regras ativas ({len(lista_regras)})", value="\n".join(linhas)[:1024], inline=False)
+    else:
+        embed.add_field(name="Regras ativas", value="Nenhuma regra cadastrada ainda.", inline=False)
+    await ctx.send(embed=embed, view=PainelRegrasView())
 
 
 @bot.command(name="esquecer_regra")
