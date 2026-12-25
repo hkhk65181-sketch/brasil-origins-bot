@@ -7637,6 +7637,8 @@ WIKI_CATEGORIAS = [
         {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": True},
 
         {"nome": "compactar_aprendizados", "uso": "!compactar_aprendizados [limite]", "desc": "Compacta aprendizados antigos e remove duplicados com teto", "quem": "Staff", "slash": False},
+
+        {"nome": "otimizar_memorias", "uso": "!otimizar_memorias [limite]", "desc": "Compacta memórias salvas, remove duplicadas e aplica teto", "quem": "Staff", "slash": False},
         {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
         {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
@@ -8785,6 +8787,51 @@ async def compactar_aprendizados_cmd(ctx, limite: int = 50):
         await ctx.send(f"🧠 Aprendizados já estão otimizados! Total atual: **{depois}** (teto: {limite_seguro}).")
     else:
         await ctx.send(f"🧹 Compactação concluída: **{removidos}** aprendidos antigos/duplicados limpos. Total atual: **{depois}** (teto: {limite_seguro}) ✅")
+
+
+
+def _otimizar_memorias_sistema(limite_max=50):
+    """Compacta a lista de memórias salvas, remove duplicadas e aplica teto seguro."""
+    global memorias
+    if not isinstance(memorias, list):
+        return 0, 0, 0
+    total_antes = len(memorias)
+    unicos = []
+    textos_vistos = set()
+    for item in memorias:
+        if isinstance(item, dict):
+            txt = str(item.get("texto") or "").strip()
+        elif isinstance(item, str):
+            txt = item.strip()
+            item = {"texto": txt}
+        else:
+            continue
+        if not txt:
+            continue
+        chave = txt.lower()
+        if chave not in textos_vistos:
+            textos_vistos.add(chave)
+            unicos.append(item)
+    duplicados = total_antes - len(unicos)
+    if len(unicos) > limite_max:
+        unicos = unicos[-limite_max:]
+    memorias[:] = unicos
+    if total_antes != len(memorias):
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+    return total_antes, len(memorias), duplicados
+
+
+@bot.command(name="otimizar_memorias")
+@commands.has_permissions(manage_guild=True)
+async def otimizar_memorias_cmd(ctx, limite: int = 50):
+    """!otimizar_memorias [limite] — otimiza e compacta memórias salvas removendo duplicadas com teto (só staff)."""
+    limite_seguro = max(10, min(limite, 200))
+    antes, depois, duplicados = _otimizar_memorias_sistema(limite_seguro)
+    removidos = antes - depois
+    if removidos <= 0:
+        await ctx.send(f"💾 Memórias salvas já estão otimizadas! Total atual: **{depois}** (teto: {limite_seguro}).")
+    else:
+        await ctx.send(f"🧹 Otimização de memórias concluída! **{removidos}** memórias limpas ({duplicados} duplicadas/inválidas). Total atual: **{depois}** (teto: {limite_seguro}) ✅")
 
 
 @bot.command(name="audit")
