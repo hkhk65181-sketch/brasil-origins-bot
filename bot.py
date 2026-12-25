@@ -8181,6 +8181,94 @@ async def resumo_comunidade_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+# --- Sistema de Lista de Desejos dos Players (!desejo, !desejos, !limpar_desejos) ---
+def _cfg_desejos():
+    cfg = config.get("desejos_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["desejos_players"] = cfg
+    return cfg
+
+
+def _salvar_desejos():
+    config["desejos_players"] = _cfg_desejos()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+def _pediu_ver_desejos(texto):
+    t = _normalizar_texto(texto or "")
+    if t.startswith("!"):
+        return False
+    return t in ("meus desejos", "ver meus desejos", "mostrar meus desejos", "minha lista de desejos", "lista de desejos") or bool(re.search(r"\b(ver|mostrar|olhar)\s+meus\s+desejos\b", t))
+
+
+@bot.command(name="desejo")
+async def desejo_cmd(ctx, *, texto: str = ""):
+    """!desejo <texto> — Adiciona um item ou meta à sua lista de desejos."""
+    texto = texto.strip()
+    if not texto:
+        await ctx.send("Escreva o item ou meta que deseja adicionar. Ex: `!desejo Picareta de Netherita` 🙂")
+        return
+    if len(texto) > 120:
+        await ctx.send("O texto do desejo é muito longo! Tente resumir em até 120 caracteres.")
+        return
+    cfg = _cfg_desejos()
+    uid = str(ctx.author.id)
+    lista = cfg.get(uid)
+    if not isinstance(lista, list):
+        lista = []
+        cfg[uid] = lista
+    if len(lista) >= 10:
+        await ctx.send("Sua lista de desejos já atingiu o limite de 10 itens! Use `!limpar_desejos` para reiniciar.")
+        return
+    agora = _agora_br().strftime("%d/%m %H:%M")
+    lista.append({"item": texto, "data": agora})
+    _salvar_desejos()
+    await ctx.send(f"✨ Desejo registrado com sucesso na sua lista: **{texto}** ({len(lista)}/10)")
+
+
+@bot.command(name="desejos")
+async def desejos_cmd(ctx, membro: discord.Member = None):
+    """!desejos [membro] — Exibe a lista de desejos de um jogador."""
+    alvo = membro or ctx.author
+    cfg = _cfg_desejos()
+    lista = cfg.get(str(alvo.id))
+    if not isinstance(lista, list) or not lista:
+        msg = "Você ainda não possui nenhum desejo guardado! Adicione com `!desejo <texto>`." if alvo.id == ctx.author.id else f"**{alvo.display_name}** ainda não possui desejos na lista."
+        await ctx.send(msg)
+        return
+    embed = discord.Embed(
+        title=f"✨ Lista de Desejos de {alvo.display_name}",
+        color=discord.Color.gold()
+    )
+    if getattr(alvo, "display_avatar", None):
+        embed.set_thumbnail(url=alvo.display_avatar.url)
+    linhas = []
+    for i, item in enumerate(lista, 1):
+        if isinstance(item, dict):
+            txt = item.get("item", "")
+            dt = item.get("data", "")
+            linhas.append(f"**{i}.** {txt} _({dt})_")
+        elif isinstance(item, str):
+            linhas.append(f"**{i}.** {item}")
+    embed.description = "\n".join(linhas)
+    embed.set_footer(text=f"Total: {len(lista)}/10 itens • Adicione com !desejo")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="limpar_desejos")
+async def limpar_desejos_cmd(ctx):
+    """!limpar_desejos — Limpa todos os itens da sua lista de desejos."""
+    cfg = _cfg_desejos()
+    uid = str(ctx.author.id)
+    if uid in cfg:
+        cfg.pop(uid, None)
+        _salvar_desejos()
+        await ctx.send("🧹 Sua lista de desejos foi limpa com sucesso!")
+    else:
+        await ctx.send("Você não possui nenhum desejo salvo para limpar 🙂")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -12951,6 +13039,13 @@ async def on_message(message):
     await dar_xp(message.author)
 
     texto_baixo = message.content.strip().lower()
+
+    if _pediu_ver_desejos(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            await desejos_cmd(ctx)
+            return
+
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
