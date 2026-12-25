@@ -6446,6 +6446,10 @@ class PainelAprendizadosView(discord.ui.View):
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    if not getattr(bot, "_loop_avisos_uteis_iniciado", False):
+        bot._loop_avisos_uteis_iniciado = True
+        bot.loop.create_task(_loop_avisos_uteis())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -10575,6 +10579,78 @@ async def apelido_bot_cmd(ctx, acao: str = "", *, nome: str = ""):
     config["apelidos_bot"] = apelidos
     salvar_json(ARQUIVO_CONFIG, config)
     await ctx.send(f"🏷️ Pronto! Agora respondo quando chamarem **{novo}**, tipo: _{novo}, qual o ip?_")
+
+
+# --- Loop de Avisos e Lembretes Úteis (Ultron Auto-Update) -----------------
+def _cfg_avisos_uteis():
+    cfg = config.get("avisos_uteis")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["avisos_uteis"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", None)
+    cfg.setdefault("intervalo_minutos", 60)
+    cfg.setdefault("ultimo_envio", 0)
+    cfg.setdefault("indice", 0)
+    return cfg
+
+_DICAS_UTEIS = [
+    "💡 **Dica Origins:** Use `!ip` para ver o endereço e a porta do nosso servidor de Minecraft!",
+    "📖 **Dica Origins:** Quer aprender a usar todos os comandos? Digite `!wiki` ou `/wiki`!",
+    "🎮 **Dica Origins:** Precisa de ajuda com o login? Digite `!login` para ver o passo a passo completo.",
+    "🛡️ **Dica Origins:** Dúvidas ou problemas? Nossa staff está pronta para te atender! Use `!ticket` no chat correspondente.",
+    "📱 **Dica Origins:** Baixe nosso aplicativo oficial no celular usando o comando `!app`!",
+]
+
+async def _loop_avisos_uteis():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_avisos_uteis()
+            if cfg.get("ativo") and cfg.get("canal_id"):
+                agora = time.time()
+                intervalo_sec = max(15, int(cfg.get("intervalo_minutos", 60))) * 60
+                if agora - float(cfg.get("ultimo_envio", 0)) >= intervalo_sec:
+                    guild = bot.get_guild(GUILD_OFICIAL_ID)
+                    if guild is not None:
+                        canal = guild.get_channel(int(cfg.get("canal_id")))
+                        if canal is not None and hasattr(canal, "send"):
+                            idx = int(cfg.get("indice", 0)) % len(_DICAS_UTEIS)
+                            mensagem = _DICAS_UTEIS[idx]
+                            cfg["indice"] = idx + 1
+                            cfg["ultimo_envio"] = agora
+                            salvar_json(ARQUIVO_CONFIG, config)
+                            await canal.send(mensagem, allowed_mentions=discord.AllowedMentions.none())
+        except Exception as erro:
+            print(f"Erro no loop de avisos úteis: {erro}")
+        await asyncio.sleep(30)
+
+
+@bot.command(name="avisos_uteis")
+@commands.has_permissions(manage_guild=True)
+async def avisos_uteis_cmd(ctx, estado: str = "", canal: discord.TextChannel = None, minutos: int = 60):
+    """!avisos_uteis on|off [#canal] [minutos] — liga/desliga lembretes e dicas úteis (só staff)."""
+    cfg = _cfg_avisos_uteis()
+    estado_norm = estado.strip().lower()
+    if estado_norm in ("on", "ligar", "ativar"):
+        target_canal = canal or ctx.channel
+        min_intervalo = max(15, minutos)
+        cfg["ativo"] = True
+        cfg["canal_id"] = target_canal.id
+        cfg["intervalo_minutos"] = min_intervalo
+        cfg["ultimo_envio"] = time.time()
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send(f"📢 Avisos úteis ativados em {target_canal.mention} a cada {min_intervalo} minutos! (sem ping)", allowed_mentions=discord.AllowedMentions.none())
+    elif estado_norm in ("off", "desligar", "desativar"):
+        cfg["ativo"] = False
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("📢 Avisos úteis desativados.")
+    else:
+        st = "ativado" if cfg.get("ativo") else "desativado"
+        cid = cfg.get("canal_id")
+        c_mention = f"<#{cid}>" if cid else "nenhum"
+        interv = cfg.get("intervalo_minutos", 60)
+        await ctx.send(f"📢 **Avisos Úteis:** {st} | Canal: {c_mention} | Intervalo: {interv}m\nUso: `!avisos_uteis on #canal 60` ou `!avisos_uteis off`")
 
 
 @bot.command(name="antiraid")
