@@ -6920,6 +6920,10 @@ def _nivel_do_nome_cargo(nome):
             niveis.append(nivel)
     return max(niveis) if niveis else 0
 _promocao_staff_rodando = set()
+# Cancelamento da avaliacao: evento cooperativo (coleta para de ler) +
+# task registrada (interrompe ate canal travado esperando o Discord).
+_promocao_staff_eventos_cancelar = {}
+_promocao_staff_tarefas = {}
 
 
 def _pode_avaliar_staff(autor, guild):
@@ -6990,6 +6994,41 @@ def _pedido_promocao_staff(texto):
         return True
     if re.search(r"\b(promocao|avaliacao)\b.*\b(dos|das|do|da|de)\b.*\b" + alvo + r"\b"
                  r".*\b(agora|ai|pra mim|por favor)\b", t):
+        return True
+    return False
+
+
+def _pedido_cancelar_promocao_staff(texto):
+    """Pedido claro de cancelar a avaliacao/promocao de staff (leitura em
+    andamento e/ou recomendacoes pendentes). Citacao, relato, pergunta de
+    como funciona e promocao de loja/VIP NAO disparam; 'lista' e do sistema
+    de exclusao, nao daqui."""
+    t = _normalizar_texto(texto or "")
+    t = re.sub(r"<@!?\d+>", " ", t).strip(" .,!?")
+    if not t or t.startswith("!"):
+        return False
+    if any(p in t for p in ("nao funcionou", "nao ta funcionando", "quebrou",
+                            "citei", "mencionei", "falei de", "como funciona",
+                            "como faz", "como cancela", "como cancelar",
+                            "eu pedi", "pedi pra ele", "nao cancelou",
+                            "promocao da loja", "promocao do vip",
+                            "promocao de vip", "lista de promocao",
+                            "lista de rebaixamento")):
+        return False
+    # "nao cancela a promocao" e o contrario do pedido.
+    if re.search(r"\bnao\s+(cancela|cancelar|para|parar|interrompe|aborta)\b", t):
+        return False
+    verbo = r"(cancela|cancelar|cancele|para|parar|pare|interrompe|interromper|aborta|abortar)"
+    alvo = (r"(promocao|promocoes|avaliacao|rebaixamento|rebaixamentos|"
+            r"pendencias?|recomendacoes?)")
+    if re.search(r"\b" + verbo + r"\b.*\b" + alvo + r"\b", t):
+        return True
+    if re.search(r"\b" + alvo + r"\b.*\b" + verbo + r"\b", t):
+        return True
+    # "para de avaliar os mods/suporte/equipe"
+    if re.search(r"\b(para|parar|pare|cancela|cancelar)\b.*\b(avaliar|analisar)\b"
+                 r".*\b(staff|equipe|mods?|moderadores?|suportes?|"
+                 r"supervisores?|gerentes?|adms?)\b", t):
         return True
     return False
 
@@ -7068,6 +7107,70 @@ def _cancelar_pendentes_excluidos(guild):
             reg["decidido_em"] = time.time()
             cancelados += 1
     return cancelados
+
+
+def _cancelar_pendentes_promocao_staff(guild, autor_id=None,
+                                       alvo_membro_id=None, pid=None):
+    """Marca recomendacoes pendentes como canceladas (botao antigo morre,
+    nenhum cargo e mexido). Devolve quantas foram canceladas."""
+    cfg = _cfg_promocoes_staff()
+    cancelados = 0
+    for reg_id, reg in cfg["pendentes"].items():
+        if reg.get("status") != "pendente" or reg.get("guild_id") != guild.id:
+            continue
+        if pid is not None and str(reg_id) != str(pid):
+            continue
+        if alvo_membro_id is not None and \
+                reg.get("membro_id") != alvo_membro_id:
+            continue
+        reg["status"] = "cancelado"
+        reg["decidido_em"] = time.time()
+        if autor_id is not None:
+            reg["decidido_por"] = autor_id
+        cancelados += 1
+    if cancelados:
+        _salvar_promocoes_staff()
+    return cancelados
+
+
+def _cancelar_promocao_staff(guild, autor, alvo_membro_id=None, pid=None):
+    """!cancelar_promocao / falando normal: para a leitura em andamento e
+    cancela as recomendacoes pendentes. So dono/ADM. Com @membro ou #id,
+    cancela so aquela pendencia (a leitura continua). Nome/nota de quem
+    tava pendente nunca vao pro chat: confirmacao so com quantidade."""
+    if guild is None or not _pode_avaliar_staff(autor, guild):
+        return "Só dono/ADM pode cancelar a promoção de staff 🙂"
+    especifico = alvo_membro_id is not None or pid is not None
+    leitura = (not especifico) and guild.id in _promocao_staff_rodando
+    if leitura:
+        evento = _promocao_staff_eventos_cancelar.get(guild.id)
+        if evento is not None:
+            evento.set()
+        tarefa = _promocao_staff_tarefas.get(guild.id)
+        try:
+            atual = asyncio.current_task()
+        except RuntimeError:
+            atual = None
+        if tarefa is not None and not tarefa.done() and tarefa is not atual:
+            tarefa.cancel()
+    cancelados = _cancelar_pendentes_promocao_staff(
+        guild, autor.id, alvo_membro_id, pid)
+    if not leitura and not cancelados:
+        if especifico:
+            return ("Não achei recomendação pendente disso pra cancelar 🙂 "
+                    "Sem @membro/#id, `!cancelar_promocao` cancela a "
+                    "leitura em andamento e todas as pendências.")
+        return ("Não tem avaliação de staff rodando nem recomendação de "
+                "promoção/rebaixamento pendente pra cancelar 🙂")
+    partes = []
+    if leitura:
+        partes.append("parei a avaliação que tava lendo as mensagens "
+                      "(sem relatório e sem recomendação nova)")
+    if cancelados:
+        partes.append(f"cancelei {cancelados} recomendação(ões) "
+                      "pendente(s) de promoção/rebaixamento — botão "
+                      "antigo não vale mais")
+    return "🛑 Pronto: " + " e ".join(partes) + ". Nenhum cargo foi mexido."
 
 
 def _pedido_exclusao_promocao_staff(texto):
@@ -7420,7 +7523,8 @@ def _aplicar_leitura_parcial_staff(dados, coleta):
 
 
 async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
-                                   progresso=None, prazo_s=None):
+                                   progresso=None, prazo_s=None,
+                                   cancelar_evento=None):
     """Le o historico recente em PARALELO (6 canais por vez), canais de
     parceria/staff/ticket primeiro, com prazo total: passou do prazo,
     devolve relatorio PARCIAL com o que ja leu em vez de travar 10 min.
@@ -7508,8 +7612,14 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
         _cache_avaliacao_staff.pop(chave, None)
     semaforo = asyncio.Semaphore(_PROMOCAO_STAFF_PARALELO)
 
+    def _cancelado():
+        return cancelar_evento is not None and cancelar_evento.is_set()
+
     async def ler_canal(item):
         canal = item["canal"]
+        if _cancelado():
+            return {"item": item, "registros": [], "lidas": 0,
+                    "completo": False, "pendente": True, "cancelado": True}
         chave_cache = (guild.id, canal.id, dias, staff_ids)
         em_cache = _cache_avaliacao_staff.get(chave_cache)
         if em_cache is not None:
@@ -7517,6 +7627,10 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
                     "lidas": em_cache[2], "completo": True, "cache": True}
         async with semaforo:
             restante = limite_tempo - loop.time()
+            if _cancelado():
+                return {"item": item, "registros": [], "lidas": 0,
+                        "completo": False, "pendente": True,
+                        "cancelado": True}
             if restante <= 0:
                 return {"item": item, "registros": [], "lidas": 0,
                         "completo": False, "pendente": True}
@@ -7527,6 +7641,9 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
                 historico = canal.history(limit=item["limite"], after=corte,
                                           oldest_first=False)
                 async for msg in historico:
+                    if _cancelado():
+                        resultado["cancelado"] = True
+                        return
                     resultado["lidas"] += 1
                     if msg.author.id in staff_ids:
                         resultado["registros"].append({
@@ -7561,38 +7678,53 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
     feitos = 0
     ultimo_progresso = 0.0
     tarefas = [asyncio.create_task(ler_canal(item)) for item in itens]
-    for tarefa in asyncio.as_completed(tarefas):
-        resultado = await tarefa
-        feitos += 1
-        lidas += resultado["lidas"]
-        if resultado.get("cache"):
-            cache_canais += 1
-        if resultado.get("sem_acesso"):
-            sem_acesso += 1
-        elif resultado.get("pendente"):
-            pendentes += 1
-        elif resultado["completo"]:
-            concluidos += 1
-        else:
-            parciais += 1
-        for registro in resultado["registros"]:
-            _registrar_msg_avaliacao_staff(staff, registro)
-        if progresso is not None and (
-                feitos == total or feitos % 5 == 0
-                or loop.time() - ultimo_progresso >= 5):
-            ultimo_progresso = loop.time()
-            try:
-                await progresso({
-                    "feitos": feitos, "total": total, "lidas": lidas,
-                    "tempo_s": loop.time() - inicio, "prazo_s": prazo_s,
-                    "pendentes": pendentes, "cache": cache_canais})
-            except Exception:
-                pass
+    try:
+        for tarefa in asyncio.as_completed(tarefas):
+            resultado = await tarefa
+            feitos += 1
+            lidas += resultado["lidas"]
+            if resultado.get("cache"):
+                cache_canais += 1
+            if resultado.get("sem_acesso"):
+                sem_acesso += 1
+            elif resultado.get("pendente"):
+                pendentes += 1
+            elif resultado["completo"]:
+                concluidos += 1
+            else:
+                parciais += 1
+            for registro in resultado["registros"]:
+                _registrar_msg_avaliacao_staff(staff, registro)
+            if _cancelado():
+                # Nao espera o resto: cancela quem ainda ta lendo/na fila.
+                for outra in tarefas:
+                    if not outra.done():
+                        outra.cancel()
+                break
+            if progresso is not None and (
+                    feitos == total or feitos % 5 == 0
+                    or loop.time() - ultimo_progresso >= 5):
+                ultimo_progresso = loop.time()
+                try:
+                    await progresso({
+                        "feitos": feitos, "total": total, "lidas": lidas,
+                        "tempo_s": loop.time() - inicio, "prazo_s": prazo_s,
+                        "pendentes": pendentes, "cache": cache_canais})
+                except Exception:
+                    pass
+    finally:
+        # Cancelamento da avaliacao nao deixa leitura orfa rodando.
+        for outra in tarefas:
+            if not outra.done():
+                outra.cancel()
+    if _cancelado() and tarefas:
+        await asyncio.gather(*tarefas, return_exceptions=True)
     cobertura = (concluidos / total) if total else 1.0
     return staff, {
         "lidas": lidas, "canais": concluidos + parciais,
         "canais_concluidos": concluidos, "canais_parciais": parciais,
         "total_canais": total, "pendentes": pendentes,
+        "cancelado": _cancelado(),
         "sem_acesso": sem_acesso, "dias": dias, "excluidos": excluidos,
         "parcial": bool(pendentes or parciais), "cobertura": cobertura,
         "tempo_s": round(loop.time() - inicio, 1),
@@ -8088,8 +8220,18 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                                  canal_origem_id=None, progresso=None):
     """Coleta, avalia, manda relatório privado e cria pendências de aprovação."""
     if guild.id in _promocao_staff_rodando:
-        return "Já tem uma avaliação de staff rodando; espera ela terminar 🙂"
+        return ("Já tem uma avaliação de staff rodando; espera ela terminar "
+                "ou cancela com `!cancelar_promocao` 🙂")
     _promocao_staff_rodando.add(guild.id)
+    evento_cancelar = asyncio.Event()
+    _promocao_staff_eventos_cancelar[guild.id] = evento_cancelar
+    try:
+        _promocao_staff_tarefas[guild.id] = asyncio.current_task()
+    except RuntimeError:
+        pass
+    texto_cancelada = ("🛑 Avaliação de staff cancelada: parei a leitura, "
+                       "sem relatório e sem recomendação nova. "
+                       "Nenhum cargo foi mexido.")
     try:
         async def _mostrar_progresso(estado):
             if progresso is None:
@@ -8100,10 +8242,14 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                 f"{int(estado['tempo_s'])}s"
                 + (f" · {estado['cache']} do cache" if estado["cache"] else "")
                 + f" (prazo ~{int(estado['prazo_s'])}s, depois sai "
-                  "relatório parcial) — relatório vai no privado 🔒")
+                  "relatório parcial) — relatório vai no privado 🔒 "
+                  "Pra parar: `!cancelar_promocao`")
 
         staff, coleta = await _coletar_avaliacao_staff(
-            guild, dias, alvo_id, progresso=_mostrar_progresso)
+            guild, dias, alvo_id, progresso=_mostrar_progresso,
+            cancelar_evento=evento_cancelar)
+        if evento_cancelar.is_set() or coleta.get("cancelado"):
+            return texto_cancelada
         # Exclusao feita DURANTE a leitura tambem vale: fora do relatorio.
         for membro_id in list(staff):
             if _motivo_exclusao_staff(staff[membro_id]["membro"]):
@@ -8121,6 +8267,8 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                 dados["avaliacao"]["recomendacao"] = (
                     "👑 ADM/co-dono (máximo) — manter/reconhecer, "
                     "sem promoção nem rebaixamento")
+        if evento_cancelar.is_set():
+            return texto_cancelada
         resumo_contagem = _resumo_avaliacao_staff(staff, coleta)
         texto = _texto_avaliacao_staff(guild, staff, coleta)
         cfg = _cfg_promocoes_staff()
@@ -8155,6 +8303,10 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
             }
             pendentes.append(pid)
         _salvar_promocoes_staff()
+        if evento_cancelar.is_set():
+            # Cancelou entre criar e mandar: pendencia nova morre tambem.
+            _cancelar_pendentes_promocao_staff(guild)
+            return texto_cancelada
         cabecalho = (
             f"📊 **{resumo_contagem['promocoes']} promoção(ões) e "
             f"{resumo_contagem['rebaixamentos']} rebaixamento(s) "
@@ -8224,8 +8376,22 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                 f"({resumo_contagem['avaliados']} avaliados, "
                 f"{resumo_contagem['excluidos']} fora da lista), "
                 "aguardando aprovação do dono.")
+    except asyncio.CancelledError:
+        if not evento_cancelar.is_set():
+            raise
+        # Cancelamento pedido no comando: pendencia viva nenhuma fica.
+        _cancelar_pendentes_promocao_staff(guild)
+        return texto_cancelada
     finally:
         _promocao_staff_rodando.discard(guild.id)
+        if _promocao_staff_eventos_cancelar.get(guild.id) is evento_cancelar:
+            _promocao_staff_eventos_cancelar.pop(guild.id, None)
+        try:
+            atual = asyncio.current_task()
+        except RuntimeError:
+            atual = None
+        if _promocao_staff_tarefas.get(guild.id) is atual:
+            _promocao_staff_tarefas.pop(guild.id, None)
 
 
 @bot.command(name="promocao_staff",
@@ -8247,12 +8413,37 @@ async def promocao_staff_cmd(ctx, dias: int = 30, membro: discord.Member = None)
                        "`!exclusao_promocao incluir @membro` 🙂")
         return
     aviso = await ctx.send("📈 Avaliando a staff (lendo mensagens e "
-                           "parcerias)... o relatório vai no privado 🔒")
+                           "parcerias)... o relatório vai no privado 🔒 "
+                           "Pra parar: `!cancelar_promocao`")
     resultado = await _rodar_avaliacao_staff(
         ctx.guild, ctx.author, dias, alvo_id,
         canal_origem_id=ctx.channel.id,
         progresso=lambda texto: aviso.edit(content=texto))
     await aviso.edit(content=resultado)
+
+
+@bot.command(name="cancelar_promocao",
+             aliases=["cancelar_promocao_staff", "cancela_promocao",
+                      "parar_promocao", "cancelar_avaliacao_staff"])
+async def cancelar_promocao_cmd(ctx, *, resto: str = ""):
+    """!cancelar_promocao [@membro|#id] — só dono/ADM: para a avaliação
+    que tá lendo as mensagens e cancela as recomendações pendentes de
+    promoção/rebaixamento (botão antigo não vale mais, cargo não mexe).
+    Com @membro ou #id, cancela só aquela pendência."""
+    if ctx.guild is None or not _pode_avaliar_staff(ctx.author, ctx.guild):
+        await ctx.send("Só dono/ADM pode cancelar a promoção de staff 🙂")
+        return
+    _mencionados = [m for m in ctx.message.mentions if not m.bot]
+    alvo_id = _mencionados[0].id if _mencionados else None
+    pid = None
+    if alvo_id is None:
+        achou = re.search(r"#?(\d+)", resto or "")
+        if achou and _normalizar_texto(resto).strip(" #") == achou.group(1):
+            pid = achou.group(1)
+    await ctx.send(
+        _cancelar_promocao_staff(ctx.guild, ctx.author, alvo_id, pid),
+        allowed_mentions=discord.AllowedMentions(
+            everyone=False, roles=False, users=False))
 
 
 @bot.command(name="exclusao_promocao",
@@ -9333,6 +9524,7 @@ def texto_ajuda():
         "`!login` ou `/login` — tutorial de como fazer login e entrar no servidor\n"
         "`!candidatar` ou `/candidatar` — abre o formulário pra entrar pra staff | `!formulario_staff` ou `/formulario_staff` — staff posta o painel do formulário\n"
         "`!promocao_staff [dias] [@membro]` — só dono/ADM: avalia staff pra promoção/rebaixamento (nota por cargo, relatório no DM, dono aprova)\n"
+        "`!cancelar_promocao [@membro|#id]` — só dono/ADM: para a avaliação que tá lendo e cancela as recomendações pendentes (sem mexer em cargo)\n"
         "`!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo]` — só o dono: seleciona quem não entra na lista de promoção/rebaixamento\n"
         "`!discord` — convite do Discord\n"
         "`!regras` — regras básicas\n"
@@ -9497,6 +9689,7 @@ WIKI_CATEGORIAS = [
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
         {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo (relatório parcial se demorar, sem botão se cobertura baixa), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
+        {"nome": "cancelar_promocao", "uso": "!cancelar_promocao [@membro|#id] (só com !, sem slash) ou falando: cancela a promoção / para a avaliação da staff", "desc": "Para na hora a avaliação de staff que tá lendo as mensagens (sem relatório nem recomendação nova) e cancela as recomendações pendentes de promoção/rebaixamento, então botão antigo de aprovar não vale mais; nenhum cargo é mexido. Com @membro ou #id cancela só aquela pendência. Confirmação no chat só com quantidade, sem nome/nota", "quem": "Só dono/Administrador", "slash": False},
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
         {"nome": "ticket", "uso": "!ticket <parceria|suporte|denuncia|outros> [motivo]", "desc": "Abre um ticket", "quem": "Todo mundo", "slash": True},
@@ -13633,6 +13826,34 @@ async def on_message(message):
                 await postar_setup_ticket(message.channel, message.guild, _secao_setup_ticket)
             return
 
+    # Cancelar a promocao falando normal: para a leitura em andamento e
+    # cancela as pendencias. Antes da exclusao/avaliacao pra frase nao
+    # cair no sistema errado. "para"/"cancela" sozinho so vale aqui se a
+    # avaliacao tiver rodando (senao e o parar de acao em massa, abaixo).
+    _texto_cancelar_prom = _normalizar_texto(message.content).strip("!. ")
+    if not message.content.strip().startswith("!") and (
+            _pedido_cancelar_promocao_staff(message.content)
+            or (_texto_cancelar_prom in ("para", "parar", "cancela",
+                                         "cancelar", "stop")
+                and message.guild.id in _promocao_staff_rodando)):
+        if not _pode_avaliar_staff(message.author, message.guild):
+            await message.channel.send(
+                "Só dono/ADM pode cancelar a promoção de staff 🙂")
+            return
+        _mencionados_cancelar = [m for m in message.mentions if not m.bot]
+        _alvo_cancelar = (_mencionados_cancelar[0].id
+                          if _mencionados_cancelar else None)
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await message.channel.send(
+            _cancelar_promocao_staff(message.guild, message.author,
+                                     _alvo_cancelar),
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, users=False))
+        return
+
     # Dono seleciona quem NÃO entra na lista de promoção/rebaixamento,
     # falando normal. Antes da avaliação pra frase não cair nela.
     _acao_exclusao = ("" if message.content.strip().startswith("!")
@@ -13667,7 +13888,7 @@ async def on_message(message):
             await message.delete()
         except Exception:
             pass
-        aviso = await message.channel.send("📈 Avaliando a staff (lendo mensagens e parcerias)... o relatório vai no privado 🔒")
+        aviso = await message.channel.send("📈 Avaliando a staff (lendo mensagens e parcerias)... o relatório vai no privado 🔒 Pra parar: `!cancelar_promocao`")
         resultado = await _rodar_avaliacao_staff(
             message.guild, message.author,
             canal_origem_id=message.channel.id,
