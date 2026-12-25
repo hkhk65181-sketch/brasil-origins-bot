@@ -6305,6 +6305,7 @@ async def _loop_ultron():
             await asyncio.to_thread(_ultron_http, "POST", "/api/ultron/heartbeat", {"hash": _ultron_hash_fonte()})
             dados = await asyncio.to_thread(_ultron_http, "GET", "/api/ultron/fila")
             job = dados.get("job"); memoria = dados.get("memoria")
+            print(f"Ultron checagem fila: job={job.get('id') if job else None} status={job.get('status') if job else '-'} diag={dados.get('diagnostico')} turbo={dados.get('turbo')}")
             erros=0; espera=20 if job else (10 if (dados.get('turbo') or {}).get('intervaloMinutos', 20) <= 1 else 30)
             if job:
                 if job.get("status") == "aprovado":
