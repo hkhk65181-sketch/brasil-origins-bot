@@ -7992,7 +7992,7 @@ _ACENTOS = str.maketrans(
 
 WIKI_CATEGORIAS = [
     ("geral", "📖 Geral", [
-        {"nome": "ajuda", "uso": "!ajuda (lista completa em /wiki)", "desc": "Mostra a lista de comandos", "quem": "Todo mundo", "slash": False},
+        {"nome": "ajuda", "uso": "!ajuda", "desc": "Exibe a lista principal de comandos e instruções gerais de uso do bot no servidor (para navegação detalhada por categorias use !wiki)", "quem": "Todo mundo", "slash": False},
         {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
     ]),
     ("servidor", "🎮 Servidor", [
