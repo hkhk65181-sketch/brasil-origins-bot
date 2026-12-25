@@ -8540,6 +8540,107 @@ async def painel_sistemas_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+# --- Sistema de Metas Pessoais dos Players (!meta, !metas, !concluir_meta, !limpar_metas) ---
+def _cfg_metas():
+    cfg = config.get("metas_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["metas_players"] = cfg
+    return cfg
+
+
+def _pediu_ver_metas(texto):
+    t = (texto or "").strip()
+    return t in ("minhas metas", "ver minhas metas", "mostrar minhas metas", "minha meta", "ver minhas metas no servidor")
+
+
+@bot.command(name="meta")
+async def meta_cmd(ctx, *, texto: str = ""):
+    """!meta <objetivo> — Adiciona uma meta ou objetivo pessoal."""
+    texto = (texto or "").strip()
+    if not texto:
+        await ctx.send("🎯 Escreva sua meta depois do comando! Ex: `!meta Juntar 1000 coins` ou `!meta Construir minha casa`")
+        return
+    if len(texto) > 150:
+        await ctx.send("⚠️ Suas metas devem ter no máximo 150 caracteres.")
+        return
+    cfg = _cfg_metas()
+    uid = str(ctx.author.id)
+    lista = cfg.get(uid)
+    if not isinstance(lista, list):
+        lista = []
+        cfg[uid] = lista
+    if len(lista) >= 5:
+        await ctx.send("⚠️ Você atingiu o limite de 5 metas ativas. Conclua uma com `!concluir_meta <número>` ou limpe com `!limpar_metas`!")
+        return
+    agora = _agora_br().strftime('%d/%m %H:%M')
+    lista.append({"texto": texto, "data": agora})
+    salvar_json(ARQUIVO_CONFIG, config)
+    await ctx.send(f"🎯 Meta criada com sucesso (#{len(lista)}): **{texto}**")
+
+
+@bot.command(name="metas")
+async def metas_cmd(ctx, membro: discord.Member = None):
+    """!metas [membro] — Exibe as metas ativas."""
+    alvo = membro or ctx.author
+    cfg = _cfg_metas()
+    uid = str(alvo.id)
+    lista = cfg.get(uid)
+    if not isinstance(lista, list) or not lista:
+        msg = "Você não tem nenhuma meta ativa! Crie uma com `!meta <texto>`." if alvo.id == ctx.author.id else f"**{alvo.display_name}** não possui nenhuma meta ativa no momento."
+        await ctx.send(msg)
+        return
+    linhas = []
+    for i, item in enumerate(lista, 1):
+        if isinstance(item, dict):
+            txt = item.get("texto", "")
+            dt = item.get("data", "")
+            linhas.append(f"**{i}.** {txt} _({dt})_")
+        else:
+            linhas.append(f"**{i}.** {item}")
+    embed = discord.Embed(
+        title=f"🎯 Metas Pessoais de {alvo.display_name}",
+        description="\n".join(linhas),
+        color=discord.Color.green()
+    )
+    embed.set_footer(text=f"Total: {len(lista)}/5 meta(s) • Use !concluir_meta <número>")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="concluir_meta")
+async def concluir_meta_cmd(ctx, numero: int = 0):
+    """!concluir_meta <número> — Marca e remove uma meta concluída."""
+    if numero <= 0:
+        await ctx.send("⚠️ Informe o número da meta que deseja concluir. Ex: `!concluir_meta 1`")
+        return
+    cfg = _cfg_metas()
+    uid = str(ctx.author.id)
+    lista = cfg.get(uid)
+    if not isinstance(lista, list) or not lista:
+        await ctx.send("Você não possui metas registradas 🙂")
+        return
+    if numero > len(lista):
+        await ctx.send(f"⚠️ Meta número {numero} não existe. Você possui {len(lista)} meta(s).")
+        return
+    removida = lista.pop(numero - 1)
+    salvar_json(ARQUIVO_CONFIG, config)
+    txt = removida.get("texto") if isinstance(removida, dict) else removida
+    await ctx.send(f"🎉 Parabéns! Meta #{numero} concluída: **{txt}**")
+
+
+@bot.command(name="limpar_metas")
+async def limpar_metas_cmd(ctx):
+    """!limpar_metas — Limpa todas as suas metas ativas."""
+    cfg = _cfg_metas()
+    uid = str(ctx.author.id)
+    if uid in cfg and cfg[uid]:
+        cfg[uid] = []
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🧹 Suas metas foram limpas com sucesso!")
+    else:
+        await ctx.send("Você não possui metas salvas para limpar 🙂")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -8945,6 +9046,8 @@ WIKI_CATEGORIAS = [
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
+
+        {"nome": "meta", "uso": "!meta <texto> | !metas | !concluir_meta <n> | !limpar_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor", "quem": "Todo mundo", "slash": False},
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
@@ -13397,6 +13500,13 @@ async def on_message(message):
         ctx = await bot.get_context(message)
         if ctx:
             await desejos_cmd(ctx)
+            return
+
+
+    if _pediu_ver_metas(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            await metas_cmd(ctx)
             return
 
 
