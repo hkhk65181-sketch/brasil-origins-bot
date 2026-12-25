@@ -7286,6 +7286,28 @@ _EDUCACAO_LINGUAJAR = (
 )
 
 
+# Leitura da avaliacao: paralela, com prazo e cache curto. Antes era um
+# canal por vez com teto 2000 em todos: ~124 canais passavam de 10 min.
+_PROMOCAO_STAFF_PRAZO_S = 105
+_PROMOCAO_STAFF_PARALELO = 6
+_PROMOCAO_STAFF_CACHE_TTL_S = 600
+_cache_avaliacao_staff = {}
+_RE_PALAVROES_LINGUAJAR = re.compile(
+    r"\b(?:" + "|".join(re.escape(x) for x in _PALAVROES_LINGUAJAR) + r")\b")
+_RE_OFENSAS_LINGUAJAR = re.compile(
+    "|".join(re.escape(x) for x in _OFENSAS_LINGUAJAR))
+_RE_EDUCACAO_LINGUAJAR = re.compile(
+    "|".join(re.escape(x) for x in _EDUCACAO_LINGUAJAR))
+_RE_AJUDA_STAFF = re.compile(
+    r"ajuda|ajudar|ticket|regra|suporte|como faz|tenta|verifica|print|"
+    r"prova|bem-vindo|bem vindo|duvida|atendimento")
+_RE_MODERACAO_STAFF = re.compile(
+    r"\b(warn|mute|kick|ban|advert|punir|silencia|expulsa|bane|apaga|"
+    r"limpa o chat)\b")
+_RE_CONVITE_STAFF = re.compile(
+    r"(?:discord\.gg/|discord\.com/invite/)([A-Za-z0-9-]+)")
+
+
 def _metricas_staff_vazias():
     return {"msgs": 0, "dias": set(), "canais": set(), "ajuda": 0,
             "tickets": set(), "ticket_msgs": 0, "parceria_posts": 0,
@@ -7311,25 +7333,116 @@ def _classificar_linguajar(m):
     return ("✅ limpo", taxa)
 
 
-async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None):
-    """Lê o histórico recente dos canais de texto/threads que o bot vê.
-    Pula memória/backup/formulários (privado sensível); ticket entra só em
-    contagem, sem amostra de conteúdo. 'Todas as mensagens' é limitado pelo
-    Discord: período + teto por canal, declarado no relatório."""
+def _registrar_msg_avaliacao_staff(staff, registro):
+    """Soma uma mensagem da staff nas metricas (linguajar incluso)."""
+    dados = staff.get(registro["autor_id"])
+    if dados is None:
+        return
+    m = dados["m"]
+    conteudo = registro["conteudo"] or ""
+    norm = _normalizar_texto(conteudo)
+    criado_em = registro["criado_em"]
+    canal_id = registro["canal_id"]
+    m["msgs"] += 1
+    m["dias"].add(criado_em.date().isoformat())
+    m["canais"].add(canal_id)
+    if m["ultima"] is None or criado_em > m["ultima"]:
+        m["ultima"] = criado_em
+    if _RE_AJUDA_STAFF.search(norm):
+        m["ajuda"] += 1
+    if registro["eh_ticket"]:
+        m["tickets"].add(canal_id)
+        m["ticket_msgs"] += 1
+        if "parceria" in registro["base"]:
+            m["parceria_ticket_msgs"] += 1
+    if registro["eh_staff_canal"]:
+        m["staff_msgs"] += 1
+    if registro["eh_parceria"]:
+        m["parceria_posts"] += 1
+        for codigo in _RE_CONVITE_STAFF.findall(conteudo):
+            m["parceria_convites"].add(codigo.lower())
+        if len(conteudo.strip()) >= 40:
+            m["parceria_completas"] += 1
+    if _RE_MODERACAO_STAFF.search(norm) or norm.strip().startswith(
+            ("!warn", "!mute", "!kick", "!ban")):
+        m["moderacao"] += 1
+    if _RE_PALAVROES_LINGUAJAR.search(norm):
+        m["palavroes"] += 1
+    if _RE_OFENSAS_LINGUAJAR.search(norm):
+        m["ofensas"] += 1
+    if _RE_EDUCACAO_LINGUAJAR.search(norm):
+        m["educacao"] += 1
+    if m["_ultimo_canal"] == canal_id and m["_ultima_hora"] and abs(
+            (criado_em - m["_ultima_hora"]).total_seconds()) <= 8:
+        m["flood"] += 1
+    m["_ultimo_canal"] = canal_id
+    m["_ultima_hora"] = criado_em
+    letras = [c for c in conteudo if c.isalpha()]
+    if len(letras) >= 12 and \
+            sum(c.isupper() for c in letras) / len(letras) > 0.8:
+        m["caps"] += 1
+    chave = re.sub(r"\s+", " ", norm).strip()
+    if len(chave) >= 8:
+        if chave in m["hashes"]:
+            m["repetidas"] += 1
+        m["hashes"].add(chave)
+    if registro["publico"] and len(m["amostras"]) < 2 \
+            and 30 <= len(conteudo) <= 220 and any(
+                x in norm for x in ("ajuda", "ticket", "parceria",
+                                    "regra", "bem-vindo")):
+        amostra = re.sub(r"<@[!&]?\d+>", "@membro", conteudo)
+        amostra = re.sub(r"https?://\S+", "[link]", amostra)
+        m["amostras"].append(amostra.strip()[:200])
+
+
+def _limite_canal_avaliacao_staff(importante, total_canais):
+    """Teto inteligente: parceria/staff/ticket leem fundo; canal comum
+    tem teto menor quando o servidor tem canal demais."""
+    if importante or total_canais <= 40:
+        return 2000
+    if total_canais <= 80:
+        return 1000
+    return 600
+
+
+def _aplicar_leitura_parcial_staff(dados, coleta):
+    """Leitura parcial com cobertura baixa nao gera botao de cargo:
+    relatorio sai, mas promocao/rebaixamento espera leitura completa."""
+    if coleta.get("parcial") and coleta.get("cobertura", 1) < 0.8:
+        av = dados["avaliacao"]
+        av["promover"] = False
+        av["rebaixar"] = False
+        av["recomendacao"] = (
+            f"⏳ Leitura parcial ({int(coleta.get('cobertura', 0) * 100)}% "
+            "dos canais) — sem recomendação de cargo até completar")
+        return True
+    return False
+
+
+async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
+                                   progresso=None, prazo_s=None):
+    """Le o historico recente em PARALELO (6 canais por vez), canais de
+    parceria/staff/ticket primeiro, com prazo total: passou do prazo,
+    devolve relatorio PARCIAL com o que ja leu em vez de travar 10 min.
+    Canal completo fica em cache de memoria por 10 min (repetir o comando
+    nao rele tudo). Pula memoria/backup/formularios; ticket so em contagem.
+    'Todas as mensagens' e limitado pelo Discord: periodo + teto por canal,
+    declarado no relatorio."""
     dias = max(1, min(int(dias or 30), 90))
+    prazo_s = _PROMOCAO_STAFF_PRAZO_S if prazo_s is None else max(0.1, prazo_s)
+    loop = asyncio.get_running_loop()
+    inicio = loop.time()
+    limite_tempo = inicio + prazo_s
     corte = datetime.now(timezone.utc) - timedelta(days=dias)
-    # Garante a lista completa de membros (cache pode faltar alguem).
     try:
         if not getattr(guild, "chunked", True):
-            await guild.chunk()
+            await asyncio.wait_for(guild.chunk(), timeout=8)
     except Exception:
         pass
-    staff = {}
-    excluidos = []
+    staff, excluidos = {}, []
     for membro in guild.members:
         nivel, rotulo, cargo = _nivel_cargo_staff(membro)
         if nivel and (alvo_id is None or membro.id == alvo_id):
-            # Seleção do dono: quem tá fora não é lido nem avaliado.
             if _motivo_exclusao_staff(membro):
                 excluidos.append(membro.display_name)
                 continue
@@ -7337,124 +7450,155 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None):
                                 "rotulo": rotulo, "cargo": cargo,
                                 "dono_cargo": _tem_cargo_dono(membro),
                                 "m": _metricas_staff_vazias()}
-    canais = list(guild.text_channels)
-    # Todas as mensagens da equipe: threads, chat de voz e foruns tambem.
+    canais_brutos = list(guild.text_channels)
     for atributo in ("threads", "voice_channels", "stage_channels"):
         try:
-            canais += list(getattr(guild, atributo, []) or [])
+            canais_brutos += list(getattr(guild, atributo, []) or [])
         except Exception:
             pass
     try:
         for forum in getattr(guild, "forums", []) or []:
-            canais += list(getattr(forum, "threads", []) or [])
+            canais_brutos += list(getattr(forum, "threads", []) or [])
     except Exception:
         pass
-    vistos_canal, canais_unicos = set(), []
-    for canal in canais:
-        if canal.id not in vistos_canal:
-            vistos_canal.add(canal.id)
-            canais_unicos.append(canal)
-    canais = canais_unicos
-    lidas = canais_lidos = canais_sem_acesso = 0
-    for canal in canais:
-        nome_norm = _normalizar_texto(getattr(canal, "name", ""))
-        base = nome_norm.replace(" ", "-")
+    itens, vistos = [], set()
+    sem_acesso = 0
+    for canal in canais_brutos:
+        if canal.id in vistos:
+            continue
+        vistos.add(canal.id)
+        base = _normalizar_texto(getattr(canal, "name", "")).replace(" ", "-")
         if base in ("memoria-do-bot", "backup-do-bot") or \
                 base.startswith(("formulario-", "formularios-")):
             continue
-        perms = canal.permissions_for(guild.me) if guild.me else None
-        if perms is not None and not (perms.read_messages and perms.read_message_history):
-            canais_sem_acesso += 1
+        try:
+            perms = canal.permissions_for(guild.me) if guild.me else None
+        except Exception:
+            perms = None
+        if perms is not None and not (perms.read_messages
+                                      and perms.read_message_history):
+            sem_acesso += 1
             continue
-        eh_parceria = any(p in base for p in
-                          ("patrocinad", "parceria", "parceiros", "servidores-amigos"))
+        eh_parceria = any(x in base for x in (
+            "patrocinad", "parceria", "parceiros", "servidores-amigos"))
         eh_ticket = base.startswith("ticket-") or "ticket" in base
-        eh_staff_canal = any(p in base for p in
-                             ("staff", "equipe", "moderac", "comandos-staff"))
-        publico = True
+        eh_staff_canal = any(x in base for x in (
+            "staff", "equipe", "moderac", "comandos-staff"))
         try:
             publico = canal.permissions_for(guild.default_role).read_messages
         except Exception:
-            pass
-        try:
-            historico = canal.history(limit=2000, after=corte, oldest_first=False)
-            async for msg in historico:
-                lidas += 1
-                dados = staff.get(msg.author.id)
-                if dados is None:
-                    continue
-                m = dados["m"]
-                conteudo = msg.content or ""
-                norm = _normalizar_texto(conteudo)
-                m["msgs"] += 1
-                m["dias"].add(msg.created_at.date().isoformat())
-                m["canais"].add(canal.id)
-                if m["ultima"] is None or msg.created_at > m["ultima"]:
-                    m["ultima"] = msg.created_at
-                if any(p in norm for p in (
-                        "ajuda", "ajudar", "ticket", "regra", "suporte",
-                        "como faz", "tenta", "verifica", "print", "prova",
-                        "bem-vindo", "bem vindo", "duvida", "atendimento")):
-                    m["ajuda"] += 1
-                if eh_ticket:
-                    m["tickets"].add(canal.id)
-                    m["ticket_msgs"] += 1
-                    if "parceria" in base:
-                        m["parceria_ticket_msgs"] += 1
-                if eh_staff_canal:
-                    m["staff_msgs"] += 1
-                if eh_parceria:
-                    m["parceria_posts"] += 1
-                    for codigo in re.findall(
-                            r"(?:discord\.gg/|discord\.com/invite/)([A-Za-z0-9-]+)",
-                            conteudo):
-                        m["parceria_convites"].add(codigo.lower())
-                    if len(conteudo.strip()) >= 40:
-                        m["parceria_completas"] += 1
-                if re.search(r"\b(warn|mute|kick|ban|advert|punir|silencia|"
-                             r"expulsa|bane|apaga|limpa o chat)\b", norm) or \
-                        norm.strip().startswith(("!warn", "!mute", "!kick", "!ban")):
-                    m["moderacao"] += 1
-                if any(re.search(r"\b" + re.escape(palavra) + r"\b", norm)
-                       for palavra in _PALAVROES_LINGUAJAR):
-                    m["palavroes"] += 1
-                if any(palavra in norm for palavra in _OFENSAS_LINGUAJAR):
-                    m["ofensas"] += 1
-                if any(palavra in norm for palavra in _EDUCACAO_LINGUAJAR):
-                    m["educacao"] += 1
-                # Flood: 4+ msgs seguidas no mesmo canal em <30s no total
-                # aproximado por intervalos curtos entre msgs da pessoa.
-                if m["_ultimo_canal"] == canal.id and m["_ultima_hora"] \
-                        and abs((msg.created_at - m["_ultima_hora"])
-                                .total_seconds()) <= 8:
-                    m["flood"] += 1
-                m["_ultimo_canal"] = canal.id
-                m["_ultima_hora"] = msg.created_at
-                letras = [c for c in conteudo if c.isalpha()]
-                if len(letras) >= 12 and \
-                        sum(c.isupper() for c in letras) / len(letras) > 0.8:
-                    m["caps"] += 1
-                chave = re.sub(r"\s+", " ", norm).strip()
-                if len(chave) >= 8:
-                    if chave in m["hashes"]:
-                        m["repetidas"] += 1
-                    m["hashes"].add(chave)
-                if publico and len(m["amostras"]) < 2 and 30 <= len(conteudo) <= 220 \
-                        and any(p in norm for p in ("ajuda", "ticket", "parceria",
-                                                    "regra", "bem-vindo")):
-                    amostra = re.sub(r"<@[!&]?\d+>", "@membro", conteudo)
-                    amostra = re.sub(r"https?://\S+", "[link]", amostra)
-                    m["amostras"].append(amostra.strip()[:200])
-            canais_lidos += 1
-        except (discord.Forbidden, discord.HTTPException):
-            canais_sem_acesso += 1
-        except Exception as erro:
-            print(f"Avaliação staff: erro lendo canal {canal}: {erro}")
-            canais_sem_acesso += 1
-    return staff, {"lidas": lidas, "canais": canais_lidos,
-                   "sem_acesso": canais_sem_acesso, "dias": dias,
-                   "excluidos": excluidos}
+            publico = True
+        prioridade = (0 if eh_parceria else 1 if eh_staff_canal
+                      else 2 if eh_ticket else 3)
+        itens.append({"canal": canal, "base": base,
+                      "eh_parceria": eh_parceria, "eh_ticket": eh_ticket,
+                      "eh_staff_canal": eh_staff_canal, "publico": publico,
+                      "prioridade": prioridade,
+                      "importante": prioridade < 3,
+                      "ultima_id": getattr(canal, "last_message_id", 0) or 0})
+    # Importante primeiro; no resto, canal com movimento recente primeiro.
+    itens.sort(key=lambda i: (i["prioridade"], -i["ultima_id"]))
+    total = len(itens)
+    for item in itens:
+        item["limite"] = _limite_canal_avaliacao_staff(item["importante"], total)
+    staff_ids = frozenset(staff)
+    agora = time.time()
+    for chave in [c for c, v in _cache_avaliacao_staff.items()
+                  if agora - v[0] > _PROMOCAO_STAFF_CACHE_TTL_S]:
+        _cache_avaliacao_staff.pop(chave, None)
+    semaforo = asyncio.Semaphore(_PROMOCAO_STAFF_PARALELO)
 
+    async def ler_canal(item):
+        canal = item["canal"]
+        chave_cache = (guild.id, canal.id, dias, staff_ids)
+        em_cache = _cache_avaliacao_staff.get(chave_cache)
+        if em_cache is not None:
+            return {"item": item, "registros": em_cache[1],
+                    "lidas": em_cache[2], "completo": True, "cache": True}
+        async with semaforo:
+            restante = limite_tempo - loop.time()
+            if restante <= 0:
+                return {"item": item, "registros": [], "lidas": 0,
+                        "completo": False, "pendente": True}
+            resultado = {"item": item, "registros": [], "lidas": 0,
+                         "completo": False}
+
+            async def varrer():
+                historico = canal.history(limit=item["limite"], after=corte,
+                                          oldest_first=False)
+                async for msg in historico:
+                    resultado["lidas"] += 1
+                    if msg.author.id in staff_ids:
+                        resultado["registros"].append({
+                            "autor_id": msg.author.id,
+                            "criado_em": msg.created_at,
+                            "conteudo": msg.content or "",
+                            "canal_id": canal.id, "base": item["base"],
+                            "eh_parceria": item["eh_parceria"],
+                            "eh_ticket": item["eh_ticket"],
+                            "eh_staff_canal": item["eh_staff_canal"],
+                            "publico": item["publico"]})
+                resultado["completo"] = True
+
+            try:
+                await asyncio.wait_for(varrer(),
+                                       timeout=min(30.0, restante))
+            except asyncio.TimeoutError:
+                pass  # parcial deste canal: usa o que ja leu
+            except (discord.Forbidden, discord.HTTPException):
+                resultado["sem_acesso"] = True
+            except Exception as erro:
+                print(f"Avaliação staff: erro lendo canal {canal}: {erro}")
+                resultado["sem_acesso"] = True
+            if resultado["completo"]:
+                if len(_cache_avaliacao_staff) > 400:
+                    _cache_avaliacao_staff.clear()
+                _cache_avaliacao_staff[chave_cache] = (
+                    time.time(), resultado["registros"], resultado["lidas"])
+            return resultado
+
+    lidas = concluidos = parciais = pendentes = cache_canais = 0
+    feitos = 0
+    ultimo_progresso = 0.0
+    tarefas = [asyncio.create_task(ler_canal(item)) for item in itens]
+    for tarefa in asyncio.as_completed(tarefas):
+        resultado = await tarefa
+        feitos += 1
+        lidas += resultado["lidas"]
+        if resultado.get("cache"):
+            cache_canais += 1
+        if resultado.get("sem_acesso"):
+            sem_acesso += 1
+        elif resultado.get("pendente"):
+            pendentes += 1
+        elif resultado["completo"]:
+            concluidos += 1
+        else:
+            parciais += 1
+        for registro in resultado["registros"]:
+            _registrar_msg_avaliacao_staff(staff, registro)
+        if progresso is not None and (
+                feitos == total or feitos % 5 == 0
+                or loop.time() - ultimo_progresso >= 5):
+            ultimo_progresso = loop.time()
+            try:
+                await progresso({
+                    "feitos": feitos, "total": total, "lidas": lidas,
+                    "tempo_s": loop.time() - inicio, "prazo_s": prazo_s,
+                    "pendentes": pendentes, "cache": cache_canais})
+            except Exception:
+                pass
+    cobertura = (concluidos / total) if total else 1.0
+    return staff, {
+        "lidas": lidas, "canais": concluidos + parciais,
+        "canais_concluidos": concluidos, "canais_parciais": parciais,
+        "total_canais": total, "pendentes": pendentes,
+        "sem_acesso": sem_acesso, "dias": dias, "excluidos": excluidos,
+        "parcial": bool(pendentes or parciais), "cobertura": cobertura,
+        "tempo_s": round(loop.time() - inicio, 1),
+        "cache_canais": cache_canais,
+        "limite_min": min((i["limite"] for i in itens), default=0),
+        "limite_max": max((i["limite"] for i in itens), default=0)}
 
 def _avaliar_metricas_staff(nivel, m, dias=30):
     """Rubrica transparente 0-10, expectativa sobe com o cargo:
@@ -7597,12 +7741,26 @@ def _texto_avaliacao_staff(guild, staff, coleta):
         f"mensagens** em **{coleta['canais']} canais** (texto, threads, "
         "chat de voz e fóruns)"
         + (f" ({coleta['sem_acesso']} sem acesso)" if coleta["sem_acesso"] else "")
-        + ". Teto de 2000 mensagens/canal; memória/backup/formulários fora; "
-          "ticket só em contagem (linguajar contado, conteúdo não citado).",
+        + f". Teto de {coleta.get('limite_min', 2000)}-"
+          f"{coleta.get('limite_max', 2000)} mensagens/canal (parceria/"
+          "staff/ticket leem mais fundo); memória/backup/formulários fora; "
+          "ticket só em contagem (linguajar contado, conteúdo não citado)."
+          + (f" Leitura levou {coleta.get('tempo_s', '?')}s"
+             + (f", {coleta['cache_canais']} canais do cache"
+                if coleta.get("cache_canais") else "") + "."),
         "Hierarquia: 💬 Suporte < 🛡️ Mod < 🎖️ Supervisor < ⚙️ Gerente < 👑 ADM. "
         "**Não promovi nem rebaixei ninguém** — recomendação só vira cargo "
         "com aprovação do dono.",
     ]
+    if coleta.get("parcial"):
+        linhas.append(
+            f"⏳ **Leitura parcial**: {coleta.get('canais_concluidos', 0)}/"
+            f"{coleta.get('total_canais', 0)} canais completos "
+            f"({int(coleta.get('cobertura', 0) * 100)}%), "
+            f"{coleta.get('pendentes', 0)} ficaram pra depois pra não "
+            "travar. Nota pode subir rodando de novo (cache ajuda)."
+            + (" Cobertura baixa: **sem botão de promoção/rebaixamento** "
+               "nesta rodada." if coleta.get("cobertura", 1) < 0.8 else ""))
     if resumo["por_cargo"]:
         linhas.append("👥 Equipe encontrada: " + " · ".join(
             f"{rotulo} ({len(nomes)}): {', '.join(sorted(nomes))}"
@@ -7927,13 +8085,25 @@ async def _decidir_promocao_staff(interaction, pid, aprovado):
 
 
 async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
-                                 canal_origem_id=None):
+                                 canal_origem_id=None, progresso=None):
     """Coleta, avalia, manda relatório privado e cria pendências de aprovação."""
     if guild.id in _promocao_staff_rodando:
         return "Já tem uma avaliação de staff rodando; espera ela terminar 🙂"
     _promocao_staff_rodando.add(guild.id)
     try:
-        staff, coleta = await _coletar_avaliacao_staff(guild, dias, alvo_id)
+        async def _mostrar_progresso(estado):
+            if progresso is None:
+                return
+            await progresso(
+                f"📈 Avaliando a staff: canais {estado['feitos']}/"
+                f"{estado['total']} · {estado['lidas']} mensagens lidas · "
+                f"{int(estado['tempo_s'])}s"
+                + (f" · {estado['cache']} do cache" if estado["cache"] else "")
+                + f" (prazo ~{int(estado['prazo_s'])}s, depois sai "
+                  "relatório parcial) — relatório vai no privado 🔒")
+
+        staff, coleta = await _coletar_avaliacao_staff(
+            guild, dias, alvo_id, progresso=_mostrar_progresso)
         # Exclusao feita DURANTE a leitura tambem vale: fora do relatorio.
         for membro_id in list(staff):
             if _motivo_exclusao_staff(staff[membro_id]["membro"]):
@@ -7943,6 +8113,7 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
         for dados in staff.values():
             dados["avaliacao"] = _avaliar_metricas_staff(
                 dados["nivel"], dados["m"], coleta["dias"])
+            _aplicar_leitura_parcial_staff(dados, coleta)
             if dados.get("dono_cargo"):
                 # Co-dono entra na lista como ADM, mas nunca e rebaixado.
                 dados["avaliacao"]["rebaixar"] = False
@@ -8042,8 +8213,11 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
         if enviados == 0:
             return ("Avaliei, mas não consegui mandar o relatório no privado "
                     "(DM fechada). Abre sua DM e pede de novo 🙂")
-        return (f"✅ Avaliação pronta: li {coleta['lidas']} mensagens de "
-                f"{coleta['canais']} canais e mandei o relatório no privado. "
+        return (f"✅ Avaliação {'parcial ' if coleta.get('parcial') else ''}"
+                f"pronta em {coleta.get('tempo_s', '?')}s: li "
+                f"{coleta['lidas']} mensagens de {coleta['canais']}/"
+                f"{coleta.get('total_canais', coleta['canais'])} canais e "
+                "mandei o relatório no privado. "
                 f"📊 Quantidade: **{resumo_contagem['promocoes']} "
                 f"promoção(ões)** e **{resumo_contagem['rebaixamentos']} "
                 f"rebaixamento(s)** recomendados "
@@ -8072,11 +8246,13 @@ async def promocao_staff_cmd(ctx, dias: int = 30, membro: discord.Member = None)
                        "promoção/rebaixamento (seleção do dono). Pra voltar: "
                        "`!exclusao_promocao incluir @membro` 🙂")
         return
-    await ctx.send("📈 Avaliando a staff (lendo mensagens e parcerias)... "
-                   "o relatório vai no privado 🔒")
-    resultado = await _rodar_avaliacao_staff(ctx.guild, ctx.author, dias, alvo_id,
-                                             canal_origem_id=ctx.channel.id)
-    await ctx.send(resultado)
+    aviso = await ctx.send("📈 Avaliando a staff (lendo mensagens e "
+                           "parcerias)... o relatório vai no privado 🔒")
+    resultado = await _rodar_avaliacao_staff(
+        ctx.guild, ctx.author, dias, alvo_id,
+        canal_origem_id=ctx.channel.id,
+        progresso=lambda texto: aviso.edit(content=texto))
+    await aviso.edit(content=resultado)
 
 
 @bot.command(name="exclusao_promocao",
@@ -9319,7 +9495,7 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo (relatório parcial se demorar, sem botão se cobertura baixa), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
@@ -13492,8 +13668,10 @@ async def on_message(message):
         except Exception:
             pass
         aviso = await message.channel.send("📈 Avaliando a staff (lendo mensagens e parcerias)... o relatório vai no privado 🔒")
-        resultado = await _rodar_avaliacao_staff(message.guild, message.author,
-                                                 canal_origem_id=message.channel.id)
+        resultado = await _rodar_avaliacao_staff(
+            message.guild, message.author,
+            canal_origem_id=message.channel.id,
+            progresso=lambda texto: aviso.edit(content=texto))
         await aviso.edit(content=resultado)
         return
 
