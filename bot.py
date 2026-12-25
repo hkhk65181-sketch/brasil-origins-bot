@@ -9646,6 +9646,50 @@ async def aprendizado_cmd(ctx, estado: str = ""):
         await ctx.send(f"Aprendizado: {atual} — usa `!aprendizado on` ou `!aprendizado off`")
 
 
+def _otimizar_aprendizados_sistema(limite=50):
+    """Remove aprendizados duplicados ou vazios e limita a quantidade salva."""
+    fatos = aprendizado.get("fatos", [])
+    if not isinstance(fatos, list):
+        return 0, 0
+    unicos = []
+    vistos = set()
+    removidos_dup = 0
+    for item in fatos:
+        txt = ""
+        if isinstance(item, dict):
+            txt = str(item.get("texto") or "").strip().lower()
+        elif isinstance(item, str):
+            txt = item.strip().lower()
+        if not txt or txt in vistos:
+            removidos_dup += 1
+            continue
+        vistos.add(txt)
+        unicos.append(item)
+    removidos_teto = 0
+    if len(unicos) > limite:
+        removidos_teto = len(unicos) - limite
+        unicos = unicos[-limite:]
+    if removidos_dup > 0 or removidos_teto > 0:
+        aprendizado["fatos"] = unicos
+        salvar_aprendizado()
+    return removidos_dup, removidos_teto
+
+
+@bot.command(name="otimizar_aprendizados")
+@commands.has_permissions(manage_guild=True)
+async def otimizar_aprendizados_cmd(ctx, limite: int = 50):
+    """!otimizar_aprendizados [teto] — compacta e remove duplicatas dos aprendizados salvos da IA."""
+    if limite < 5 or limite > 200:
+        await ctx.send("O limite deve ser entre 5 e 200 aprendizados 🙂")
+        return
+    rem_dup, rem_teto = _otimizar_aprendizados_sistema(limite)
+    total_atual = len(aprendizado.get("fatos", []))
+    if rem_dup == 0 and rem_teto == 0:
+        await ctx.send(f"🧹 Os aprendizados da IA já estão otimizados! ({total_atual} aprendizados ativos)")
+    else:
+        await ctx.send(f"✅ Aprendizados otimizados! Duplicados/vazios removidos: {rem_dup} | Removidos por teto: {rem_teto} | Total restante: {total_atual}")
+
+
 @bot.command(name="aprendizados")
 async def aprendizados_cmd(ctx):
     """!aprendizados — lista o que o bot aprendeu com o pessoal."""
