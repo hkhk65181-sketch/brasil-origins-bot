@@ -11592,7 +11592,10 @@ async def google_cmd(ctx, *, termo: str = ""):
         await ctx.send("Escreve o que você quer pesquisar, ex: `!google como entrar no servidor` 🙂")
         return
     async with ctx.typing():
-        resultados = await asyncio.to_thread(_buscar_na_web, termo)
+        try:
+            resultados = await asyncio.to_thread(_buscar_na_web, termo)
+        except Exception:
+            resultados = []
     if not resultados:
         await ctx.send("Não achei nada pra isso agora 🙂")
         return
