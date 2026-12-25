@@ -12659,6 +12659,7 @@ async def executar_comando_natural(message, pergunta):
         (("meu daily", "pegar daily", "resgatar daily", "coletar daily", "pegar meu daily"), "daily"),
 
         (("ver ranking", "mostrar ranking", "top coins", "ranking de coins", "top rico", "top ricos", "ver o ranking"), "ranking"),
+        (("regras do servidor", "ver regras", "mostrar regras", "quais sao as regras"), "regras"),
     ]
     # Setup ticket/parceria falando normal (antes do setup generico).
     secao_setup_ticket = _pediu_setup_ticket(pergunta)
