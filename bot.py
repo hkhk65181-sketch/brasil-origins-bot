@@ -7389,11 +7389,12 @@ _EDUCACAO_LINGUAJAR = (
 )
 
 
-# Leitura da avaliacao: paralela, com prazo e cache curto. Antes era um
-# canal por vez com teto 2000 em todos: ~124 canais passavam de 10 min.
-_PROMOCAO_STAFF_PRAZO_S = 105
-_PROMOCAO_STAFF_PARALELO = 6
-_PROMOCAO_STAFF_CACHE_TTL_S = 600
+# Leitura da avaliacao: paralela, com prazo e cache. Meta do dono: 20s
+# no total (leitura usa ~80% do prazo; o resto e relatorio/DM). Antes era
+# um canal por vez com teto 2000 em todos: ~124 canais passavam de 10 min.
+_PROMOCAO_STAFF_PRAZO_S = 20
+_PROMOCAO_STAFF_PARALELO = 14
+_PROMOCAO_STAFF_CACHE_TTL_S = 1800
 _cache_avaliacao_staff = {}
 _RE_PALAVROES_LINGUAJAR = re.compile(
     r"\b(?:" + "|".join(re.escape(x) for x in _PALAVROES_LINGUAJAR) + r")\b")
@@ -7501,11 +7502,15 @@ def _registrar_msg_avaliacao_staff(staff, registro):
 def _limite_canal_avaliacao_staff(importante, total_canais):
     """Teto inteligente: parceria/staff/ticket leem fundo; canal comum
     tem teto menor quando o servidor tem canal demais."""
-    if importante or total_canais <= 40:
-        return 2000
+    # Teto menor pra caber nos 20s: historico do Discord pagina de 100
+    # em 100, entao teto alto = muitas requisicoes por canal.
+    if importante:
+        return 1000 if total_canais <= 40 else 600
+    if total_canais <= 40:
+        return 600
     if total_canais <= 80:
-        return 1000
-    return 600
+        return 400
+    return 250
 
 
 def _aplicar_leitura_parcial_staff(dados, coleta):
@@ -7525,22 +7530,24 @@ def _aplicar_leitura_parcial_staff(dados, coleta):
 async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
                                    progresso=None, prazo_s=None,
                                    cancelar_evento=None):
-    """Le o historico recente em PARALELO (6 canais por vez), canais de
-    parceria/staff/ticket primeiro, com prazo total: passou do prazo,
-    devolve relatorio PARCIAL com o que ja leu em vez de travar 10 min.
-    Canal completo fica em cache de memoria por 10 min (repetir o comando
-    nao rele tudo). Pula memoria/backup/formularios; ticket so em contagem.
-    'Todas as mensagens' e limitado pelo Discord: periodo + teto por canal,
-    declarado no relatorio."""
+    """Le o historico recente em PARALELO (14 canais por vez), canais de
+    parceria/staff/ticket primeiro, com prazo total de 20s: a leitura usa
+    ~80% do prazo (resto pro relatorio/DM) e, se nao der, devolve
+    relatorio PARCIAL declarado com o que ja leu (sem botao de cargo se
+    a cobertura ficar baixa). Canal completo fica em cache de memoria
+    por 30 min (repetir o comando nao rele tudo). Pula memoria/backup/
+    formularios; ticket so em contagem. 'Todas as mensagens' e limitado
+    pelo Discord: periodo + teto por canal, declarado no relatorio."""
     dias = max(1, min(int(dias or 30), 90))
     prazo_s = _PROMOCAO_STAFF_PRAZO_S if prazo_s is None else max(0.1, prazo_s)
     loop = asyncio.get_running_loop()
     inicio = loop.time()
-    limite_tempo = inicio + prazo_s
+    leitura_s = prazo_s * 0.8 if prazo_s >= 5 else prazo_s
+    limite_tempo = inicio + leitura_s
     corte = datetime.now(timezone.utc) - timedelta(days=dias)
     try:
         if not getattr(guild, "chunked", True):
-            await asyncio.wait_for(guild.chunk(), timeout=8)
+            await asyncio.wait_for(guild.chunk(), timeout=3)
     except Exception:
         pass
     staff, excluidos = {}, []
@@ -7659,7 +7666,7 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
 
             try:
                 await asyncio.wait_for(varrer(),
-                                       timeout=min(30.0, restante))
+                                       timeout=min(6.0, restante))
             except asyncio.TimeoutError:
                 pass  # parcial deste canal: usa o que ja leu
             except (discord.Forbidden, discord.HTTPException):
@@ -7702,8 +7709,8 @@ async def _coletar_avaliacao_staff(guild, dias=30, alvo_id=None,
                         outra.cancel()
                 break
             if progresso is not None and (
-                    feitos == total or feitos % 5 == 0
-                    or loop.time() - ultimo_progresso >= 5):
+                    feitos == total or feitos % 10 == 0
+                    or loop.time() - ultimo_progresso >= 2):
                 ultimo_progresso = loop.time()
                 try:
                     await progresso({
@@ -8326,13 +8333,13 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
         pessoal = guild.get_member(DONO_PESSOAL_ID)
         if pessoal is None:
             try:
-                pessoal = await bot.fetch_user(DONO_PESSOAL_ID)
+                pessoal = await asyncio.wait_for(
+                    bot.fetch_user(DONO_PESSOAL_ID), timeout=3)
             except Exception:
                 pessoal = None
         if pessoal is not None:
             destinos[pessoal.id] = pessoal
-        enviados = 0
-        for destino in destinos.values():
+        async def _enviar_relatorio(destino):
             try:
                 await destino.send(
                     resumo[:1900], file=discord.File(
@@ -8340,7 +8347,6 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                         filename="avaliacao-staff.txt"),
                     allowed_mentions=discord.AllowedMentions(
                         everyone=False, roles=False, users=False))
-                enviados += 1
                 if pendentes and (destino.id == DONO_PESSOAL_ID
                                   or destino.id == guild.owner_id):
                     lista = "\n".join(
@@ -8360,9 +8366,14 @@ async def _rodar_avaliacao_staff(guild, solicitante, dias=30, alvo_id=None,
                         view=PromocaoStaffView(pendentes),
                         allowed_mentions=discord.AllowedMentions(
                             everyone=False, roles=False, users=False))
+                return True
             except Exception as erro:
                 print(f"Avaliação staff: DM pra {destino.id} falhou: {erro}")
-        if enviados == 0:
+                return False
+        # DMs em paralelo: sequencial estourava a meta de 20s no fim.
+        resultados_dm = await asyncio.gather(
+            *(_enviar_relatorio(d) for d in destinos.values()))
+        if not any(resultados_dm):
             return ("Avaliei, mas não consegui mandar o relatório no privado "
                     "(DM fechada). Abre sua DM e pede de novo 🙂")
         return (f"✅ Avaliação {'parcial ' if coleta.get('parcial') else ''}"
@@ -8412,8 +8423,8 @@ async def promocao_staff_cmd(ctx, dias: int = 30, membro: discord.Member = None)
                        "promoção/rebaixamento (seleção do dono). Pra voltar: "
                        "`!exclusao_promocao incluir @membro` 🙂")
         return
-    aviso = await ctx.send("📈 Avaliando a staff (lendo mensagens e "
-                           "parcerias)... o relatório vai no privado 🔒 "
+    aviso = await ctx.send("📈 Avaliando a staff (meta ~20s, lendo mensagens "
+                           "e parcerias)... o relatório vai no privado 🔒 "
                            "Pra parar: `!cancelar_promocao`")
     resultado = await _rodar_avaliacao_staff(
         ctx.guild, ctx.author, dias, alvo_id,
@@ -9687,7 +9698,7 @@ WIKI_CATEGORIAS = [
         {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
         {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
-        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo (relatório parcial se demorar, sem botão se cobertura baixa), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou falando: avalia os mods e suporte pra promoção", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão, ofensa, educação, flood), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, variantes e plural inclusos) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho, só o dono aprova nos botões e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou falando: não coloca cruel e nem multi face na lista de promoção", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
         {"nome": "cancelar_promocao", "uso": "!cancelar_promocao [@membro|#id] (só com !, sem slash) ou falando: cancela a promoção / para a avaliação da staff", "desc": "Para na hora a avaliação de staff que tá lendo as mensagens (sem relatório nem recomendação nova) e cancela as recomendações pendentes de promoção/rebaixamento, então botão antigo de aprovar não vale mais; nenhum cargo é mexido. Com @membro ou #id cancela só aquela pendência. Confirmação no chat só com quantidade, sem nome/nota", "quem": "Só dono/Administrador", "slash": False},
     ]),
@@ -13888,7 +13899,7 @@ async def on_message(message):
             await message.delete()
         except Exception:
             pass
-        aviso = await message.channel.send("📈 Avaliando a staff (lendo mensagens e parcerias)... o relatório vai no privado 🔒 Pra parar: `!cancelar_promocao`")
+        aviso = await message.channel.send("📈 Avaliando a staff (meta ~20s, lendo mensagens e parcerias)... o relatório vai no privado 🔒 Pra parar: `!cancelar_promocao`")
         resultado = await _rodar_avaliacao_staff(
             message.guild, message.author,
             canal_origem_id=message.channel.id,
