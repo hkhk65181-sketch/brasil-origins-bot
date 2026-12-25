@@ -7104,8 +7104,14 @@ async def listar_memorias(ctx):
 @bot.command(name="esquecer")
 async def esquecer(ctx, numero: int = 0):
     """!esquecer <número> — apaga uma memória."""
+    if not memorias:
+        await ctx.send("Não tenho nenhuma memória salva no momento 🙂")
+        return
+    if numero == 0:
+        await ctx.send("Informa o número da memória que deseja apagar (ex: `!esquecer 1`). Veja a lista com `!memorias` 🙂")
+        return
     if numero < 1 or numero > len(memorias):
-        await ctx.send(f"Não tem memória #{numero}. Vê a lista com `!memorias` 🙂")
+        await ctx.send(f"Não tem memória #{numero}. Veja a lista com `!memorias` (1 a {len(memorias)}) 🙂")
         return
     removida = memorias.pop(numero - 1)
     salvar_json(ARQUIVO_MEMORIAS, memorias)
