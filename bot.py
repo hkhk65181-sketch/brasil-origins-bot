@@ -7588,6 +7588,87 @@ async def _loop_backups_site():
         await asyncio.sleep(15)
 
 
+# --- Bloco de Notas / Anotações Pessoais do Player ---------------------------
+def _cfg_anotacoes():
+    cfg = config.get("anotacoes_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["anotacoes_players"] = cfg
+    return cfg
+
+def _salvar_anotacoes():
+    config["anotacoes_players"] = _cfg_anotacoes()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+def _obter_anotacoes_usuario(uid):
+    cfg = _cfg_anotacoes()
+    uid_str = str(uid)
+    lista = cfg.get(uid_str)
+    if not isinstance(lista, list):
+        lista = []
+        cfg[uid_str] = lista
+    return lista
+
+@bot.command(name="anotar")
+async def anotar_cmd(ctx, *, texto: str = ""):
+    """!anotar <texto> — Salva uma anotação pessoal rápida."""
+    texto = texto.strip()
+    if not texto:
+        await ctx.send("📝 Escreva o que deseja anotar! Ex: `!anotar Construir base nas coordenadas X:100 Z:200`")
+        return
+    if len(texto) > 300:
+        await ctx.send("⚠️ Sua anotação é muito longa. Limite de 300 caracteres por anotação.")
+        return
+    anotacoes = _obter_anotacoes_usuario(ctx.author.id)
+    if len(anotacoes) >= 10:
+        await ctx.send("⚠️ Você atingiu o limite de 10 anotações salvas. Remova alguma com `!limpar_anotacoes` antes de adicionar mais.")
+        return
+    anotacoes.append({"texto": texto, "data": _agora_br().strftime("%d/%m/%Y %H:%M")})
+    _salvar_anotacoes()
+    await ctx.send(f"📝 **Anotação salva com sucesso!** (Total: {len(anotacoes)}/10)\nConsulte com `!anotacoes`.")
+
+@bot.command(name="anotacoes", aliases=["minhas_anotacoes", "bloco"])
+async def anotacoes_cmd(ctx):
+    """!anotacoes — Exibe suas anotações pessoais salvas."""
+    anotacoes = _obter_anotacoes_usuario(ctx.author.id)
+    if not anotacoes:
+        await ctx.send("📝 Você não tem nenhuma anotação salva no momento. Use `!anotar <texto>` para guardar algo.")
+        return
+    linhas = [f"**{i+1}.** {item['texto']} *({item.get('data', 'recentemente')})*" for i, item in enumerate(anotacoes)]
+    embed = discord.Embed(
+        title=f"📝 Bloco de Notas — {ctx.author.display_name}",
+        description="\n".join(linhas),
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text="Para apagar, use !limpar_anotacoes <número> ou !limpar_anotacoes tudo")
+    await ctx.send(embed=embed)
+
+@bot.command(name="limpar_anotacoes")
+async def limpar_anotacoes_cmd(ctx, opcao: str = ""):
+    """!limpar_anotacoes [número|tudo] — Remove anotações salvas."""
+    anotacoes = _obter_anotacoes_usuario(ctx.author.id)
+    if not anotacoes:
+        await ctx.send("📝 Você não tem nenhuma anotação para remover.")
+        return
+    opcao = opcao.strip().lower()
+    if opcao in ("tudo", "todas", "all"):
+        anotacoes.clear()
+        _salvar_anotacoes()
+        await ctx.send("🧹 Todas as suas anotações foram apagadas com sucesso!")
+        return
+    if opcao.isdigit():
+        idx = int(opcao) - 1
+        if 0 <= idx < len(anotacoes):
+            removido = anotacoes.pop(idx)
+            _salvar_anotacoes()
+            await ctx.send(f"🗑️ Anotação **#{opcao}** (\"{removido['texto'][:30]}\") removida com sucesso!")
+            return
+        else:
+            await ctx.send(f"⚠️ Número inválido. Você tem {len(anotacoes)} anotação(ões). Use de 1 a {len(anotacoes)}.")
+            return
+    await ctx.send("📝 Uso correto: `!limpar_anotacoes <número>` (ex: `!limpar_anotacoes 1`) ou `!limpar_anotacoes tudo`.")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -7985,6 +8066,10 @@ WIKI_CATEGORIAS = [
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
         {"nome": "sorteio", "uso": "!sorteio <minutos> <prêmio>", "desc": "Cria um sorteio com reação 🎉", "quem": "Staff", "slash": True},
+
+        {"nome": "anotar", "uso": "!anotar <texto>", "desc": "Salva uma anotação pessoal no seu bloco de notas", "quem": "Todos os membros", "slash": False},
+        {"nome": "anotacoes", "uso": "!anotacoes", "desc": "Exibe suas anotações pessoais salvas", "quem": "Todos os membros", "slash": False},
+        {"nome": "limpar_anotacoes", "uso": "!limpar_anotacoes <número|tudo>", "desc": "Remove anotações do seu bloco de notas", "quem": "Todos os membros", "slash": False},
     ]),
 ]
 
