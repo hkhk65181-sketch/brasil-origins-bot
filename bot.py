@@ -9008,6 +9008,78 @@ async def avisos_auto_cmd(ctx, acao: str = "", *, param: str = ""):
         )
 
 
+# --- Sistema de Bio Personalizada dos Players (!bio, !ver_bio, !limpar_bio) ---
+def _cfg_bios():
+    cfg = config.get("bios_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["bios_players"] = cfg
+    return cfg
+
+
+def _pediu_ver_bio(texto):
+    t = (texto or "").strip()
+    return t in ("minha bio", "ver minha bio", "mostrar minha bio", "olhar minha bio", "ver bio", "minha biografia")
+
+
+@bot.command(name="bio")
+async def bio_cmd(ctx, *, texto: str = ""):
+    """!bio <texto> — Define sua biografia/apresentação pessoal no servidor."""
+    texto = texto.strip()
+    if not texto:
+        await ctx.send("📝 **Uso:** `!bio <sua mensagem de bio>` | `!ver_bio [@membro]` | `!limpar_bio`\n*Exemplo:* `!bio Jogador de Minecraft nas horas vagas e fã de RPG!`")
+        return
+    if len(texto) > 250:
+        await ctx.send("⚠️ Sua bio pode ter no máximo 250 caracteres!")
+        return
+    texto_limpo = tirar_palavrao(texto)
+    cfg = _cfg_bios()
+    uid = str(ctx.author.id)
+    cfg[uid] = {
+        "texto": texto_limpo,
+        "atualizado_em": _agora_br().strftime("%d/%m/%Y %H:%M")
+    }
+    salvar_json(ARQUIVO_CONFIG, config)
+    await ctx.send(f"✅ **Bio salva com sucesso, {ctx.author.display_name}!** Use `!ver_bio` para visualizar.")
+
+
+@bot.command(name="ver_bio")
+async def ver_bio_cmd(ctx, membro: discord.Member = None):
+    """!ver_bio [@membro] — Exibe a biografia/apresentação de um membro."""
+    alvo = membro or ctx.author
+    cfg = _cfg_bios()
+    dados = cfg.get(str(alvo.id))
+    if not dados or not dados.get("texto"):
+        if alvo.id == ctx.author.id:
+            await ctx.send("Você ainda não definiu uma bio 🙂 Use `!bio <seu texto>` para criar uma!")
+        else:
+            await ctx.send(f"**{alvo.display_name}** ainda não possui uma bio registrada.")
+        return
+    embed = discord.Embed(
+        title=f"📝 Biografia de {alvo.display_name}",
+        description=dados.get("texto"),
+        color=discord.Color.purple()
+    )
+    if getattr(alvo, "display_avatar", None):
+        embed.set_thumbnail(url=alvo.display_avatar.url)
+    if dados.get("atualizado_em"):
+        embed.set_footer(text=f"Atualizado em: {dados['atualizado_em']}")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="limpar_bio")
+async def limpar_bio_cmd(ctx):
+    """!limpar_bio — Remove sua biografia cadastrada."""
+    cfg = _cfg_bios()
+    uid = str(ctx.author.id)
+    if uid in cfg:
+        del cfg[uid]
+        salvar_json(ARQUIVO_CONFIG, config)
+        await ctx.send("🧹 Sua bio foi removida com sucesso!")
+    else:
+        await ctx.send("Você não possui uma bio registrada para remover 🙂")
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -9422,6 +9494,8 @@ WIKI_CATEGORIAS = [
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
 
         {"nome": "meta", "uso": "!meta <texto> | !metas | !concluir_meta <n> | !limpar_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor", "quem": "Todo mundo", "slash": False},
+
+        {"nome": "bio", "uso": "!bio <texto> | !ver_bio [@membro] | !limpar_bio", "desc": "Define e exibe sua biografia e apresentação pessoal no servidor", "quem": "Todo mundo", "slash": False},
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
@@ -13905,6 +13979,13 @@ async def on_message(message):
         ctx = await bot.get_context(message)
         if ctx:
             await metas_cmd(ctx)
+            return
+
+
+    if _pediu_ver_bio(texto_baixo):
+        ctx = await bot.get_context(message)
+        if ctx:
+            await ver_bio_cmd(ctx)
             return
 
 
