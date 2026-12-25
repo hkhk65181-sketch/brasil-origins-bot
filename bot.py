@@ -6354,6 +6354,55 @@ async def _loop_ultron():
             print(f"Erro loop Ultron ({erros} seguidos, espera {espera}s): {erro}")
         await asyncio.sleep(espera)
 
+
+# --- Sistema de Compactacao e Resumo de Memorias (Ultron Auto-Update) ---
+def _compactar_memorias_sistema(teto=30):
+    """Compacta memórias antigas mantendo o limite (teto), unindo excesso num resumo."""
+    mems = globals().get("memorias")
+    if not isinstance(mems, list) or len(mems) <= teto:
+        return 0
+    excesso = len(mems) - teto + 5
+    antigas = mems[:excesso]
+    restantes = mems[excesso:]
+    textos_antigos = []
+    for item in antigas:
+        if isinstance(item, dict):
+            txt = str(item.get("texto") or "").strip()
+        else:
+            txt = str(item or "").strip()
+        if txt and txt not in textos_antigos:
+            textos_antigos.append(txt[:100])
+    if textos_antigos:
+        resumo_texto = "Resumo compacto de memórias antigas: " + "; ".join(textos_antigos[:12])
+        if len(resumo_texto) > 400:
+            resumo_texto = resumo_texto[:397] + "..."
+        novo_resumo = {"texto": resumo_texto, "autor": "Sistema", "data": ""}
+        memorias[:] = [novo_resumo] + restantes
+    else:
+        memorias[:] = restantes
+    salvar = globals().get("salvar_memorias")
+    if callable(salvar):
+        try: salvar()
+        except Exception: pass
+    elif "ARQUIVO_MEMORIAS" in globals():
+        try: salvar_json(ARQUIVO_MEMORIAS, memorias)
+        except Exception: pass
+    return excesso
+
+
+@bot.command(name="resumir_memorias")
+@commands.has_permissions(manage_guild=True)
+async def resumir_memorias_cmd(ctx):
+    """!resumir_memorias — compacta memórias antigas para não lotar a memória do bot (só staff)."""
+    mems = globals().get("memorias", [])
+    qtd_antes = len(mems) if isinstance(mems, list) else 0
+    if qtd_antes <= 15:
+        await ctx.send(f"A lista de memórias tem apenas {qtd_antes} item(ns). A compactação só é necessária com mais de 15 memórias 🙂")
+        return
+    qtd_compactados = _compactar_memorias_sistema(teto=15)
+    qtd_depois = len(globals().get("memorias", []))
+    await ctx.send(f"🧠 **Compactação de Memória Concluída!**\nForam fundidas {qtd_compactados} memórias antigas em um resumo compactado.\nTotal de memórias agora: {qtd_depois} (era {qtd_antes}) ✅")
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
