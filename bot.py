@@ -11764,6 +11764,7 @@ async def executar_comando_natural(message, pergunta):
         (("estatisticas dos tickets", "stats dos tickets"), "ticket_stats"),
         (("faz backup", "backup dos chats", "backup de todos"), "backup"),
         (("meu perfil",), "perfil"),
+        (("minha ficha", "ver minha ficha", "mostrar minha ficha"), "ficha"),
         (("trabalhar", "quero trabalhar"), "trabalhar"),
         (("minerar", "quero minerar"), "minerar"),
     ]
