@@ -6693,8 +6693,8 @@ WIKI_CATEGORIAS = [
         {"nome": "wiki", "uso": "!wiki [categoria ou comando]", "desc": "Wiki: todos os comandos por categoria, ou os detalhes de um comando", "quem": "Todo mundo", "slash": True},
     ]),
     ("servidor", "🎮 Servidor", [
-        {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
-        {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
+        {"nome": "ip", "uso": "!ip | /ip", "desc": "Exibe o endereço de IP e a porta oficial para conexão no servidor Minecraft (Java e Bedrock)", "quem": "Todo mundo", "slash": True},
+        {"nome": "site", "uso": "!site | /site", "desc": "Envia o link do site oficial do Brasil Origins para cadastro de conta, loja e vinculação de jogador", "quem": "Todo mundo", "slash": True},
         {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "login", "uso": "!login | /login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": True},
         {"nome": "candidatar", "uso": "!candidatar | /candidatar", "desc": "Abre o formulário de staff: canal privado, perguntas uma por vez, nota 0-10 e decisão da staff", "quem": "Todo mundo", "slash": True},
