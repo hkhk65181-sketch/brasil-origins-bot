@@ -10427,12 +10427,19 @@ async def proibir_cmd(ctx, *, texto: str = ""):
     """!proibir <coisa> — salva uma regra "não faça isso" (só staff)."""
     texto = texto.strip()
     if not texto:
-        await ctx.send("Escreve o que não pode fazer, ex: `!proibir agendar ping`")
+        await ctx.send("🚫 **Como usar:** `!proibir <regra>`\n*Exemplo:* `!proibir agendar pings para @everyone`")
         return
-    if salvar_regra(texto, ctx.author.display_name):
-        await ctx.send(f"Anotado, não vou mais fazer isso: _{texto}_ ✅")
+    num = salvar_regra(texto, ctx.author.display_name)
+    if num:
+        embed = discord.Embed(
+            title="🚫 Nova Regra de Restrição Adicionada",
+            description=f"**Regra #{num}:** _{texto}_\n\n📌 *Anotado com sucesso! Não farei mais isso.*",
+            color=discord.Color.red()
+        )
+        embed.set_footer(text=f"Registrado por {ctx.author.display_name}")
+        await ctx.send(embed=embed)
     else:
-        await ctx.send("Isso já tá anotado como regra 🙂")
+        await ctx.send("⚠️ Essa regra já está cadastrada ou o limite máximo de regras foi atingido 🙂")
 
 
 class AdicionarRegraModal(discord.ui.Modal, title="➕ Adicionar Regra ao Bot"):
