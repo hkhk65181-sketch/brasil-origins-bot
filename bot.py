@@ -323,9 +323,40 @@ def salvar_regra(texto, autor):
     return len(lista_regras)
 
 
+def _otimizar_regras_sistema(limite=50):
+    global lista_regras
+    if not isinstance(lista_regras, list):
+        lista_regras = []
+    vistos = set()
+    unicas = []
+    removidos_dup = 0
+    for r in reversed(lista_regras):
+        if not isinstance(r, dict) or not isinstance(r.get("texto"), str):
+            continue
+        chave = r["texto"].strip().lower()
+        if not chave:
+            continue
+        if chave in vistos:
+            removidos_dup += 1
+            continue
+        vistos.add(chave)
+        unicas.append(r)
+    unicas.reverse()
+    removidos_teto = 0
+    if len(unicas) > limite:
+        removidos_teto = len(unicas) - limite
+        unicas = unicas[-limite:]
+    if removidos_dup > 0 or removidos_teto > 0:
+        lista_regras[:] = unicas
+        salvar_json(ARQUIVO_REGRAS, lista_regras)
+    return removidos_dup, removidos_teto
+
+
 def texto_regras():
     if not lista_regras:
         return ""
+    if len(lista_regras) > 50:
+        _otimizar_regras_sistema(50)
     inicio = max(0, len(lista_regras) - 20)
     linhas = [f"{i}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(lista_regras[-20:], inicio + 1)]
     return "\n".join(linhas)
@@ -7715,6 +7746,15 @@ async def _loop_backups_site():
         except Exception:
             pass
         await asyncio.sleep(15)
+
+
+@bot.command(name="otimizar_regras")
+@commands.has_permissions(manage_guild=True)
+async def otimizar_regras_cmd(ctx):
+    """!otimizar_regras — compacta e remove regras duplicadas da IA (só staff)."""
+    dup, teto = _otimizar_regras_sistema(limite=50)
+    total = len(lista_regras)
+    await ctx.send(f"🛡️ **Regras da IA Otimizadas**\n- Duplicatas removidas: **{dup}**\n- Excedentes removidas (teto 50): **{teto}**\n- Total de regras ativas: **{total}**")
 
 
 @bot.event
