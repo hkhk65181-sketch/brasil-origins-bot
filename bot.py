@@ -4501,6 +4501,8 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     if not resposta:
         return "Não consegui pensar numa resposta agora, tenta de novo 🙂"
     resposta = _filtrar_palavroes(resposta)
+    if not resposta or not str(resposta).strip():
+        return "Não consegui pensar numa resposta adequada agora, tenta de novo 🙂"
     historico[canal_id].append(turno_usuario)
     historico[canal_id].append({"role": "model", "parts": [resposta]})
     return resposta[:1900]
