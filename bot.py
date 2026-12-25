@@ -7757,6 +7757,99 @@ async def otimizar_regras_cmd(ctx):
     await ctx.send(f"🛡️ **Regras da IA Otimizadas**\n- Duplicatas removidas: **{dup}**\n- Excedentes removidas (teto 50): **{teto}**\n- Total de regras ativas: **{total}**")
 
 
+# --- Painel Persistente de Memórias do Bot ----------------------------------
+class AdicionarMemoriaModal(discord.ui.Modal, title="🧠 Adicionar Memória"):
+    texto = discord.ui.TextInput(
+        label="Memória / Fato",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: O servidor foi fundado em 2024",
+        min_length=3,
+        max_length=300,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        conteudo = self.texto.value.strip()
+        if not conteudo:
+            await interaction.response.send_message("Escreva alguma memória válida 🙂", ephemeral=True)
+            return
+        if len(memorias) >= 100:
+            await interaction.response.send_message("Limite de 100 memórias atingido! Apague alguma antes.", ephemeral=True)
+            return
+        item = {
+            "texto": conteudo,
+            "autor": interaction.user.display_name,
+            "quando": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        }
+        memorias.append(item)
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+        await interaction.response.send_message(f"Memória salva com sucesso! ✅\n> _{conteudo}_", ephemeral=True)
+
+
+class RemoverMemoriaModal(discord.ui.Modal, title="🗑️ Remover Memória"):
+    numero = discord.ui.TextInput(
+        label="Número da Memória",
+        style=discord.TextStyle.short,
+        placeholder="Ex: 1",
+        min_length=1,
+        max_length=5,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        num_str = self.numero.value.strip()
+        if not num_str.isdigit():
+            await interaction.response.send_message("Informe um número inteiro válido 🙂", ephemeral=True)
+            return
+        idx = int(num_str)
+        if idx < 1 or idx > len(memorias):
+            await interaction.response.send_message(f"Número inválido! Escolha entre 1 e {len(memorias)}.", ephemeral=True)
+            return
+        removida = memorias.pop(idx - 1)
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+        txt = removida.get("texto", str(removida)) if isinstance(removida, dict) else str(removida)
+        await interaction.response.send_message(f"Memória #{idx} removida com sucesso! ✅\n> _{txt}_", ephemeral=True)
+
+
+class PainelMemoriaView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🧠 Adicionar Memória", style=discord.ButtonStyle.success, custom_id="memoria_painel_adicionar")
+    async def btn_adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarMemoriaModal())
+
+    @discord.ui.button(label="🗑️ Remover Memória", style=discord.ButtonStyle.danger, custom_id="memoria_painel_remover")
+    async def btn_remover(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not memorias:
+            await interaction.response.send_message("Não há memórias salvas para remover 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(RemoverMemoriaModal())
+
+    @discord.ui.button(label="📜 Listar Memórias", style=discord.ButtonStyle.primary, custom_id="memoria_painel_listar")
+    async def btn_listar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not memorias:
+            await interaction.response.send_message("Nenhuma memória salva no momento 🙂", ephemeral=True)
+            return
+        linhas = []
+        inicio = max(0, len(memorias) - 20)
+        for i, m in enumerate(memorias[-20:], inicio + 1):
+            if isinstance(m, dict):
+                txt = m.get("texto", "")
+                autor = m.get("autor", "?")
+                quando = m.get("quando", "")
+                linhas.append(f"**{i}.** {txt} _(por {autor}, {quando})_")
+            else:
+                linhas.append(f"**{i}.** {m}")
+        embed = discord.Embed(
+            title="🧠 Memórias Persistentes da IA",
+            description="\n".join(linhas),
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text=f"Total: {len(memorias)} memória(s) salva(s)")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -7789,6 +7882,8 @@ async def on_ready():
         bot.add_view(PainelSetupView())
         bot.add_view(ConfigurarTicketView())
         bot.add_view(PainelFormularioView())
+
+        bot.add_view(PainelMemoriaView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
