@@ -2515,6 +2515,27 @@ def _pediu_download_app(texto):
     return bool(re.search(r"\b(manda|passa|envia)\s+(o\s+)?download\b", t))
 
 
+
+def _texto_ip_servidor():
+    return (
+        f"🌐 **IP e Porta do Brasil Origins**\n"
+        f"• **IP / Endereço:** `{SERVIDOR_IP}`\n"
+        f"• **Porta:** `{SERVIDOR_PORTA}`\n"
+        f"• **Site oficial:** {SITE}\n"
+        "Entra lá e bom jogo! 🙂"
+    )
+
+
+def _pediu_ip_servidor(texto):
+    """Pedido falando normal do IP/porta do servidor, sem precisar de comando."""
+    t = _normalizar_texto(texto or "")
+    if re.search(r"\b(qual|passa|manda|envia|me passa|qual e|qual eh)\b[^.!?]{0,30}\b(ip|porta|endereco)\b", t):
+        return True
+    if re.search(r"\b(ip|porta)\b[^.!?]{0,30}\b(do server|do servidor|pra entrar|para entrar)\b", t):
+        return True
+    return False
+
+
 def _texto_tutorial_login():
     return (
         "🎮 **Tutorial: como fazer login e entrar no Brasil Origins**\n"
@@ -10697,6 +10718,15 @@ async def on_message(message):
     if not message.content.strip().startswith("!") and _pediu_download_app(message.content):
         await message.channel.send(
             _texto_download_app(),
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
+        )
+        return
+
+
+    # Pedido do IP do servidor falando normal, antes da IA.
+    if not message.content.strip().startswith("!") and _pediu_ip_servidor(message.content):
+        await message.channel.send(
+            _texto_ip_servidor(),
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
         )
         return
