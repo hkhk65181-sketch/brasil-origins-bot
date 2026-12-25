@@ -8132,6 +8132,55 @@ async def lembretes_auto_cmd(ctx, acao: str = "", *, param: str = ""):
         )
 
 
+@bot.command(name="resumo_comunidade")
+async def resumo_comunidade_cmd(ctx):
+    """!resumo_comunidade — Exibe um resumo consolidado das atividades e estatísticas da comunidade."""
+    total_moedas = 0
+    contas_eco = 0
+    jobs_count = {}
+    if isinstance(economia, dict):
+        for uid, d in economia.items():
+            if isinstance(d, dict):
+                saldo = d.get("saldo", 0)
+                if isinstance(saldo, (int, float)) and saldo > 0:
+                    total_moedas += int(saldo)
+                    contas_eco += 1
+                job = d.get("job")
+                if job:
+                    jobs_count[job] = jobs_count.get(job, 0) + 1
+
+    job_mais_comum = max(jobs_count, key=jobs_count.get) if jobs_count else "Nenhum"
+    total_afk = len(afk_dados) if isinstance(afk_dados, dict) else 0
+
+    metas_cfg = config.get("metas") if isinstance(config, dict) else {}
+    total_metas = len(metas_cfg) if isinstance(metas_cfg, dict) else 0
+
+    anotacoes_cfg = config.get("anotacoes") if isinstance(config, dict) else {}
+    total_anotacoes = sum(len(v) for v in anotacoes_cfg.values() if isinstance(v, list)) if isinstance(anotacoes_cfg, dict) else 0
+
+    total_memorias = len(memorias) if isinstance(memorias, list) else 0
+    fatos = aprendizado.get("fatos", []) if isinstance(aprendizado, dict) else []
+    total_fatos = len(fatos) if isinstance(fatos, list) else 0
+
+    total_regras = len(lista_regras) if isinstance(lista_regras, list) else 0
+    total_niveis = len(xp_dados) if isinstance(xp_dados, dict) else 0
+
+    embed = discord.Embed(
+        title="📊 Resumo Geral da Comunidade",
+        description="Panorama consolidado das estatísticas e atividades acumuladas do servidor:",
+        color=discord.Color.gold()
+    )
+    embed.add_field(name="🪙 Economia", value=f"• **Contas Ativas:** {contas_eco}\n• **Coins em Circulação:** {total_moedas} 🪙\n• **Trabalho em Alta:** {job_mais_comum}", inline=True)
+    embed.add_field(name="👥 Membros & Níveis", value=f"• **Players com XP:** {total_niveis}\n• **Membros em AFK:** {total_afk}", inline=True)
+    embed.add_field(name="📌 Utilidades & Conteúdo", value=f"• **Anotações Salvas:** {total_anotacoes}\n• **Metas Pessoais:** {total_metas}", inline=True)
+    embed.add_field(name="🧠 Conhecimento & Regras", value=f"• **Memórias:** {total_memorias}\n• **Fatos Aprendidos:** {total_fatos}\n• **Regras Salvas:** {total_regras}", inline=False)
+
+    if ctx.guild and getattr(ctx.guild, "icon", None):
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+    embed.set_footer(text="Consulta de leitura • Dados consolidados em tempo real")
+    await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
