@@ -11523,14 +11523,29 @@ def _buscar_gif_pixabay(termo):
     return None
 
 
+def _validar_url_imagem(url):
+    """Valida se a URL de imagem e valida e segura."""
+    if not url or not isinstance(url, str):
+        return False
+    u = url.lower().strip()
+    if not (u.startswith("http://") or u.startswith("https://")):
+        return False
+    if any(b in u for b in ("adult", "xxx", "porn", "nude", "nsfw", "sex")):
+        return False
+    return True
+
+
 def _buscar_imagem(termo, gif=False):
     """Busca uma imagem (ou GIF) na web e devolve a URL.
     GIF: tenta Tenor, GIPHY, GIFER e Pixabay (nesta ordem) e só depois
     Bing Images + DuckDuckGo. Nada de conteúdo adulto: termos adultos são
     bloqueados antes da busca e as APIs usam filtro de segurança."""
     import urllib.request, urllib.parse, re, random
+    if not termo or not str(termo).strip():
+        return None
+    termo_limpo = str(termo).strip()
     if gif:
-        if _gif_bloqueado(termo):
+        if _gif_bloqueado(termo_limpo):
             return None
         for buscar in (_buscar_gif_tenor, _buscar_gif_giphy, _buscar_gif_gifer, _buscar_gif_pixabay):
             try:
