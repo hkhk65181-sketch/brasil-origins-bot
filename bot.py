@@ -7441,7 +7441,7 @@ def texto_ajuda():
         "Na conversa normal a IA também manda GIF de reação quando combinar 🙂\n"
         "🤬 `!xingar on|off|livre` — deixa a IA xingar de leve ou sem moderação (só o dono liga/desliga, ou no botão 🤬 Xingar do `!setup`) — com o xingar ligado ela também pode mandar figurinha/GIF com palavrão (nunca +18)\n"
         "🔊 `!modo audio|mensagem` — a IA responde falando (áudio) ou escrevendo (mensagem) — troca também no painel `!setup` (botão 🔊 Modo)\n"
-        "👻 `!terror classico|ultron|ameaca|off|agora` — 3 modos de terror (clássico, Ultron robô e ameaça de ficção), voz com falhas e ele fala sozinho a cada 3 minutos (só staff) | 👀 `!vigia on|off|status` — verifica canais/cargos/permissões a cada 5 min (só staff) | 💾 `!backup` — backup de todos os chats/cargos/mensagens em canal privado, `!restaurar_backup confirmar` recria o que faltar (só staff) | 🛡️ `!antiraid on|off` — anti-raid e spam (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
+        "👻 `!terror classico|ultron|ameaca|off|agora` — 3 modos de terror (clássico, Ultron robô e ameaça de ficção), voz com falhas e ele fala sozinho a cada 3 minutos (só staff) | 👀 `!vigia on|off|status` — verifica canais/cargos/permissões a cada 5 min (só staff) | 💾 `!backup [nome]` ou `/backup nome:` — backup com nome de todos os chats/cargos/mensagens em canal privado e na área ADM do site, `!restaurar_backup confirmar` recria o que faltar (só staff) | 🛡️ `!antiraid on|off` — anti-raid e spam (só staff)\n"        "🧠 Aprendizado: ela aprende com o que ensinam (`aprende que...`, `me chama de...`) e usa depois — liga/desliga no painel `!setup` (botão 🧠 Aprendizado) ou com `!aprendizado on|off` | `!aprendizados` lista | `!esquecer_aprendizado <n>` apaga\n"
         "Todos os comandos também funcionam com `/` 🙂\n"        "`!proibir <coisa>` — salva uma regra do que ela NÃO pode fazer (só staff)\n"        "`!bloquear @player` — a IA para de falar com esse player (só staff)\n"
         "`!desbloquear @player` — volta a falar | `!bloqueados` — lista os bloqueados\n"
 
@@ -7576,7 +7576,7 @@ WIKI_CATEGORIAS = [
         {"nome": "modo", "uso": "!modo audio|mensagem", "desc": "A IA responde falando (áudio) ou escrevendo (mensagem)", "quem": "Staff", "slash": True},
         {"nome": "terror", "uso": "!terror classico|ultron|ameaca|off|agora", "desc": "3 modos de terror: clássico, Ultron (robô) e ameaça (ficção); voz com falhas e fala sozinho a cada 3 minutos", "quem": "Staff", "slash": True},
         {"nome": "vigia", "uso": "!vigia on|off|status", "desc": "Verifica canais, cargos e permissões e avisa problema", "quem": "Staff", "slash": True},
-        {"nome": "backup", "uso": "!backup", "desc": "Backup de todos os chats, cargos e últimas 100 mensagens de cada chat, salvo em canal privado", "quem": "Staff", "slash": True},
+        {"nome": "backup", "uso": "!backup [nome] ou /backup nome:", "desc": "Backup com nome de todos os chats, cargos e últimas 100 mensagens de cada chat, salvo em canal privado e na área ADM do site", "quem": "Staff", "slash": True},
         {"nome": "restaurar_backup", "uso": "!restaurar_backup confirmar", "desc": "Recria categorias, cargos e canais que faltam do último backup (não apaga nada)", "quem": "Staff", "slash": True},
         {"nome": "backups", "uso": "!backups", "desc": "Lista os backups salvos do primeiro pro último; volta com !restaurar_backup primeiro confirmar ou falando volta pro primeiro backup", "quem": "Staff", "slash": False},
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
@@ -10502,6 +10502,23 @@ def _overwrites_json(canal):
     return saida
 
 
+def _agora_br():
+    """Agora em America/Sao_Paulo (Railway roda em UTC; sem isso a hora
+    do backup saia 3h adiantada no nome/lista)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Sao_Paulo"))
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=-3)))
+
+
+def _fmt_br(quando_iso):
+    try:
+        return datetime.fromisoformat(str(quando_iso)).astimezone(_agora_br().tzinfo).strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return str(quando_iso or "")[:16]
+
+
 async def _dados_backup(guild, autor_nome, limite_msgs=100):
     """Estrutura completa + últimas mensagens de cada chat de texto."""
     canais = []
@@ -10538,7 +10555,7 @@ async def _dados_backup(guild, autor_nome, limite_msgs=100):
         "membros": len(c.members),
     } for c in sorted(guild.roles, key=lambda c: c.position)]
     return {
-        "versao": 1, "quando": datetime.now().isoformat(), "autor": autor_nome,
+        "versao": 1, "quando": _agora_br().isoformat(), "autor": autor_nome,
         "servidor": {"id": guild.id, "nome": guild.name, "membros": guild.member_count},
         "categorias": [c.name for c in sorted(guild.categories, key=lambda c: c.position)],
         "canais": canais, "cargos": cargos,
@@ -10549,7 +10566,7 @@ def _nome_backup_padrao(guild, nome=None):
     nome = re.sub(r"\s+", " ", str(nome or "")).strip()[:80]
     if nome:
         return nome
-    return f"{guild.name} — {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    return f"{guild.name} — {_agora_br().strftime('%d/%m/%Y %H:%M')}"
 
 
 def _backup_http(metodo, caminho, dados=None, bruto=None):
@@ -10576,6 +10593,7 @@ def _enviar_backup_site(dados, texto, nome):
     bruto = gzip.compress(texto.encode("utf-8"), compresslevel=6)
     meta = {
         "nome": nome, "autor": dados.get("autor"), "tamanho": len(bruto),
+        "criadoEm": int(datetime.fromisoformat(dados["quando"]).timestamp() * 1000) if dados.get("quando") else None,
         "tamanhoOriginal": len(texto.encode("utf-8")),
         "sha256": hashlib.sha256(bruto).hexdigest(),
         "servidorId": str((dados.get("servidor") or {}).get("id") or ""),
@@ -10599,9 +10617,9 @@ async def _fazer_backup(guild, autor_nome, nome=None):
         dados["nome"] = nome
         texto = json.dumps(dados, ensure_ascii=False)
         canal = await _canal_backup(guild)
-        nome_arquivo = f"backup-{datetime.now().strftime('%Y%m%d-%H%M')}.json"
+        nome_arquivo = f"backup-{_agora_br().strftime('%Y%m%d-%H%M')}.json"
         await canal.send(
-            f"{MARCADOR_BACKUP} {dados['quando']} por {autor_nome} — "
+            f"{MARCADOR_BACKUP} **{nome}** · {_fmt_br(dados['quando'])} (horário de Brasília) por {autor_nome} — "
             f"{len(dados['canais'])} canais, {len(dados['cargos'])} cargos, "
             f"{sum(len(c['mensagens']) for c in dados['canais'])} mensagens salvas.",
             file=discord.File(io.BytesIO(texto.encode("utf-8")), filename=nome_arquivo),
@@ -10627,7 +10645,7 @@ async def _fazer_backup(guild, autor_nome, nome=None):
         except Exception:
             site_ok = False
             print("Backup: nao subiu pra area ADM do site.")
-        return (f"💾 Backup feito: **{len(dados['canais'])} canais**, **{len(dados['cargos'])} cargos** e "
+        return (f"💾 Backup **{nome}** feito em {_fmt_br(dados['quando'])} (horário de Brasília): **{len(dados['canais'])} canais**, **{len(dados['cargos'])} cargos** e "
                 f"**{sum(len(c['mensagens']) for c in dados['canais'])} mensagens** salvas no canal privado #{CANAL_BACKUP_NOME}"
                 + (" e na **área de backups do site/app (só ADM)**, com nome pra selecionar lá. "
                    if site_ok else ". ⚠️ Não consegui mandar pra área de backups do site agora. ")
@@ -10683,7 +10701,7 @@ async def _restaurar_backup(guild, qual="ultimo"):
     dados, numero, total = await _backup_escolhido(guild, qual)
     if not dados:
         return "Não achei nenhum backup. Faz um com `!backup` primeiro."
-    return await _restaurar_backup_dados(guild, dados, f"{numero} de {total}")
+    return await _restaurar_backup_dados(guild, dados, dados.get("nome") or f"{numero} de {total}")
 
 
 async def _restaurar_backup_dados(guild, dados, rotulo="selecionado"):
@@ -10775,7 +10793,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado"):
                 await asyncio.sleep(0.4)
             except Exception as erro:
                 print(f"Voltar cargo {item.get('nome')}: {erro}")
-    return (f"↩️ Voltei pro backup **{rotulo}** ({str(dados.get('quando', ''))[:16]}): "
+    return (f"↩️ Voltei pro backup **{rotulo}** ({_fmt_br(dados.get('quando', ''))}): "
             f"{chats_voltados} chat(s) e {cargos_voltados} cargo(s) restaurados, "
             f"recriei {criados['categorias']} categoria(s), {criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam. "
             "Nada foi apagado. As mensagens ficam no arquivo JSON do backup.")
@@ -12961,9 +12979,10 @@ async def slash_terror(interaction: discord.Interaction, estado: Literal["classi
 async def slash_vigia(interaction: discord.Interaction, estado: Literal["on", "off", "status"] | None = None):
     await _executar_comando_slash(interaction, "vigia", estado=estado or "")
 
-@bot.tree.command(name="backup", description="Backup de todos os chats, cargos e mensagens")
-async def slash_backup(interaction: discord.Interaction):
-    await _executar_comando_slash(interaction, "backup")
+@bot.tree.command(name="backup", description="Backup de todos os chats, cargos e mensagens (com nome)")
+@discord.app_commands.describe(nome="Nome do backup (ex.: antes do evento). Vazio = servidor + data/hora de Brasília")
+async def slash_backup(interaction: discord.Interaction, nome: str = ""):
+    await _executar_comando_slash(interaction, "backup", nome=(nome or "")[:80])
 
 @bot.tree.command(name="restaurar_backup", description="Recria o que faltar do ultimo backup")
 @discord.app_commands.describe(confirmar="Escreve confirmar")
