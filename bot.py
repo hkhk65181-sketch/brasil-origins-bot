@@ -8299,7 +8299,8 @@ async def esquecer(ctx, numero: int = 0):
         return
     removida = memorias.pop(numero - 1)
     salvar_json(ARQUIVO_MEMORIAS, memorias)
-    await ctx.send(f"Esqueci a memória #{numero} ✅\n> {removida.get('texto', '')}")
+    texto_removido = removida.get("texto", "") if isinstance(removida, dict) else str(removida)
+    await ctx.send(f"Esqueci a memória #{numero} ✅\n> {texto_removido}")
 
 
 @bot.command(name="setup")
