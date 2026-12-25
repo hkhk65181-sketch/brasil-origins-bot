@@ -11338,10 +11338,39 @@ async def proibir_cmd(ctx, *, texto: str = ""):
 async def regras_cmd(ctx):
     """!regras_bot — lista as proibições salvas."""
     if not lista_regras:
-        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
+        embed_vazio = discord.Embed(
+            title="🚫 Regras do Bot",
+            description="Não tem nenhuma regra salva no momento.\nUsa `!proibir <coisa>` para criar uma nova proibição.",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed_vazio)
         return
-    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
-    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
+
+    embed = discord.Embed(
+        title="🚫 Regras — Coisas que eu NÃO posso fazer",
+        description=f"Lista de proibições e diretrizes ativas (**{len(lista_regras)}** salvas):",
+        color=discord.Color.red()
+    )
+    if ctx.guild and ctx.guild.icon:
+        embed.set_thumbnail(url=ctx.guild.icon.url)
+
+    for i, r in enumerate(lista_regras[:25], 1):
+        texto = r.get("texto", "").strip()
+        autor = r.get("autor", "?")
+        quando = r.get("quando", "")
+        detalhe = f"👤 **Autor:** {autor}" + (f" | 🕒 {quando}" if quando else "")
+        embed.add_field(
+            name=f"#{i} — {texto[:240]}",
+            value=detalhe,
+            inline=False
+        )
+
+    if len(lista_regras) > 25:
+        embed.set_footer(text=f"Exibindo 25 de {len(lista_regras)} regras salvas • Use !esquecer_regra <número> para remover.")
+    else:
+        embed.set_footer(text="Use !proibir para adicionar ou !esquecer_regra <número> para remover.")
+
+    await ctx.send(embed=embed)
 
 
 @bot.command(name="esquecer_regra")
