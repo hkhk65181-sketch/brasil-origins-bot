@@ -10577,7 +10577,18 @@ async def bloqueados_cmd(ctx):
     if not bloqueados:
         await ctx.send("Ninguém tá bloqueado.")
         return
-    linhas = [f"**{i + 1}.** {b.get('nome', b.get('id'))} (por {b.get('por', '?')})" for i, b in enumerate(bloqueados)]
+    linhas = []
+    for i, b in enumerate(bloqueados, 1):
+        if isinstance(b, dict):
+            nome = b.get("nome") or b.get("id") or "?"
+            por = b.get("por") or "?"
+        else:
+            nome = str(b or "?")
+            por = "?"
+        linhas.append(f"**{i}.** {nome} (por {por})")
+    if not linhas:
+        await ctx.send("Ninguém tá bloqueado.")
+        return
     await _enviar_em_partes(ctx.send, "🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
 
 
