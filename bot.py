@@ -2518,11 +2518,11 @@ def _pediu_download_app(texto):
 
 def _texto_ip_servidor():
     return (
-        f"🌐 **IP e Porta do Brasil Origins**\n"
-        f"• **IP / Endereço:** `{SERVIDOR_IP}`\n"
-        f"• **Porta:** `{SERVIDOR_PORTA}`\n"
-        f"• **Site oficial:** {SITE}\n"
-        "Entra lá e bom jogo! 🙂"
+        "🎮 **Brasil Origins — Conexão ao Servidor**\n\n"
+        f"📍 **IP / Endereço:** `{SERVIDOR_IP}`\n"
+        f"🔌 **Porta:** `{SERVIDOR_PORTA}`\n"
+        f"🌐 **Site Oficial:** {SITE}\n\n"
+        "💡 *Copie o IP e a Porta acima para adicionar o servidor no Minecraft Bedrock.* Bom jogo! 🙂"
     )
 
 
