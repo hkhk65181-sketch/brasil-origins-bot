@@ -4023,10 +4023,155 @@ def config_ticket():
     if not isinstance(cfg, dict):
         cfg = {}
     cfg.setdefault("categoria", "Tickets")
+    cfg.setdefault("categoria_id", None)
     cfg.setdefault("cargo_suporte_id", None)
     cfg.setdefault("canal_painel_id", None)
+    cfg.setdefault("canal_log_id", None)
     cfg.setdefault("modo", "canal")  # canal ou topico
+    cfg.setdefault("tipos_ativos", list(TIPOS_TICKET))
+    cfg.setdefault("painel_titulo", "")
+    cfg.setdefault("painel_descricao", "")
+    cfg.setdefault("mensagem_abertura", "")
+    cfg.setdefault("formulario", False)
+    cfg.setdefault("perguntas", ["Qual seu nick no Minecraft?"])
+    cfg.setdefault("continuidade", False)
+    cfg.setdefault("transcript", True)
+    cfg.setdefault("transcript_dm", True)
+    cfg.setdefault("log_abertura", True)
+    cfg.setdefault("log_fechamento", True)
+    parceria = cfg.get("parceria")
+    if not isinstance(parceria, dict):
+        parceria = {}
+    parceria.setdefault("ativo", True)
+    parceria.setdefault("min_membros", 50)
+    parceria.setdefault("canal_id", None)       # aviso/painel de parceria
+    parceria.setdefault("cargo_id", None)       # ve/pinga ticket de parceria
+    parceria.setdefault("perguntas", [
+        "Qual é o nome do seu servidor?",
+        "Quantos membros ele tem?",
+        "O que você oferece na parceria? Manda também o convite do seu servidor (discord.gg/...) 🙂",
+    ])
+    parceria.setdefault("mensagem_aceita", "")
+    parceria.setdefault("mensagem_recusada", "")
+    cfg["parceria"] = parceria
+    config["ticket"] = cfg
     return cfg
+
+
+def _cfg_parceria(cfg=None):
+    return config_ticket()["parceria"] if cfg is None else (cfg.get("parceria") or {})
+
+
+def _min_membros_parceria():
+    try:
+        return max(0, min(1000000, int(_cfg_parceria().get("min_membros", 50))))
+    except Exception:
+        return 50
+
+
+def _tipos_ticket_ativos(cfg=None):
+    cfg = cfg or config_ticket()
+    ativos = [t for t in (cfg.get("tipos_ativos") or []) if t in TIPOS_TICKET]
+    if not _cfg_parceria(cfg).get("ativo", True):
+        ativos = [t for t in ativos if t != "parceria"]
+    return ativos or ["outros"]
+
+
+def _pode_configurar_ticket(usuario, guild):
+    """Setup ticket/parceria: SO dono (pessoal/guild) ou Administrador."""
+    try:
+        if usuario is None:
+            return False
+        if usuario.id == DONO_PESSOAL_ID:
+            return True
+        if guild is not None and usuario.id == guild.owner_id:
+            return True
+        membro = usuario
+        if guild is not None and getattr(usuario, "guild", None) is None:
+            try:
+                membro = guild.get_member(usuario.id) or usuario
+            except Exception:
+                membro = usuario
+        return bool(getattr(getattr(membro, "guild_permissions", None), "administrator", False))
+    except Exception:
+        return False
+
+
+def _guild_setup_ticket(interaction=None):
+    guild = getattr(interaction, "guild", None) if interaction is not None else None
+    if guild is not None:
+        return guild
+    gid = config_ticket().get("setup_guild_id")
+    return (bot.get_guild(gid) if gid else None) or bot.get_guild(GUILD_OFICIAL_ID)
+
+
+async def _checar_setup_ticket(interaction):
+    guild = _guild_setup_ticket(interaction)
+    if _pode_configurar_ticket(interaction.user, guild):
+        return True
+    try:
+        await interaction.response.send_message(
+            "Só o dono ou Administrador pode configurar ticket/parceria 🙂", ephemeral=True)
+    except Exception:
+        pass
+    return False
+
+
+def _resumo_setup_ticket(guild):
+    cfg = config_ticket(); par = _cfg_parceria(cfg)
+    def canal(cid):
+        c = guild.get_channel(cid) if guild and cid else None
+        return c.mention if c else "não escolhido"
+    def cargo(cid):
+        c = guild.get_role(cid) if guild and cid else None
+        return c.mention if c else "não escolhido"
+    cat = guild.get_channel(cfg.get("categoria_id")) if guild and cfg.get("categoria_id") else None
+    perguntas = par.get("perguntas") or []
+    return (
+        "🎫 **Setup ticket** (só dono/ADM vê isto)\n"
+        f"• Modo: **{'tópico' if cfg.get('modo') == 'topico' else 'canal'}** · Categoria: **{cat.name if cat else cfg.get('categoria', 'Tickets')}**\n"
+        f"• Canal do painel: {canal(cfg.get('canal_painel_id'))} · Cargo suporte: {cargo(cfg.get('cargo_suporte_id'))}\n"
+        f"• Tipos ativos: {', '.join(TIPOS_TICKET[t] for t in _tipos_ticket_ativos(cfg))}\n"
+        f"• Formulário: **{'ligado' if cfg.get('formulario') else 'desligado'}** ({len(cfg.get('perguntas') or [])} pergunta(s)) · Continuidade: **{'ligada' if cfg.get('continuidade') else 'desligada'}**\n"
+        f"• Transcript: **{'ligado' if cfg.get('transcript', True) else 'desligado'}** · DM: **{'ligado' if cfg.get('transcript_dm', True) else 'desligado'}** · Log: {canal(cfg.get('canal_log_id'))} "
+        f"(abertura {'on' if cfg.get('log_abertura', True) else 'off'}/fechamento {'on' if cfg.get('log_fechamento', True) else 'off'})\n\n"
+        "🤝 **Parceria**\n"
+        f"• Ativa: **{'sim' if par.get('ativo', True) else 'não'}** · Mínimo: **{_min_membros_parceria()} membros**\n"
+        f"• Canal aviso/painel: {canal(par.get('canal_id'))} · Cargo parceria: {cargo(par.get('cargo_id'))}\n"
+        f"• Perguntas: {' | '.join(str(x) for x in perguntas[:3])}"
+    )
+
+
+def _embed_setup_ticket(secao="ticket"):
+    return discord.Embed(
+        title="🎫 Setup de tickets e parceria" if secao != "parceria" else "🤝 Setup de parceria e tickets",
+        description=(
+            "Painel de configuração — **só o dono ou Administrador** consegue usar.\n"
+            "Nenhuma configuração aparece aqui: status e escolhas são só pra quem clica (privado).\n\n"
+            "📺 canais/cargos/categoria · 🎫 tipos/mensagens · 🧾 transcript/log · 🤝 parceria"
+        ),
+        color=discord.Color.purple(),
+    )
+
+
+async def postar_setup_ticket(canal, guild=None, secao="ticket"):
+    if guild is not None:
+        cfg = config_ticket(); cfg["setup_guild_id"] = guild.id; salvar_config_ticket(cfg)
+    return await canal.send(embed=_embed_setup_ticket(secao), view=ConfigurarTicketView(guild))
+
+
+def _pediu_setup_ticket(texto):
+    """'abrir setup ticket', 'abre setup de parceria', 'configurar ticket'."""
+    t = _normalizar_texto(re.sub(r"<@!?\d+>", " ", texto or "")).strip(" .!?")
+    if not t or t.startswith("como ") or t.endswith("?"):
+        return None
+    if re.fullmatch(r"(setup|configurar|configura|configuracao)\s+(de\s+)?(ticket|tickets|parceria|parcerias)", t):
+        return "parceria" if "parceria" in t else "ticket"
+    if re.search(r"\b(abre|abrir|mostra|mostrar|manda|mandar|configura|configurar|mexe|mexer)\b.*\b(setup|configuracao|painel)\b.*\b(ticket|tickets|parceria|parcerias)\b", t):
+        return "parceria" if re.search(r"\bparcerias?\b", t) and not re.search(r"\btickets?\b", t) else "ticket"
+    if re.search(r"\b(setup|configuracao)\b.*\b(ticket|tickets|parceria|parcerias)\b", t) and re.search(r"\b(abre|abrir|mostra|manda|configura|configurar)\b", t):
+        return "parceria" if "parceria" in t and "ticket" not in t else "ticket"
+    return None
 
 
 def salvar_config_ticket(cfg):
@@ -4130,7 +4275,7 @@ def _salvar_parceria(canal_id, estado):
 
 async def processar_parceria_ticket(message):
     """Conversa da parceria dentro do ticket: pergunta nome, membros e oferta,
-    e só aceita se tiver nome, oferta e no mínimo 50 membros.
+    e só aceita se tiver nome, oferta e o mínimo de membros configurado.
     Retorna True quando respondeu (a IA não precisa falar)."""
     canal = message.channel
     autor_id = _autor_ticket_id(canal)
@@ -4140,6 +4285,11 @@ async def processar_parceria_ticket(message):
     if not isinstance(estado, dict):
         estado = {}
     texto = message.content.strip()
+    _par = _cfg_parceria()
+    _perguntas_par = [str(x) for x in (_par.get("perguntas") or []) if str(x).strip()]
+    while len(_perguntas_par) < 3:
+        _perguntas_par.append(["Qual é o nome do seu servidor?", "Quantos membros ele tem?",
+                               "O que você oferece na parceria?"][len(_perguntas_par)])
     if estado.get("decidido"):
         return False  # já decidido: deixa a IA/staff conversarem
 
@@ -4153,43 +4303,43 @@ async def processar_parceria_ticket(message):
     if etapa == 0:
         # Saudação ou pergunta não é nome de servidor: pergunta o nome de novo.
         if texto.strip().lower() in SAUDACOES or texto.strip().endswith("?"):
-            await canal.send("Oi! 🙂 Qual é o nome do seu servidor?")
+            await canal.send(f"Oi! 🙂 {_perguntas_par[0]}")
             return True
         # Primeira resposta: nome do servidor (e já aproveita o nº de membros, se mandou junto)
         estado["nome"] = texto[:80]
         n = _numero_membros(texto)
         if n is not None:
             estado["membros"] = n
-            etapa = 2 if n >= MIN_MEMBROS_PARCERIA else 1
+            etapa = 2 if n >= _min_membros_parceria() else 1
         else:
             etapa = 1
-        if etapa == 1 and n is not None and n < MIN_MEMBROS_PARCERIA:
+        if etapa == 1 and n is not None and n < _min_membros_parceria():
             estado["decidido"] = True
             estado["aceito"] = False
             _salvar_parceria(canal.id, estado)
-            _auditar(f"Parceria recusada: {estado['nome']} ({n} membros, mínimo 50)")
-            await canal.send(
+            _auditar(f"Parceria recusada: {estado['nome']} ({n} membros, mínimo {_min_membros_parceria()})")
+            _msg_rec = str(_par.get("mensagem_recusada") or "").strip()
+            await canal.send(_msg_rec.replace("{servidor}", str(estado['nome'])).replace("{membros}", str(n)).replace("{minimo}", str(_min_membros_parceria()))[:1900] if _msg_rec else (
                 f"❌ **Parceria recusada.** O servidor **{estado['nome']}** tem só "
                 f"**{n} membros** — pra fazer parceria com o Brasil Origins precisa "
-                f"de no mínimo **{MIN_MEMBROS_PARCERIA} membros**. Quando crescer, "
+                f"de no mínimo **{_min_membros_parceria()} membros**. Quando crescer, "
                 "abre outro ticket que a gente vê de novo 🙂"
-            )
+            ))
             return True
         estado["etapa"] = etapa
         _salvar_parceria(canal.id, estado)
         if etapa == 1:
-            await canal.send(f"Beleza, servidor **{estado['nome']}** anotado ✅ Quantos membros ele tem?")
+            await canal.send(f"Beleza, servidor **{estado['nome']}** anotado ✅ {_perguntas_par[1]}")
         else:
             await canal.send(
-                f"Beleza, servidor **{estado['nome']}** com **{n} membros** ✅ "
-                "O que você oferece na parceria? Manda também o convite do seu servidor (discord.gg/...) 🙂"
+                f"Beleza, servidor **{estado['nome']}** com **{n} membros** ✅ " + _perguntas_par[2]
             )
         return True
 
     if etapa == 1:
         if texto.strip().lower() in ("recomeçar", "recomecar", "começar de novo", "cancelar"):
             _salvar_parceria(canal.id, {})
-            await canal.send("Beleza, vamos recomeçar 🙂 Qual é o nome do seu servidor?")
+            await canal.send(f"Beleza, vamos recomeçar 🙂 {_perguntas_par[0]}")
             return True
         n = _numero_membros(texto)
         if n is None:
@@ -4199,22 +4349,22 @@ async def processar_parceria_ticket(message):
             )
             return True
         estado["membros"] = n
-        if n < MIN_MEMBROS_PARCERIA:
+        if n < _min_membros_parceria():
             estado["decidido"] = True
             estado["aceito"] = False
             _salvar_parceria(canal.id, estado)
-            await canal.send(
+            _msg_rec = str(_par.get("mensagem_recusada") or "").strip()
+            await canal.send(_msg_rec.replace("{servidor}", str(estado.get('nome', 'seu servidor'))).replace("{membros}", str(n)).replace("{minimo}", str(_min_membros_parceria()))[:1900] if _msg_rec else (
                 f"❌ **Parceria recusada.** O servidor **{estado.get('nome', 'seu servidor')}** tem só "
                 f"**{n} membros** — pra fazer parceria com o Brasil Origins precisa "
-                f"de no mínimo **{MIN_MEMBROS_PARCERIA} membros**. Quando crescer, "
+                f"de no mínimo **{_min_membros_parceria()} membros**. Quando crescer, "
                 "abre outro ticket que a gente vê de novo 🙂"
-            )
+            ))
             return True
         estado["etapa"] = 2
         _salvar_parceria(canal.id, estado)
         await canal.send(
-            f"✅ **{n} membros** — passou no mínimo de {MIN_MEMBROS_PARCERIA}! "
-            "O que você oferece na parceria? Manda também o convite do seu servidor (discord.gg/...) 🙂"
+            f"✅ **{n} membros** — passou no mínimo de {_min_membros_parceria()}! " + _perguntas_par[2]
         )
         return True
 
@@ -4225,16 +4375,32 @@ async def processar_parceria_ticket(message):
     _salvar_parceria(canal.id, estado)
     _auditar(f"Parceria aceita: {estado.get('nome')} ({estado.get('membros')} membros)")
     cfg = config_ticket()
-    cargo = ""
-    if cfg.get("cargo_suporte_id"):
-        cargo = f" <@&{cfg['cargo_suporte_id']}>"
-    await canal.send(
-        f"✅ **Parceria aceita!**\n"
-        f"**Servidor:** {estado.get('nome')}\n"
-        f"**Membros:** {estado.get('membros')}\n"
-        f"**Oferece:** {estado.get('oferta')}\n\n"
-        f"A staff já foi avisada e vai combinar os detalhes com você 🙂{cargo}"
-    )
+    cargo_id = _par.get("cargo_id") or cfg.get("cargo_suporte_id")
+    cargo = f" <@&{cargo_id}>" if cargo_id else ""
+    _msg_aceita = str(_par.get("mensagem_aceita") or "").strip()
+    if _msg_aceita:
+        texto_aceita = (_msg_aceita.replace("{servidor}", str(estado.get('nome')))
+                        .replace("{membros}", str(estado.get('membros')))
+                        .replace("{oferta}", str(estado.get('oferta')))
+                        .replace("{user}", message.author.mention))[:1900]
+    else:
+        texto_aceita = (
+            f"✅ **Parceria aceita!**\n"
+            f"**Servidor:** {estado.get('nome')}\n"
+            f"**Membros:** {estado.get('membros')}\n"
+            f"**Oferece:** {estado.get('oferta')}\n\n"
+            f"A staff já foi avisada e vai combinar os detalhes com você 🙂{cargo}"
+        )
+    await canal.send(texto_aceita, allowed_mentions=discord.AllowedMentions(
+        everyone=False, roles=bool(cargo_id), users=True))
+    canal_aviso = canal.guild.get_channel(_par.get("canal_id")) if _par.get("canal_id") else None
+    if canal_aviso is not None and canal_aviso.id != canal.id:
+        try:
+            await canal_aviso.send(
+                f"🤝 Parceria aceita: **{estado.get('nome')}** ({estado.get('membros')} membros) — {canal.mention}{cargo}",
+                allowed_mentions=discord.AllowedMentions(everyone=False, roles=bool(cargo_id), users=False))
+        except Exception:
+            pass
     return True
 
 
@@ -4271,6 +4437,11 @@ def _texto_stats_ticket():
 
 
 def _canal_log_tickets(guild):
+    cfg = config_ticket()
+    if cfg.get("canal_log_id"):
+        canal = guild.get_channel(cfg["canal_log_id"])
+        if canal is not None:
+            return canal
     for canal in guild.text_channels:
         nome = _normalizar_texto(canal.name)
         if "log-ticket" in nome or "logs-ticket" in nome or nome.endswith("log tickets"):
@@ -4278,7 +4449,12 @@ def _canal_log_tickets(guild):
     return None
 
 
-async def _log_ticket(guild, texto, arquivo=None):
+async def _log_ticket(guild, texto, arquivo=None, evento=None):
+    cfg = config_ticket()
+    if evento == "abertura" and not cfg.get("log_abertura", True):
+        return
+    if evento == "fechamento" and not cfg.get("log_fechamento", True):
+        return
     canal = _canal_log_tickets(guild)
     if canal is None:
         return
@@ -4294,7 +4470,10 @@ async def _log_ticket(guild, texto, arquivo=None):
 async def _fechar_ticket(canal, usuario):
     """Fecha salvando transcript no #log-tickets (estilo sistema de ticket completo)."""
     _auditar(f"Ticket {canal.name} fechado por {usuario.display_name}")
+    cfg_transcript = config_ticket()
     try:
+        if not cfg_transcript.get("transcript", True):
+            raise ValueError("transcript desligado")
         linhas = []
         async for msg in canal.history(limit=100, oldest_first=True):
             quando = msg.created_at.strftime("%d/%m %H:%M")
@@ -4302,7 +4481,7 @@ async def _fechar_ticket(canal, usuario):
         transcript = discord.File(io.BytesIO("\n".join(linhas).encode("utf-8")), filename=f"{canal.name}.txt")
     except Exception:
         transcript = None
-    await _log_ticket(canal.guild, f"🔒 Ticket **{canal.name}** fechado por {usuario.mention}", transcript)
+    await _log_ticket(canal.guild, f"🔒 Ticket **{canal.name}** fechado por {usuario.mention}", transcript, evento="fechamento")
     autor_id = _autor_ticket_id(canal)
     cfg = config_ticket()
     for registro in reversed(cfg.get("stats") or []):
@@ -4318,11 +4497,14 @@ async def _fechar_ticket(canal, usuario):
         autor = canal.guild.get_member(autor_id)
         if autor is not None:
             try:
-                linhas_dm = []
-                async for msg in canal.history(limit=100, oldest_first=True):
-                    linhas_dm.append(f"[{msg.created_at.strftime('%d/%m %H:%M')}] {msg.author.display_name}: {msg.content}")
-                arquivo_dm = discord.File(io.BytesIO("\n".join(linhas_dm).encode("utf-8")), filename=f"{canal.name}.txt")
-                await autor.send("Seu ticket foi fechado 👋 Segue o transcript. Como foi o atendimento?", file=arquivo_dm, view=AvaliacaoView())
+                if cfg_transcript.get("transcript", True) and cfg_transcript.get("transcript_dm", True):
+                    linhas_dm = []
+                    async for msg in canal.history(limit=100, oldest_first=True):
+                        linhas_dm.append(f"[{msg.created_at.strftime('%d/%m %H:%M')}] {msg.author.display_name}: {msg.content}")
+                    arquivo_dm = discord.File(io.BytesIO("\n".join(linhas_dm).encode("utf-8")), filename=f"{canal.name}.txt")
+                    await autor.send("Seu ticket foi fechado 👋 Segue o transcript. Como foi o atendimento?", file=arquivo_dm, view=AvaliacaoView())
+                else:
+                    await autor.send("Seu ticket foi fechado 👋 Como foi o atendimento?", view=AvaliacaoView())
             except Exception:
                 pass
     await asyncio.sleep(5)
@@ -4338,6 +4520,8 @@ async def _fechar_ticket(canal, usuario):
 async def criar_ticket(guild, membro, tipo, motivo=""):
     """Cria um canal privado de ticket para o membro."""
     motivo = (motivo or "").strip()[:300]
+    if tipo not in _tipos_ticket_ativos():
+        raise ValueError("Esse tipo de ticket está desativado no momento 🙂")
     abertos = [c for c in guild.text_channels if _eh_ticket_reconhecido(c) and _autor_ticket_id(c) == membro.id]
     if len(abertos) >= 3:
         raise ValueError("Você já tem 3 tickets abertos. Fecha um deles antes de abrir outro 🙂")
@@ -4348,9 +4532,13 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
     cfg = config_ticket()
     if cfg.get("modo") == "topico":
         return await _criar_ticket_topico(guild, membro, tipo, motivo, cfg)
-    categoria = discord.utils.get(guild.categories, name=cfg.get("categoria", "Tickets"))
+    categoria = guild.get_channel(cfg.get("categoria_id")) if cfg.get("categoria_id") else None
+    if not isinstance(categoria, discord.CategoryChannel):
+        categoria = discord.utils.get(guild.categories, name=cfg.get("categoria", "Tickets"))
     if not categoria:
         categoria = await guild.create_category(cfg.get("categoria", "Tickets"))
+        cfg["categoria_id"] = categoria.id
+        salvar_config_ticket(cfg)
     overwrites = {
         guild.default_role: discord.PermissionOverwrite(read_messages=False),
         membro: discord.PermissionOverwrite(read_messages=True, send_messages=True),
@@ -4361,6 +4549,10 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
         cargo_suporte = guild.get_role(cfg["cargo_suporte_id"])
         if cargo_suporte:
             overwrites[cargo_suporte] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+    if tipo == "parceria" and _cfg_parceria(cfg).get("cargo_id"):
+        cargo_parceria = guild.get_role(_cfg_parceria(cfg)["cargo_id"])
+        if cargo_parceria:
+            overwrites[cargo_parceria] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
     numero = int(cfg.get("contador") or 0) + 1
     cfg["contador"] = numero
     salvar_config_ticket(cfg)
@@ -4371,23 +4563,33 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
         nome, category=categoria, overwrites=overwrites, topic=topico,
     )
     rotulo = TIPOS_TICKET.get(tipo, tipo)
-    embed = discord.Embed(
-        title=f"🎫 Ticket aberto — {rotulo}",
-        description=(
+    _abertura = str(cfg.get("mensagem_abertura") or "").strip()
+    if _abertura:
+        descricao_abertura = (_abertura.replace("{user}", membro.mention)
+                              .replace("{tipo}", rotulo)
+                              .replace("{motivo}", motivo or "não informado")
+                              .replace("{minimo}", str(_min_membros_parceria())))[:3500]
+        descricao_abertura += f"\n\n**Tipo:** {rotulo}\n**Motivo:** {motivo or 'não informado'}"
+    else:
+        descricao_abertura = (
             f"Oi {membro.mention}! Conta pra gente o que você precisa 🙂\n"
             f"**Tipo:** {rotulo}\n"
             f"**Motivo:** {motivo or 'não informado'}\n\n"
             "Eu vou conversando com você aqui e a staff também vê tudo. "
-            "Se for parceria, me conta o nome do seu servidor, quantos "
-            "membros tem e o que você oferece. Pra parceria ser aceita "
-            "precisa ter **no mínimo 50 membros** no servidor."
-        ),
+            + (f"Se for parceria, me conta o nome do seu servidor, quantos "
+               f"membros tem e o que você oferece. Pra parceria ser aceita "
+               f"precisa ter **no mínimo {_min_membros_parceria()} membros** no servidor."
+               if tipo == "parceria" else "")
+        )
+    embed = discord.Embed(
+        title=f"🎫 Ticket aberto — {rotulo}",
+        description=descricao_abertura,
         color=discord.Color.green(),
     )
     await canal.send(embed=embed, view=FecharTicketView())
     _auditar(f"Ticket {tipo} aberto por {membro.display_name} ({membro.id})")
     _registrar_ticket(numero, tipo, membro.id)
-    await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}) aberto por {membro.mention}: {canal.mention}")
+    await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}) aberto por {membro.mention}: {canal.mention}", evento="abertura")
     return canal
 
 
@@ -4426,7 +4628,8 @@ async def _criar_ticket_topico(guild, membro, tipo, motivo, cfg):
         await thread.add_user(membro)
     except Exception:
         pass
-    cargo = guild.get_role(cfg["cargo_suporte_id"]) if cfg.get("cargo_suporte_id") else None
+    _cargo_thread_id = (_cfg_parceria(cfg).get("cargo_id") if tipo == "parceria" else None) or cfg.get("cargo_suporte_id")
+    cargo = guild.get_role(_cargo_thread_id) if _cargo_thread_id else None
     embed = discord.Embed(
         title=f"🎫 Ticket #{numero} — {rotulo}",
         description=(f"Oi {membro.mention}! Conta pra gente o que você precisa 🙂\n"
@@ -4437,63 +4640,78 @@ async def _criar_ticket_topico(guild, membro, tipo, motivo, cfg):
     await thread.send(content=(cargo.mention if cargo else None), embed=embed, view=FecharTicketView())
     _auditar(f"Ticket tópico {tipo} aberto por {membro.display_name} ({membro.id})")
     _registrar_ticket(numero, tipo, membro.id)
-    await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}, tópico) aberto por {membro.mention}: {thread.mention}")
+    await _log_ticket(guild, f"🎫 Ticket **#{numero}** ({rotulo}, tópico) aberto por {membro.mention}: {thread.mention}", evento="abertura")
     return thread
 
 
-async def postar_painel_ticket(guild, canal):
+async def postar_painel_ticket(guild, canal, apenas_parceria=False):
     cfg_painel = config_ticket()
+    tipos = ["parceria"] if apenas_parceria else _tipos_ticket_ativos(cfg_painel)
+    descricoes = {
+        "parceria": "quer fazer parceria com o Brasil Origins",
+        "suporte": "problema no servidor, no jogo ou no Discord",
+        "denuncia": "denunciar alguém ou alguma coisa",
+        "sugestoes": "ideia pra melhorar o servidor",
+        "reclamacoes": "reclamação de membro/servidor",
+        "outros": "qualquer outra coisa",
+    }
+    descricao = cfg_painel.get("painel_descricao") or (
+        "Precisa de ajuda? Clica no botão do que você precisa e eu "
+        "abro um canal só pra você com a staff 🙂\n\n"
+        + "\n".join(f"{TIPOS_TICKET[t]} — {descricoes[t]}" for t in tipos)
+    )
     embed = discord.Embed(
         title=cfg_painel.get("painel_titulo") or "🎫 Abrir um ticket — Brasil Origins",
-        description=cfg_painel.get("painel_descricao") or (
-            "Precisa de ajuda? Clica no botão do que você precisa e eu "
-            "abro um canal só pra você com a staff 🙂\n\n"
-            "🤝 **Parceria** — quer fazer parceria com o Brasil Origins\n"
-            "🛠️ **Suporte** — problema no servidor, no jogo ou no Discord\n"
-            "🚨 **Denúncia** — denunciar alguém ou alguma coisa\n"
-            "📞 **Sugestões** — ideia pra melhorar o servidor\n"
-            "📢 **Reclamações** — reclamação de membro/servidor\n"
-            "💬 **Outros** — qualquer outra coisa"
-        ),
+        description=descricao,
         color=discord.Color.blue(),
     )
-    await canal.send(embed=embed, view=PainelTicketView())
+    await canal.send(embed=embed, view=PainelTicketView(tipos=tipos))
 
 
 class TicketSelect(discord.ui.Select):
-    def __init__(self):
+    def __init__(self, tipos=None):
+        tipos = tipos or _tipos_ticket_ativos()
         opcoes = [
-            discord.SelectOption(label=rotulo.split(" ", 1)[-1], value=tipo,
-                                 description=f"Ticket para {rotulo.split(' ', 1)[-1]}",
-                                 emoji=rotulo.split(" ")[0])
-            for tipo, rotulo in TIPOS_TICKET.items()
+            discord.SelectOption(label=TIPOS_TICKET[tipo].split(" ", 1)[-1], value=tipo,
+                                 description=f"Ticket para {TIPOS_TICKET[tipo].split(' ', 1)[-1]}",
+                                 emoji=TIPOS_TICKET[tipo].split(" ")[0])
+            for tipo in tipos if tipo in TIPOS_TICKET
         ]
         super().__init__(placeholder="Escolha uma opção...", options=opcoes, custom_id="ticket_select")
 
     async def callback(self, interaction):
-        await interaction.response.send_modal(MotivoTicketModal(self.values[0]))
+        tipo = self.values[0]
+        if tipo not in _tipos_ticket_ativos():
+            await interaction.response.send_message("Esse tipo de ticket está desativado 🙂", ephemeral=True)
+            return
+        await interaction.response.send_modal(MotivoTicketModal(tipo))
 
 
 class PainelTicketView(discord.ui.View):
-    def __init__(self):
+    """Painel publico; tipos desativados somem dos paineis novos."""
+    def __init__(self, tipos=None):
         super().__init__(timeout=None)
-        self.add_item(TicketSelect())
+        tipos = list(TIPOS_TICKET) if tipos is None else [t for t in tipos if t in TIPOS_TICKET]
+        self.add_item(TicketSelect(tipos))
+        estilos = {"parceria": discord.ButtonStyle.primary, "suporte": discord.ButtonStyle.success,
+                   "denuncia": discord.ButtonStyle.danger}
+        for tipo in tipos:
+            if tipo not in ("parceria", "suporte", "denuncia", "outros"):
+                continue
+            botao = discord.ui.Button(
+                label=TIPOS_TICKET[tipo], style=estilos.get(tipo, discord.ButtonStyle.secondary),
+                custom_id=f"ticket_{tipo}")
+            botao.callback = self._abrir(tipo)
+            self.add_item(botao)
 
-    @discord.ui.button(label="🤝 Parceria", style=discord.ButtonStyle.primary, custom_id="ticket_parceria")
-    async def parceria(self, interaction, button):
-        await interaction.response.send_modal(MotivoTicketModal("parceria"))
+    def _abrir(self, tipo):
+        async def callback(interaction):
+            if tipo not in _tipos_ticket_ativos():
+                await interaction.response.send_message("Esse tipo de ticket está desativado 🙂", ephemeral=True)
+                return
+            await interaction.response.send_modal(MotivoTicketModal(tipo))
+        return callback
 
-    @discord.ui.button(label="🛠️ Suporte", style=discord.ButtonStyle.success, custom_id="ticket_suporte")
-    async def suporte(self, interaction, button):
-        await interaction.response.send_modal(MotivoTicketModal("suporte"))
-
-    @discord.ui.button(label="🚨 Denúncia", style=discord.ButtonStyle.danger, custom_id="ticket_denuncia")
-    async def denuncia(self, interaction, button):
-        await interaction.response.send_modal(MotivoTicketModal("denuncia"))
-
-    @discord.ui.button(label="💬 Outros", style=discord.ButtonStyle.secondary, custom_id="ticket_outros")
-    async def outros(self, interaction, button):
-        await interaction.response.send_modal(MotivoTicketModal("outros"))
 
 
 class MotivoTicketModal(discord.ui.Modal, title="Abrir ticket"):
@@ -4583,226 +4801,468 @@ class FecharTicketView(discord.ui.View):
         await _fechar_ticket(interaction.channel, interaction.user)
 
 
-class ConfigurarTicketView(discord.ui.View):
-    def __init__(self, guild):
-        super().__init__(timeout=180)
-        self.guild = guild
-        self.add_item(ConfigurarTicketCanalSelect(guild))
-        self.add_item(ConfigurarTicketCargoSelect(guild))
+# --- Setup ticket/parceria: painel persistente, so dono/ADM, sem vazar ---
+# O painel postado e generico (sem config); status/escolhas sao ephemeral.
+# Sem slash novo (100/100): !setup_ticket / !setup_parceria / falando normal.
+class _SetupTicketCanalSelect(discord.ui.ChannelSelect):
+    def __init__(self, campo, placeholder, tipos=None):
+        self.campo = campo
+        super().__init__(placeholder=placeholder,
+                         channel_types=tipos or [discord.ChannelType.text])
 
-    @discord.ui.button(label="📺 Ticket em canal", style=discord.ButtonStyle.primary)
-    async def modo_canal(self, interaction, button):
-        if not await _checar_permissao_interacao(interaction):
+    async def callback(self, interaction):
+        if not await _checar_setup_ticket(interaction):
             return
-        cfg = config_ticket(); cfg["modo"] = "canal"; salvar_config_ticket(cfg)
-        await interaction.response.send_message("Modo de ticket: **canal** privado ✅", ephemeral=True)
-
-    @discord.ui.button(label="🧵 Ticket em tópico", style=discord.ButtonStyle.primary)
-    async def modo_topico(self, interaction, button):
-        if not await _checar_permissao_interacao(interaction):
+        escolhido = self.values[0] if self.values else None
+        if escolhido is None:
             return
-        cfg = config_ticket(); cfg["modo"] = "topico"; salvar_config_ticket(cfg)
-        await interaction.response.send_message("Modo de ticket: **tópico** privado no canal do painel ✅", ephemeral=True)
+        cfg = config_ticket()
+        if self.campo == "categoria":
+            cfg["categoria_id"] = escolhido.id
+            cfg["categoria"] = getattr(escolhido, "name", None) or cfg.get("categoria", "Tickets")
+            texto = f"Categoria dos tickets: **{cfg['categoria']}** ✅"
+        elif self.campo == "parceria_canal":
+            _cfg_parceria(cfg)["canal_id"] = escolhido.id
+            texto = f"Canal de aviso/painel de parceria: <#{escolhido.id}> ✅"
+        else:
+            cfg[self.campo] = escolhido.id
+            rotulos = {"canal_painel_id": "Canal do painel", "canal_log_id": "Canal de log/transcript"}
+            texto = f"{rotulos.get(self.campo, 'Canal')}: <#{escolhido.id}> ✅"
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            texto, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
 
-    @discord.ui.button(label="📊 Estatísticas", style=discord.ButtonStyle.secondary)
-    async def estatisticas(self, interaction, button):
-        await interaction.response.send_message(_texto_stats_ticket(), ephemeral=True)
 
-    @discord.ui.button(label="♻️ Continuidade on/off", style=discord.ButtonStyle.secondary)
-    async def continuidade(self, interaction, button):
-        if not await _checar_permissao_interacao(interaction):
+class _SetupTicketCargoSelect(discord.ui.RoleSelect):
+    def __init__(self, campo, placeholder):
+        self.campo = campo
+        super().__init__(placeholder=placeholder)
+
+    async def callback(self, interaction):
+        if not await _checar_setup_ticket(interaction):
             return
-        cfg = config_ticket(); cfg["continuidade"] = not cfg.get("continuidade"); salvar_config_ticket(cfg)
-        await interaction.response.send_message(f"Continuidade: **{'ligada' if cfg['continuidade'] else 'desligada'}**", ephemeral=True)
+        cargo = self.values[0] if self.values else None
+        if cargo is None:
+            return
+        cfg = config_ticket()
+        if self.campo == "parceria_cargo":
+            _cfg_parceria(cfg)["cargo_id"] = cargo.id
+            texto = f"Cargo de parceria: <@&{cargo.id}> ✅ (vê e é avisado nos tickets de parceria)"
+        else:
+            cfg["cargo_suporte_id"] = cargo.id
+            texto = f"Cargo de suporte: <@&{cargo.id}> ✅"
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            texto, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
+
+
+class _SetupTicketTiposSelect(discord.ui.Select):
+    def __init__(self):
+        ativos = set(_tipos_ticket_ativos())
+        opcoes = [discord.SelectOption(
+            label=TIPOS_TICKET[t].split(" ", 1)[-1], value=t,
+            emoji=TIPOS_TICKET[t].split(" ")[0], default=t in ativos) for t in TIPOS_TICKET]
+        super().__init__(placeholder="Tipos de ticket ativos (escolhe 1 ou mais)",
+                         options=opcoes, min_values=1, max_values=len(opcoes))
+
+    async def callback(self, interaction):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket()
+        cfg["tipos_ativos"] = [t for t in TIPOS_TICKET if t in self.values]
+        if "parceria" in cfg["tipos_ativos"]:
+            _cfg_parceria(cfg)["ativo"] = True
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            "Tipos ativos: " + ", ".join(TIPOS_TICKET[t] for t in cfg["tipos_ativos"])
+            + " ✅ (recria o painel pra atualizar os botões)", ephemeral=True)
+
+
+class _SetupTicketCanaisView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+        self.add_item(_SetupTicketCanalSelect("canal_painel_id", "📺 Canal do painel de tickets"))
+        self.add_item(_SetupTicketCanalSelect("categoria", "🗂️ Categoria onde nascem os tickets",
+                                              [discord.ChannelType.category]))
+        self.add_item(_SetupTicketCargoSelect("cargo_suporte_id", "🛠️ Cargo de suporte (vê os tickets)"))
+        self.add_item(_SetupTicketCanalSelect("canal_log_id", "🧾 Canal de log/transcript"))
+
+
+class _SetupTicketTiposView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+        self.add_item(_SetupTicketTiposSelect())
+
+    @discord.ui.button(label="✏️ Mensagens do painel/abertura", style=discord.ButtonStyle.primary)
+    async def mensagens(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_modal(_SetupTicketMensagensModal())
+
+    @discord.ui.button(label="📝 Perguntas do formulário", style=discord.ButtonStyle.secondary)
+    async def perguntas(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_modal(_SetupTicketPerguntasModal())
 
     @discord.ui.button(label="📝 Formulário on/off", style=discord.ButtonStyle.secondary)
     async def formulario(self, interaction, button):
-        if not await _checar_permissao_interacao(interaction):
+        if not await _checar_setup_ticket(interaction):
             return
         cfg = config_ticket(); cfg["formulario"] = not cfg.get("formulario"); salvar_config_ticket(cfg)
-        await interaction.response.send_message(f"Formulário de perguntas: **{'ligado' if cfg['formulario'] else 'desligado'}**", ephemeral=True)
+        await interaction.response.send_message(
+            f"Formulário de perguntas: **{'ligado' if cfg['formulario'] else 'desligado'}**", ephemeral=True)
 
-    @discord.ui.button(label="✏️ Editar painel", style=discord.ButtonStyle.secondary)
-    async def editar_painel(self, interaction, button):
-        if not await _checar_permissao_interacao(interaction):
+    @discord.ui.button(label="♻️ Continuidade on/off", style=discord.ButtonStyle.secondary)
+    async def continuidade(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
             return
-        await interaction.response.send_modal(EditarPainelModal())
+        cfg = config_ticket(); cfg["continuidade"] = not cfg.get("continuidade"); salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            f"Continuidade (reabrir tópico antigo): **{'ligada' if cfg['continuidade'] else 'desligada'}**",
+            ephemeral=True)
 
-    @discord.ui.button(label="✅ Criar painel de tickets", style=discord.ButtonStyle.success)
-    async def criar_painel(self, interaction, button):
-        if not await _checar_permissao_interacao(interaction):
+
+class _SetupTicketTranscriptView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+        self.add_item(_SetupTicketCanalSelect("canal_log_id", "🧾 Canal de log/transcript"))
+
+    async def _alternar(self, interaction, chave, rotulo):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket(); cfg[chave] = not cfg.get(chave, True); salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            f"{rotulo}: **{'ligado' if cfg[chave] else 'desligado'}**", ephemeral=True)
+
+    @discord.ui.button(label="🧾 Transcript on/off", style=discord.ButtonStyle.primary)
+    async def transcript(self, interaction, button):
+        await self._alternar(interaction, "transcript", "Transcript no log")
+
+    @discord.ui.button(label="💌 Transcript no DM on/off", style=discord.ButtonStyle.secondary)
+    async def transcript_dm(self, interaction, button):
+        await self._alternar(interaction, "transcript_dm", "Transcript no DM de quem abriu")
+
+    @discord.ui.button(label="📥 Log abertura on/off", style=discord.ButtonStyle.secondary)
+    async def log_abertura(self, interaction, button):
+        await self._alternar(interaction, "log_abertura", "Log de abertura")
+
+    @discord.ui.button(label="📤 Log fechamento on/off", style=discord.ButtonStyle.secondary)
+    async def log_fechamento(self, interaction, button):
+        await self._alternar(interaction, "log_fechamento", "Log de fechamento")
+
+
+class _SetupParceriaView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+        self.add_item(_SetupTicketCanalSelect("parceria_canal", "🤝 Canal de aviso/painel de parceria"))
+        self.add_item(_SetupTicketCargoSelect("parceria_cargo", "🤝 Cargo de parceria (vê/é avisado)"))
+
+    @discord.ui.button(label="👥 Mínimo de membros", style=discord.ButtonStyle.primary)
+    async def minimo(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_modal(_SetupParceriaMinimoModal())
+
+    @discord.ui.button(label="❓ Perguntas da parceria", style=discord.ButtonStyle.secondary)
+    async def perguntas(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_modal(_SetupParceriaPerguntasModal())
+
+    @discord.ui.button(label="✏️ Mensagens aceita/recusada", style=discord.ButtonStyle.secondary)
+    async def mensagens(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_modal(_SetupParceriaMensagensModal())
+
+    @discord.ui.button(label="🤝 Parceria on/off", style=discord.ButtonStyle.secondary)
+    async def ativo(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket(); par = _cfg_parceria(cfg)
+        par["ativo"] = not par.get("ativo", True)
+        if par["ativo"] and "parceria" not in (cfg.get("tipos_ativos") or []):
+            cfg["tipos_ativos"] = ["parceria"] + list(cfg.get("tipos_ativos") or [])
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            f"Parceria: **{'ligada' if par['ativo'] else 'desligada'}** (recria o painel pra atualizar)",
+            ephemeral=True)
+
+    @discord.ui.button(label="✅ Publicar painel de parceria", style=discord.ButtonStyle.success)
+    async def publicar(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        guild = _guild_setup_ticket(interaction)
+        cfg = config_ticket()
+        canal_id = _cfg_parceria(cfg).get("canal_id") or cfg.get("canal_painel_id")
+        canal = guild.get_channel(canal_id) if guild and canal_id else None
+        if canal is None and interaction.guild is not None:
+            canal = interaction.channel
+        if canal is None:
+            await interaction.response.send_message(
+                "Escolhe primeiro o canal de parceria ou do painel 🙂", ephemeral=True)
+            return
+        await postar_painel_ticket(guild, canal, apenas_parceria=True)
+        await interaction.response.send_message(
+            f"Painel de parceria publicado em <#{canal.id}> ✅", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
+
+
+class _SetupTicketMensagensModal(discord.ui.Modal, title="Mensagens do ticket"):
+    titulo = discord.ui.TextInput(label="Título do painel", max_length=256, required=False)
+    descricao = discord.ui.TextInput(label="Descrição do painel", max_length=1000, required=False,
+                                     style=discord.TextStyle.paragraph)
+    abertura = discord.ui.TextInput(
+        label="Mensagem de abertura ({user} {tipo} {motivo})", max_length=1000, required=False,
+        style=discord.TextStyle.paragraph)
+
+    def __init__(self):
+        super().__init__()
+        cfg = config_ticket()
+        self.titulo.default = cfg.get("painel_titulo") or None
+        self.descricao.default = cfg.get("painel_descricao") or None
+        self.abertura.default = cfg.get("mensagem_abertura") or None
+
+    async def on_submit(self, interaction):
+        if not await _checar_setup_ticket(interaction):
             return
         cfg = config_ticket()
-        canal_id = cfg.get("canal_painel_id")
-        guild = interaction.guild or bot.get_guild(GUILD_OFICIAL_ID)
-        canal = guild.get_channel(canal_id) if canal_id else None
-        if not canal:
+        cfg["painel_titulo"] = str(self.titulo).strip()
+        cfg["painel_descricao"] = str(self.descricao).strip()
+        cfg["mensagem_abertura"] = str(self.abertura).strip()
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            "Mensagens salvas ✅ Recria o painel pra ver título/descrição novos.", ephemeral=True)
+
+
+class _SetupTicketPerguntasModal(discord.ui.Modal, title="Perguntas do formulário"):
+    perguntas = discord.ui.TextInput(
+        label="Uma pergunta por linha (máx. 4)", max_length=800, required=False,
+        style=discord.TextStyle.paragraph, placeholder="Qual seu nick no Minecraft?")
+
+    def __init__(self):
+        super().__init__()
+        self.perguntas.default = "\n".join(config_ticket().get("perguntas") or []) or None
+
+    async def on_submit(self, interaction):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket()
+        lista = [x.strip()[:200] for x in str(self.perguntas).splitlines() if x.strip()][:4]
+        cfg["perguntas"] = lista
+        cfg["formulario"] = bool(lista)
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            f"Perguntas salvas ({len(lista)}); formulário **{'ligado' if lista else 'desligado'}** ✅",
+            ephemeral=True)
+
+
+class _SetupParceriaMinimoModal(discord.ui.Modal, title="Parceria: mínimo de membros"):
+    minimo = discord.ui.TextInput(label="Mínimo de membros pra aceitar", max_length=7, placeholder="50")
+
+    def __init__(self):
+        super().__init__()
+        self.minimo.default = str(_min_membros_parceria())
+
+    async def on_submit(self, interaction):
+        if not await _checar_setup_ticket(interaction):
+            return
+        bruto = re.sub(r"\D", "", str(self.minimo))
+        if not bruto:
+            await interaction.response.send_message("Manda só o número, tipo `50` 🙂", ephemeral=True)
+            return
+        cfg = config_ticket()
+        _cfg_parceria(cfg)["min_membros"] = max(0, min(1000000, int(bruto)))
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            f"Mínimo de parceria: **{_min_membros_parceria()} membros** ✅", ephemeral=True)
+
+
+class _SetupParceriaPerguntasModal(discord.ui.Modal, title="Perguntas da parceria"):
+    p1 = discord.ui.TextInput(label="Pergunta 1 (nome do servidor)", max_length=200)
+    p2 = discord.ui.TextInput(label="Pergunta 2 (membros)", max_length=200)
+    p3 = discord.ui.TextInput(label="Pergunta 3 (oferta/convite)", max_length=300,
+                              style=discord.TextStyle.paragraph)
+
+    def __init__(self):
+        super().__init__()
+        perguntas = _cfg_parceria().get("perguntas") or []
+        for campo, i in ((self.p1, 0), (self.p2, 1), (self.p3, 2)):
+            campo.default = perguntas[i] if i < len(perguntas) else None
+
+    async def on_submit(self, interaction):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket()
+        _cfg_parceria(cfg)["perguntas"] = [str(x).strip() for x in (self.p1, self.p2, self.p3)]
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message("Perguntas da parceria salvas ✅", ephemeral=True)
+
+
+class _SetupParceriaMensagensModal(discord.ui.Modal, title="Mensagens da parceria"):
+    aceita = discord.ui.TextInput(
+        label="Aceita ({servidor} {membros} {oferta} {user})", max_length=1000,
+        required=False, style=discord.TextStyle.paragraph)
+    recusada = discord.ui.TextInput(
+        label="Recusada ({servidor} {membros} {minimo})", max_length=1000,
+        required=False, style=discord.TextStyle.paragraph)
+
+    def __init__(self):
+        super().__init__()
+        par = _cfg_parceria()
+        self.aceita.default = par.get("mensagem_aceita") or None
+        self.recusada.default = par.get("mensagem_recusada") or None
+
+    async def on_submit(self, interaction):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket(); par = _cfg_parceria(cfg)
+        par["mensagem_aceita"] = str(self.aceita).strip()
+        par["mensagem_recusada"] = str(self.recusada).strip()
+        salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            "Mensagens da parceria salvas ✅ (vazio = mensagem padrão)", ephemeral=True)
+
+
+class _SetupTicketResetView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=120)
+
+    @discord.ui.button(label="⚠️ Confirmar reset do setup ticket", style=discord.ButtonStyle.danger)
+    async def confirmar(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket()
+        manter = {k: cfg.get(k) for k in ("contador", "stats", "threads", "avaliacao_pendente", "setup_guild_id")}
+        config["ticket"] = {k: v for k, v in manter.items() if v is not None}
+        config_ticket()
+        salvar_config_ticket(config["ticket"])
+        await interaction.response.send_message(
+            "Setup de ticket/parceria resetado pros padrões ✅ (histórico/contador mantidos)",
+            ephemeral=True)
+
+
+class ConfigurarTicketView(discord.ui.View):
+    """Painel persistente do setup ticket/parceria (generico, sem config)."""
+    def __init__(self, guild=None):
+        super().__init__(timeout=None)
+        self.guild = guild
+
+    @discord.ui.button(label="📺 Canais e cargos", style=discord.ButtonStyle.primary,
+                       custom_id="setup_ticket_canais", row=0)
+    async def canais(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_message(
+            "Escolhe canal do painel, categoria, cargo de suporte e canal de log:",
+            view=_SetupTicketCanaisView(), ephemeral=True)
+
+    @discord.ui.button(label="🎫 Tipos e mensagens", style=discord.ButtonStyle.primary,
+                       custom_id="setup_ticket_tipos", row=0)
+    async def tipos(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_message(
+            "Tipos ativos, mensagens, perguntas do formulário e continuidade:",
+            view=_SetupTicketTiposView(), ephemeral=True)
+
+    @discord.ui.button(label="🧾 Transcript/log", style=discord.ButtonStyle.secondary,
+                       custom_id="setup_ticket_transcript", row=0)
+    async def transcript(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_message(
+            "Canal de log e liga/desliga transcript e logs:",
+            view=_SetupTicketTranscriptView(), ephemeral=True)
+
+    @discord.ui.button(label="🤝 Parceria", style=discord.ButtonStyle.success,
+                       custom_id="setup_ticket_parceria", row=0)
+    async def parceria(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_message(
+            "Parceria: canal, cargo, mínimo de membros, perguntas e mensagens:",
+            view=_SetupParceriaView(), ephemeral=True)
+
+    @discord.ui.button(label="✅ Publicar painel", style=discord.ButtonStyle.success,
+                       custom_id="setup_ticket_publicar", row=0)
+    async def publicar(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        guild = _guild_setup_ticket(interaction)
+        cfg = config_ticket()
+        canal = guild.get_channel(cfg.get("canal_painel_id")) if guild and cfg.get("canal_painel_id") else None
+        if canal is None and interaction.guild is not None:
+            canal = interaction.channel
+            cfg["canal_painel_id"] = canal.id
+            salvar_config_ticket(cfg)
+        if canal is None:
             await interaction.response.send_message(
-                "Primeiro escolhe o canal do painel na lista acima 🙂", ephemeral=True,
-            )
+                "Escolhe primeiro o canal do painel em 📺 Canais e cargos 🙂", ephemeral=True)
             return
         await postar_painel_ticket(guild, canal)
         await interaction.response.send_message(
-            f"Painel de tickets criado em {canal.mention} ✅", ephemeral=True,
-        )
+            f"Painel de tickets publicado em <#{canal.id}> ✅", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
 
-
-class EditarPainelModal(discord.ui.Modal, title="Editar painel de tickets"):
-    titulo = discord.ui.TextInput(label="Título do painel", max_length=256, required=False)
-    descricao = discord.ui.TextInput(label="Descrição do painel", max_length=1000, required=False, style=discord.TextStyle.paragraph)
-
-    async def on_submit(self, interaction):
-        cfg = config_ticket()
-        if str(self.titulo).strip():
-            cfg["painel_titulo"] = str(self.titulo).strip()
-        if str(self.descricao).strip():
-            cfg["painel_descricao"] = str(self.descricao).strip()
-        salvar_config_ticket(cfg)
-        await interaction.response.send_message("Painel atualizado ✅ Recria o painel pra ver.", ephemeral=True)
-
-
-# --- Sistema de Verificação nos Tickets (Ultron) -----------------------------
-def _cfg_verificacao_ticket():
-    cfg = config.get("ticket")
-    if not isinstance(cfg, dict):
-        cfg = {}
-        config["ticket"] = cfg
-    cfg.setdefault("verificacao_ativa", True)
-    cfg.setdefault("tickets_verificados", 0)
-    return cfg
-
-def _salvar_cfg_verificacao_ticket():
-    _cfg_verificacao_ticket()
-    salvar_json(ARQUIVO_CONFIG, config)
-
-class VerificacaoTicketModal(discord.ui.Modal, title="Verificação Anti-Bot / Ticket"):
-    def __init__(self, num_a: int, num_b: int):
-        super().__init__()
-        self.num_a = num_a
-        self.num_b = num_b
-        self.resposta = discord.ui.TextInput(
-            label=f"Quanto é {num_a} + {num_b}?",
-            placeholder="Digite apenas o número da resposta...",
-            max_length=10,
-            required=True
-        )
-        self.add_item(self.resposta)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        try:
-            val = int(str(self.resposta.value).strip())
-            if val == (self.num_a + self.num_b):
-                cfg = _cfg_verificacao_ticket()
-                cfg["tickets_verificados"] = cfg.get("tickets_verificados", 0) + 1
-                _salvar_cfg_verificacao_ticket()
-                canal = interaction.channel
-                if canal and hasattr(canal, "name") and "ticket" in canal.name:
-                    try:
-                        await canal.send(f"✅ **Verificação concluída por {interaction.user.mention}!** Ticket autenticado com sucesso.")
-                    except Exception:
-                        pass
-                await interaction.response.send_message("✅ Verificação realizada com sucesso! Você foi autenticado.", ephemeral=True)
-            else:
-                await interaction.response.send_message("❌ Resposta incorreta. Tente novamente clicando no botão de verificação.", ephemeral=True)
-        except ValueError:
-            await interaction.response.send_message("❌ Digite apenas números inteiros como resposta.", ephemeral=True)
-        except Exception as e:
-            await interaction.response.send_message(f"⚠️ Erro ao processar verificação: {e}", ephemeral=True)
-
-class VerificacaoTicketView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="✅ Verificar Ticket / Anti-Bot", style=discord.ButtonStyle.success, custom_id="ticket_verificar_membro")
-    async def verificar_botao(self, interaction: discord.Interaction, button: discord.ui.Button):
-        import random
-        num_a = random.randint(1, 9)
-        num_b = random.randint(1, 9)
-        modal = VerificacaoTicketModal(num_a, num_b)
-        await interaction.response.send_modal(modal)
-
-@bot.command(name="ticket_verificacao")
-async def ticket_verificacao_cmd(ctx, estado: str = ""):
-    """!ticket_verificacao [on|off] — Ativa ou desativa a exigência de verificação nos tickets."""
-    if ctx.guild is None:
-        await ctx.send("Este comando só funciona em servidores.")
-        return
-    perms = ctx.author.guild_permissions
-    if not (perms.administrator or perms.manage_guild or ctx.author.id == ctx.guild.owner_id):
-        await ctx.send("Você precisa de permissão de Administrador ou Gerenciar Servidor para configurar a verificação de tickets.")
-        return
-    cfg = _cfg_verificacao_ticket()
-    arg = (estado or "").strip().lower()
-    if arg in ("on", "ligar", "ativar", "true", "1", "sim"):
-        cfg["verificacao_ativa"] = True
-        _salvar_cfg_verificacao_ticket()
-        await ctx.send("✅ **Sistema de verificação nos tickets ATIVADO!**")
-    elif arg in ("off", "desligar", "desativar", "false", "0", "nao", "não"):
-        cfg["verificacao_ativa"] = False
-        _salvar_cfg_verificacao_ticket()
-        await ctx.send("🔒 **Sistema de verificação nos tickets DESATIVADO.**")
-    else:
-        status = "ATIVADO ✅" if cfg.get("verificacao_ativa", True) else "DESATIVADO 🔒"
-        total = cfg.get("tickets_verificados", 0)
-        view = VerificacaoTicketView()
-        await ctx.send(
-            f"📋 **Status da Verificação de Tickets:** {status}\n"
-            f"🔢 **Total de verificações concluídas:** `{total}`\n"
-            f"💡 Use `!ticket_verificacao on` para ativar ou `!ticket_verificacao off` para desativar.",
-            view=view
-        )
-
-@bot.command(name="verificar_ticket")
-async def verificar_ticket_cmd(ctx, membro: discord.Member = None):
-    """!verificar_ticket [@membro] — Envia o painel de verificação no ticket."""
-    if ctx.guild is None:
-        await ctx.send("Este comando só funciona em servidores.")
-        return
-    alvo = membro or ctx.author
-    if not ctx.channel.name.startswith("ticket-") and "ticket" not in ctx.channel.name:
-        await ctx.send("⚠️ Este comando deve ser usado dentro de um canal de ticket.")
-        return
-    perms = ctx.author.guild_permissions
-    if ctx.author != alvo and not (perms.administrator or perms.manage_guild or ctx.author.id == ctx.guild.owner_id):
-        await ctx.send("Apenas a staff pode solicitar verificação manual de outro membro.")
-        return
-    view = VerificacaoTicketView()
-    await ctx.send(f"🔐 **Painel de Verificação do Ticket para {alvo.mention}:**\nClique no botão abaixo para resolver a verificação anti-bot e autenticar o atendimento.", view=view)
-
-
-
-class ConfigurarTicketCanalSelect(discord.ui.ChannelSelect):
-    def __init__(self, guild):
-        self.guild = guild
-        # Select nativo do Discord: dá pra digitar e procurar qualquer canal,
-        # não só os 25 primeiros da lista.
-        super().__init__(placeholder="Digita e escolhe o canal do painel de tickets",
-                         channel_types=[discord.ChannelType.text])
-
-    async def callback(self, interaction):
-        if not await _checar_permissao_interacao(interaction):
+    @discord.ui.button(label="📊 Status (privado)", style=discord.ButtonStyle.secondary,
+                       custom_id="setup_ticket_status", row=1)
+    async def status(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
             return
-        canal = self.values[0]
-        cfg = config_ticket()
-        cfg["canal_painel_id"] = canal.id
-        salvar_config_ticket(cfg)
-        await interaction.response.send_message(f"Canal do painel: {canal.mention} ✅", ephemeral=True)
+        await interaction.response.send_message(
+            _resumo_setup_ticket(_guild_setup_ticket(interaction)) + "\n\n" + _texto_stats_ticket(),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
 
-
-class ConfigurarTicketCargoSelect(discord.ui.RoleSelect):
-    def __init__(self, guild):
-        self.guild = guild
-        # Select nativo do Discord: dá pra digitar e procurar qualquer cargo.
-        super().__init__(placeholder="Digita e escolhe o cargo de suporte (vê os tickets)")
-
-    async def callback(self, interaction):
-        if not await _checar_permissao_interacao(interaction):
+    @discord.ui.button(label="🔄 Modo canal/tópico", style=discord.ButtonStyle.secondary,
+                       custom_id="setup_ticket_modo", row=1)
+    async def modo(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
             return
-        cargo = self.values[0]
         cfg = config_ticket()
-        cfg["cargo_suporte_id"] = cargo.id
+        cfg["modo"] = "topico" if cfg.get("modo") != "topico" else "canal"
         salvar_config_ticket(cfg)
-        await interaction.response.send_message(f"Cargo de suporte: {cargo.mention} ✅", ephemeral=True)
+        await interaction.response.send_message(
+            f"Modo de ticket: **{'tópico privado no canal do painel' if cfg['modo'] == 'topico' else 'canal privado'}** ✅",
+            ephemeral=True)
+
+    @discord.ui.button(label="📝 Formulário on/off", style=discord.ButtonStyle.secondary,
+                       custom_id="setup_ticket_formulario", row=1)
+    async def formulario(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket(); cfg["formulario"] = not cfg.get("formulario"); salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            f"Formulário de perguntas: **{'ligado' if cfg['formulario'] else 'desligado'}**", ephemeral=True)
+
+    @discord.ui.button(label="♻️ Continuidade on/off", style=discord.ButtonStyle.secondary,
+                       custom_id="setup_ticket_continuidade", row=1)
+    async def continuidade(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        cfg = config_ticket(); cfg["continuidade"] = not cfg.get("continuidade"); salvar_config_ticket(cfg)
+        await interaction.response.send_message(
+            f"Continuidade: **{'ligada' if cfg['continuidade'] else 'desligada'}**", ephemeral=True)
+
+    @discord.ui.button(label="🧹 Resetar", style=discord.ButtonStyle.danger,
+                       custom_id="setup_ticket_reset", row=1)
+    async def resetar(self, interaction, button):
+        if not await _checar_setup_ticket(interaction):
+            return
+        await interaction.response.send_message(
+            "Resetar categoria/canais/cargos/tipos/mensagens/parceria pros padrões?",
+            view=_SetupTicketResetView(), ephemeral=True)
+
+
+# Compatibilidade com referencias antigas.
+EditarPainelModal = _SetupTicketMensagensModal
+ConfigurarTicketCanalSelect = _SetupTicketCanalSelect
+ConfigurarTicketCargoSelect = _SetupTicketCargoSelect
+
 
 
 class PainelSetupView(discord.ui.View):
@@ -5000,17 +5460,10 @@ class PainelSetupView(discord.ui.View):
 
     @discord.ui.button(label="🎫 Tickets", style=discord.ButtonStyle.primary, custom_id="setup_tickets")
     async def tickets(self, interaction, button):
-        if not await self._checar(interaction):
+        if not await _checar_setup_ticket(interaction):
             return
         await interaction.response.send_message(
-            "Configura os tickets aqui:\n"
-            "1. Escolhe o canal onde vai o painel de tickets\n"
-            "2. Escolhe o cargo de suporte (quem vê e responde os tickets)\n"
-            "3. Clica em 'Criar painel de tickets'\n\n"
-            "O painel tem 4 botões: Parceria, Suporte, Denúncia e Outros. "
-            "Quando alguém clicar, eu crio um canal privado só pra ela e a staff, "
-            "e converso com ela lá dentro.",
-            view=ConfigurarTicketView(interaction.guild),
+            embed=_embed_setup_ticket(), view=ConfigurarTicketView(interaction.guild),
             ephemeral=True,
         )
 
@@ -6684,11 +7137,6 @@ async def comando_ultron(ctx, *, pedido: str = ""):
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
-
-    try:
-        bot.add_view(VerificacaoTicketView())
-    except Exception:
-        pass
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -6716,6 +7164,7 @@ async def on_ready():
         bot.add_view(FecharTicketView())
         bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
+        bot.add_view(ConfigurarTicketView())
         bot.add_view(PainelFormularioView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
@@ -6917,7 +7366,7 @@ def texto_ajuda():
         "`!unban <id>` `!unmute @user` `!dar_cargo_todos @cargo` `!tirar_cargo_todos @cargo` `!say <texto>` `!limpar <n>` `!apagar` — apaga a mensagem respondida, a última de um player ou as últimas N (só staff)\n"
         "`!filtro on|off` — liga/desliga o filtro que apaga mensagens com palavrão | `!palavrao <palavra>` adiciona palavra proibida | `!palavroes` lista | `!tirar_palavrao <palavra>` tira (só staff)\n"
         "\n**🎫 Tickets:**\n"
-        "`!atender` — staff atende o ticket | `!saudacao <texto>` — frase de atendimento | `!audit` — auditoria | `!ticket_limpar` — limpa tickets presos\n"
+        "`!setup_ticket` / `!setup_parceria` — setup completo de ticket e parceria (só dono/ADM; ou fala: abrir setup ticket) | `!atender` — staff atende o ticket | `!saudacao <texto>` — frase de atendimento | `!audit` — auditoria | `!ticket_limpar` — limpa tickets presos\n"
         "\n**⚙️ Configuração:**\n"
         "`!autorole @cargo` — cargo automático | `!boasvindas #canal [msg]` — boas-vindas\n"
         "\n**🔧 Utilidades:**\n"
@@ -6943,7 +7392,7 @@ def texto_ajuda():
         "100 comandos funcionam com `/` — digita `/` no chat pra ver a lista completa (alguns antigos são só com `!`).\n\n"
         "Também pode me marcar e perguntar qualquer coisa 🙂\n"
         "Dentro de um ticket eu converso com você direto, sem precisar me marcar. "
-        "Parceria só é aceita com no mínimo 50 membros no servidor."
+        "Parceria só é aceita com o mínimo de membros configurado no setup."
     )
 
 
@@ -7045,6 +7494,7 @@ WIKI_CATEGORIAS = [
     ]),
     ("tickets", "🎫 Tickets e tópicos", [
         {"nome": "ticket", "uso": "!ticket <parceria|suporte|denuncia|outros> [motivo]", "desc": "Abre um ticket", "quem": "Todo mundo", "slash": True},
+        {"nome": "setup_ticket", "uso": "!setup_ticket | !setup_parceria | abrir setup ticket", "desc": "Setup completo de ticket e parceria: categoria, canal do painel, cargo suporte, tipos, mensagens, transcript/log, modo canal/tópico, mínimo/canal/cargo/perguntas de parceria", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "fechar", "uso": "!fechar", "desc": "Fecha o ticket (só quem abriu ou a staff)", "quem": "Todo mundo", "slash": True},
         {"nome": "atender", "uso": "!atender", "desc": "A staff atende o ticket com a saudação", "quem": "Staff", "slash": True},
         {"nome": "saudacao", "uso": "!saudacao <texto>", "desc": "Define a frase de atendimento dos tickets", "quem": "Staff", "slash": True},
@@ -7288,12 +7738,26 @@ async def setup_erro(ctx, erro):
         await ctx.send("Só quem tem permissão de gerenciar o servidor pode usar o `!setup` 🙂")
 
 
+@bot.command(name="setup_ticket", aliases=["setup_tickets", "ticket_setup", "setup_parceria", "parceria_setup"])
+async def setup_ticket_cmd(ctx):
+    """!setup_ticket / !setup_parceria — setup completo (so dono/ADM, sem slash)."""
+    guild = ctx.guild or bot.get_guild(GUILD_OFICIAL_ID)
+    if not _pode_configurar_ticket(ctx.author, guild):
+        return  # silencio: nao vaza nem confirma o painel pra quem nao pode
+    secao = "parceria" if "parceria" in (ctx.invoked_with or "") else "ticket"
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+    await postar_setup_ticket(ctx.channel, guild, secao)
+
+
 @bot.command(name="ticket")
 async def ticket_cmd(ctx, tipo: str = "outros", *, motivo: str = ""):
     """!ticket <tipo> [motivo] — abre um ticket."""
     tipo = tipo.strip().lower()
-    if tipo not in TIPOS_TICKET:
-        await ctx.send("Tipo inválido. Usa: `!ticket parceria|suporte|denuncia|sugestoes|reclamacoes|outros`")
+    if tipo not in _tipos_ticket_ativos():
+        await ctx.send("Tipo inválido ou desativado. Usa: `!ticket " + "|".join(_tipos_ticket_ativos()) + "`")
         return
     try:
         canal = await criar_ticket(ctx.guild, ctx.author, tipo, motivo)
@@ -9722,16 +10186,10 @@ async def proibir_cmd(ctx, *, texto: str = ""):
 async def regras_cmd(ctx):
     """!regras_bot — lista as proibições salvas."""
     if not lista_regras:
-        await ctx.send("🚫 **Regras do Bot**: Nenhuma proibição salva no momento. Usa `!proibir <coisa>` para criar uma.")
+        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
         return
-    linhas = []
-    for i, r in enumerate(lista_regras, 1):
-        autor = r.get("autor", "?")
-        quando = r.get("quando", "")
-        data_str = f" • _{quando}_" if quando else ""
-        linhas.append(f"**{i}.** {r.get('texto', '')}\n└ 👤 Adicionado por **{autor}**{data_str}")
-    cabecalho = f"🚫 **Regras — Coisas que o bot NÃO pode fazer** ({len(lista_regras)})\n\n"
-    await _enviar_em_partes(ctx.send, cabecalho + "\n\n".join(linhas))
+    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
+    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
 
 
 @bot.command(name="esquecer_regra")
@@ -10940,6 +11398,17 @@ async def executar_comando_natural(message, pergunta):
         (("trabalhar", "quero trabalhar"), "trabalhar"),
         (("minerar", "quero minerar"), "minerar"),
     ]
+    # Setup ticket/parceria falando normal (antes do setup generico).
+    secao_setup_ticket = _pediu_setup_ticket(pergunta)
+    if secao_setup_ticket:
+        if not _pode_configurar_ticket(message.author, message.guild):
+            return True  # silencio pra quem nao e dono/ADM
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await postar_setup_ticket(message.channel, message.guild, secao_setup_ticket)
+        return True
     # Setup falando normal: abre o painel neste canal.
     if "setup" in texto and any(v in texto for v in ("abre", "abrir", "manda", "mostra")):
         comando = bot.get_command("setup")
@@ -11029,15 +11498,17 @@ async def on_message(message):
             return
         texto_dm = message.content.strip().lower()
         guild_oficial = bot.get_guild(GUILD_OFICIAL_ID)
-        if texto_dm.startswith("!setup") and guild_oficial is not None and message.author.id == guild_oficial.owner_id:
-            cfg = config_ticket()
-            await message.channel.send(
-                f"🎫 Setup de tickets do BOSMP (modo atual: **{cfg.get('modo', 'canal')}**).\n"
-                "Escolhe se o ticket nasce em canal ou em tópico, ou recria o painel:",
-                view=ConfigurarTicketView(guild_oficial),
-            )
+        secao_dm = None
+        if texto_dm.startswith(("!setup_ticket", "!setup_parceria", "!ticket_setup", "!parceria_setup")):
+            secao_dm = "parceria" if "parceria" in texto_dm else "ticket"
+        elif texto_dm.startswith("!setup"):
+            secao_dm = "ticket"
+        else:
+            secao_dm = _pediu_setup_ticket(message.content)
+        if secao_dm and guild_oficial is not None and _pode_configurar_ticket(message.author, guild_oficial):
+            await postar_setup_ticket(message.channel, guild_oficial, secao_dm)
         elif texto_dm.startswith("!"):
-            await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂 (o dono pode usar `!setup` aqui no privado)")
+            await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂 (dono/ADM pode usar `!setup_ticket` aqui no privado)")
         return
     if message.guild.id != 1532107539280564335 and message.guild.owner_id != 813942802341560332:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
@@ -11060,6 +11531,18 @@ async def on_message(message):
             await message.channel.send("🤖 Update eu nao divulgo no chat 🙂",
                 allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False))
         return
+
+    # Setup ticket/parceria falando normal, sem precisar marcar o bot/IA.
+    if not message.content.strip().startswith("!"):
+        _secao_setup_ticket = _pediu_setup_ticket(message.content)
+        if _secao_setup_ticket:
+            if _pode_configurar_ticket(message.author, message.guild):
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
+                await postar_setup_ticket(message.channel, message.guild, _secao_setup_ticket)
+            return
 
     _talvez_sinal_reclamacao(message)
 
@@ -11644,29 +12127,14 @@ def _buscar_gif_pixabay(termo):
     return None
 
 
-def _validar_url_imagem(url):
-    """Valida se a URL de imagem e valida e segura."""
-    if not url or not isinstance(url, str):
-        return False
-    u = url.lower().strip()
-    if not (u.startswith("http://") or u.startswith("https://")):
-        return False
-    if any(b in u for b in ("adult", "xxx", "porn", "nude", "nsfw", "sex")):
-        return False
-    return True
-
-
 def _buscar_imagem(termo, gif=False):
     """Busca uma imagem (ou GIF) na web e devolve a URL.
     GIF: tenta Tenor, GIPHY, GIFER e Pixabay (nesta ordem) e só depois
     Bing Images + DuckDuckGo. Nada de conteúdo adulto: termos adultos são
     bloqueados antes da busca e as APIs usam filtro de segurança."""
     import urllib.request, urllib.parse, re, random
-    if not termo or not str(termo).strip():
-        return None
-    termo_limpo = str(termo).strip()
     if gif:
-        if _gif_bloqueado(termo_limpo):
+        if _gif_bloqueado(termo):
             return None
         for buscar in (_buscar_gif_tenor, _buscar_gif_giphy, _buscar_gif_gifer, _buscar_gif_pixabay):
             try:
