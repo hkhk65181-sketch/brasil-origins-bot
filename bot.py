@@ -2515,6 +2515,20 @@ def _pediu_download_app(texto):
     return bool(re.search(r"\b(manda|passa|envia)\s+(o\s+)?download\b", t))
 
 
+def _texto_site_servidor():
+    return f"🌐 **Site Oficial do Brasil Origins:** {SITE}\nLá você encontra a loja, sua conta, suporte e todas as informações do servidor!"
+
+
+def _pediu_site_servidor(texto):
+    """Pedido falando normal do site do servidor, sem precisar de comando."""
+    t = _normalizar_texto(texto or "")
+    if re.search(r"\b(qual|manda|passa|envia|me manda|link|como entro no|qual e o|qual é o)\b[^.!?]{0,25}\b(site|web|pagina|página)\b", t):
+        return True
+    if re.search(r"\b(site|web)\b[^.!?]{0,25}\b(do server|do servidor|do brasil origins|bosmp|oficial)\b", t):
+        return True
+    return False
+
+
 def _texto_tutorial_login():
     return (
         "🎮 **Tutorial: como fazer login e entrar no Brasil Origins**\n"
@@ -10784,6 +10798,15 @@ async def on_message(message):
     if not message.content.strip().startswith("!") and _pediu_download_app(message.content):
         await message.channel.send(
             _texto_download_app(),
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
+        )
+        return
+
+
+    # Pedido do site do servidor falando normal, antes da IA.
+    if not message.content.strip().startswith("!") and _pediu_site_servidor(message.content):
+        await message.channel.send(
+            _texto_site_servidor(),
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False),
         )
         return
