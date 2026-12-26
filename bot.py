@@ -11030,6 +11030,107 @@ async def painel_metas_cmd(ctx):
 
 
 
+# --- Sistema de Compactação e Resumo de Regras da IA (!resumo_regras, !compactar_regras) ---
+def _compactar_regras_sistema(teto=100):
+    """Compacta a lista de regras salvas da IA: remove duplicatas, limpa entradas inválidas e aplica o teto máximo de segurança."""
+    global lista_regras
+    if not isinstance(lista_regras, list):
+        lista_regras = []
+    
+    total_inicial = len(lista_regras)
+    vistos = set()
+    regras_unicas = []
+    
+    for item in lista_regras:
+        if not isinstance(item, dict):
+            if isinstance(item, str) and item.strip():
+                item = {"texto": item.strip(), "autor": "Sistema", "data": ""}
+            else:
+                continue
+        texto = str(item.get("texto") or "").strip()
+        if not texto:
+            continue
+        chave = texto.lower()
+        if chave not in vistos:
+            vistos.add(chave)
+            regras_unicas.append({
+                "texto": texto,
+                "autor": str(item.get("autor") or "Anônimo"),
+                "data": str(item.get("data") or "")
+            })
+            
+    if len(regras_unicas) > teto:
+        regras_unicas = regras_unicas[-teto:]
+        
+    removidos = total_inicial - len(regras_unicas)
+    lista_regras[:] = regras_unicas
+    if removidos > 0:
+        salvar_json(ARQUIVO_REGRAS, lista_regras)
+    return max(0, removidos)
+
+
+@bot.command(name="resumo_regras")
+async def resumo_regras_cmd(ctx):
+    """!resumo_regras — Exibe estatísticas e resumo consolidado das regras de proibição da IA."""
+    validas = [r for r in lista_regras if isinstance(r, dict) and str(r.get("texto") or "").strip()] if isinstance(lista_regras, list) else []
+    if not validas:
+        embed = discord.Embed(
+            title="🚫 Resumo de Regras da IA",
+            description="Nenhuma regra de proibição registrada no sistema até o momento. Use `!proibir <texto>` para adicionar!",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed)
+        return
+
+    total = len(validas)
+    autores = {}
+    for r in validas:
+        aut = str(r.get("autor") or "Anônimo")
+        autores[aut] = autores.get(aut, 0) + 1
+
+    top_autores = sorted(autores.items(), key=lambda x: x[1], reverse=True)[:3]
+    str_autores = ", ".join([f"**{a}** ({c})" for a, c in top_autores]) if top_autores else "Nenhum"
+
+    recentes = []
+    for r in validas[-5:]:
+        txt = str(r.get("texto") or "").strip()
+        if len(txt) > 60:
+            txt = txt[:57] + "..."
+        recentes.append(f"• {txt}")
+
+    str_recentes = "\n".join(recentes) if recentes else "Nenhuma"
+
+    embed = discord.Embed(
+        title="🚫 Resumo de Regras de Proibição da IA",
+        description="Consolidação em tempo real das diretrizes de proibição ativas para a IA.",
+        color=discord.Color.red()
+    )
+    embed.add_field(name="📊 Total de Regras", value=f"**{total}** / 100 max", inline=True)
+    embed.add_field(name="👑 Principais Criadores", value=str_autores, inline=True)
+    embed.add_field(name="📜 Regras Recentes", value=str_recentes, inline=False)
+    embed.set_footer(text="Brasil Origins • Memória de Regras da IA")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="compactar_regras")
+@commands.has_permissions(manage_guild=True)
+async def compactar_regras_cmd(ctx):
+    """!compactar_regras — Compacta a lista de regras da IA, removendo duplicatas e aplicando teto."""
+    removidos = _compactar_regras_sistema(teto=100)
+    total_atual = len(lista_regras) if isinstance(lista_regras, list) else 0
+    
+    embed = discord.Embed(
+        title="🧹 Compactação de Regras da IA",
+        description="As regras salvas da IA foram otimizadas e compactadas com sucesso!",
+        color=discord.Color.green()
+    )
+    embed.add_field(name="🗑️ Removidos / Excedentes", value=f"**{removidos}** item(ns)", inline=True)
+    embed.add_field(name="📊 Total Atual", value=f"**{total_atual}** / 100 max", inline=True)
+    embed.set_footer(text="Brasil Origins • Sistema de Regras da IA")
+    await ctx.send(embed=embed)
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -16747,6 +16848,19 @@ async def on_message(message):
         if cmd_resumo_eco:
             ctx_fake = await bot.get_context(message)
             await ctx_fake.invoke(cmd_resumo_eco)
+            return
+
+
+    # Atalho em linguagem natural para !resumo_regras antes da IA
+    frases_resumo_regras = (
+        "resumo das regras", "resumo de regras", "ver resumo das regras",
+        "ver resumo de regras", "status das regras da ia"
+    )
+    if any(f in message.content.lower() for f in frases_resumo_regras):
+        cmd_resumo_regras = bot.get_command("resumo_regras")
+        if cmd_resumo_regras:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_resumo_regras)
             return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
