@@ -10627,6 +10627,154 @@ async def painel_titulo_cmd(ctx):
 
 
 
+# --- Painel Interativo de Regras da IA (!painel_regras) ---
+class AdicionarRegraModal(discord.ui.Modal, title="🚫 Adicionar Regra da IA"):
+    regra_texto = discord.ui.TextInput(
+        label="Regra (O que a IA NÃO pode fazer)",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: Não use gírias em respostas formais",
+        max_length=300,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        member = interaction.user
+        perms = getattr(member, "guild_permissions", None)
+        is_staff = False
+        if member.id == DONO_PESSOAL_ID or (perms and perms.manage_guild):
+            is_staff = True
+
+        if not is_staff:
+            await interaction.response.send_message("❌ Apenas membros da Staff podem adicionar regras da IA.", ephemeral=True)
+            return
+
+        texto = self.regra_texto.value.strip()
+        num_regra = salvar_regra(texto, member.display_name)
+        if num_regra:
+            embed = discord.Embed(
+                title="✅ Regra Adicionada",
+                description=f"Proibição **#{num_regra}** registrada com sucesso:\n\n📜 _{texto}_",
+                color=discord.Color.green()
+            )
+        else:
+            embed = discord.Embed(
+                title="ℹ️ Regra Existente ou Limite Atingido",
+                description="Esta regra já existe na lista de proibições ou o limite máximo de 100 regras foi atingido.",
+                color=discord.Color.orange()
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class RemoverRegraModal(discord.ui.Modal, title="🗑️ Remover Regra da IA"):
+    numero = discord.ui.TextInput(
+        label="Número da Regra (#)",
+        style=discord.TextStyle.short,
+        placeholder="Ex: 1",
+        min_length=1,
+        max_length=5,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        member = interaction.user
+        perms = getattr(member, "guild_permissions", None)
+        is_staff = False
+        if member.id == DONO_PESSOAL_ID or (perms and perms.manage_guild):
+            is_staff = True
+
+        if not is_staff:
+            await interaction.response.send_message("❌ Apenas membros da Staff podem remover regras da IA.", ephemeral=True)
+            return
+
+        try:
+            num = int(self.numero.value.strip())
+        except ValueError:
+            await interaction.response.send_message("❌ Por favor, informe um número válido.", ephemeral=True)
+            return
+
+        validas = [r for r in lista_regras if isinstance(r, dict) and str(r.get("texto") or "").strip()]
+        if num < 1 or num > len(validas):
+            await interaction.response.send_message(f"❌ Não existe regra com o número #{num}. Use 'Ver Regras' para consultar a lista.", ephemeral=True)
+            return
+
+        removida = validas.pop(num - 1)
+        lista_regras[:] = validas
+        salvar_json(ARQUIVO_REGRAS, lista_regras)
+
+        embed = discord.Embed(
+            title="🗑️ Regra Removida",
+            description=f"Removida a proibição #{num} com sucesso!\n\n> _{removida.get('texto', '')}_",
+            color=discord.Color.gold()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class PainelRegrasView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 Ver Regras", style=discord.ButtonStyle.primary, custom_id="painel_regras_ver", row=0)
+    async def ver_regras(self, interaction: discord.Interaction, button: discord.ui.Button):
+        validas = [r for r in lista_regras if isinstance(r, dict) and str(r.get("texto") or "").strip()]
+        if not validas:
+            embed = discord.Embed(
+                title="📜 Regras da IA",
+                description="Nenhuma proibição salva no sistema até o momento. Clique em **➕ Adicionar Regra** para cadastrar!",
+                color=discord.Color.blue()
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            title="📜 Proibições Ativas da IA",
+            color=discord.Color.blue()
+        )
+        linhas = []
+        inicio = max(0, len(validas) - 15)
+        for i, r in enumerate(validas[-15:], inicio + 1):
+            linhas.append(f"**#{i}** {r.get('texto', '')} _(por {r.get('autor', '?')})_")
+
+        embed.add_field(name=f"Regras ({len(validas)} total)", value="\n".join(linhas), inline=False)
+        embed.set_footer(text="Brasil Origins • Sistema de Regras da IA")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Adicionar Regra", style=discord.ButtonStyle.success, custom_id="painel_regras_add", row=0)
+    async def adicionar_regra(self, interaction: discord.Interaction, button: discord.ui.Button):
+        member = interaction.user
+        perms = getattr(member, "guild_permissions", None)
+        if member.id != DONO_PESSOAL_ID and not (perms and perms.manage_guild):
+            await interaction.response.send_message("❌ Apenas membros da Staff podem adicionar regras da IA.", ephemeral=True)
+            return
+        await interaction.response.send_modal(AdicionarRegraModal())
+
+    @discord.ui.button(label="🗑️ Remover Regra", style=discord.ButtonStyle.danger, custom_id="painel_regras_del", row=0)
+    async def remover_regra(self, interaction: discord.Interaction, button: discord.ui.Button):
+        member = interaction.user
+        perms = getattr(member, "guild_permissions", None)
+        if member.id != DONO_PESSOAL_ID and not (perms and perms.manage_guild):
+            await interaction.response.send_message("❌ Apenas membros da Staff podem remover regras da IA.", ephemeral=True)
+            return
+        await interaction.response.send_modal(RemoverRegraModal())
+
+
+@bot.command(name="painel_regras")
+async def painel_regras_cmd(ctx):
+    """!painel_regras — Abre o painel interativo com botões para gerenciar as regras e proibições da IA."""
+    embed = discord.Embed(
+        title="📜 Painel de Regras da IA",
+        description=(
+            "Gerencie as proibições e regras de conduta da Inteligência Artificial!\n\n"
+            "• **📜 Ver Regras:** Exibe a lista de proibições ativas.\n"
+            "• **➕ Adicionar Regra:** Escreva uma nova proibição para a IA.\n"
+            "• **🗑️ Remover Regra:** Remove uma regra existente pelo número."
+        ),
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text="Brasil Origins • Regras da IA")
+    await ctx.send(embed=embed, view=PainelRegrasView())
+
+
+
 # --- Sistema de Avisos e Dicas Úteis Autônomos (!avisos_uteis) ---
 def _cfg_avisos_uteis():
     cfg = config.get("avisos_uteis")
@@ -11176,6 +11324,8 @@ async def on_ready():
         bot.add_view(PainelAprendizadosView())
 
         bot.add_view(PainelTituloView())
+
+        bot.add_view(PainelRegrasView())
         bot.add_view(FecharTicketView())
         bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
@@ -11474,6 +11624,8 @@ WIKI_CATEGORIAS = [
         {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": True},
 
         {"nome": "painel_aprendizados", "uso": "!painel_aprendizados", "desc": "Painel interativo com botões para visualizar, ensinar e gerenciar aprendizados do bot", "quem": "Todos/Staff", "slash": False},
+
+        {"nome": "painel_regras", "uso": "!painel_regras", "desc": "Painel interativo com botões para visualizar, adicionar e remover proibições da IA", "quem": "Todos/Staff", "slash": False},
         {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
         {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
