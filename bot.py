@@ -4347,6 +4347,8 @@ async def _responder_audio_ia(canal, pergunta, autor, guild, autor_id=None):
 
 async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None):
     """Pergunta à IA e devolve o texto, ou None se a IA estiver desligada."""
+    if not pergunta or not isinstance(pergunta, str) or not pergunta.strip():
+        return None
     if ia_modelo is None:
         return None
     contexto = []
