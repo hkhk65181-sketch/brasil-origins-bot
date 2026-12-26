@@ -16720,6 +16720,21 @@ async def on_message(message):
             await ctx_fake.invoke(cmd_metas)
             return
 
+
+    # Atalho em linguagem natural para !resumo_economia antes da IA
+    frases_resumo_eco = (
+        "resumo da economia", "resumo de economia", "ver resumo da economia",
+        "ver resumo de economia", "status da economia", "status de economia",
+        "estatisticas da economia", "estatisticas de economia",
+        "como esta a economia", "como ta a economia"
+    )
+    if any(f in message.content.lower() for f in frases_resumo_eco):
+        cmd_resumo_eco = bot.get_command("resumo_economia")
+        if cmd_resumo_eco:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_resumo_eco)
+            return
+
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
     # Fala com o bot: mencionou ele, respondeu uma mensagem dele, ou é comando.
