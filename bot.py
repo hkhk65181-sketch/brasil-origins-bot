@@ -17888,6 +17888,20 @@ async def on_message(message):
             return
 
 
+    # Atalho em linguagem natural para !regras_bot antes da IA
+    frases_regras_ia = (
+        "regras da ia", "ver regras da ia", "mostrar regras da ia",
+        "quais sao as regras da ia", "proibicoes da ia", "quais sao as proibicoes da ia",
+        "regras do bot", "ver regras do bot", "mostrar regras do bot"
+    )
+    if any(f in message.content.lower() for f in frases_regras_ia):
+        cmd_regras_bot = bot.get_command("regras_bot")
+        if cmd_regras_bot:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_regras_bot)
+            return
+
+
     # Atalho em linguagem natural para !metas antes da IA
     frases_minhas_metas = (
         "minhas metas", "ver minhas metas", "mostrar minhas metas",
