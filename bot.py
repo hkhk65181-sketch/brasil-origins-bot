@@ -10921,8 +10921,9 @@ class PainelRegrasView(discord.ui.View):
 @bot.command(name="painel_regras")
 async def painel_regras_cmd(ctx):
     """!painel_regras — Abre o painel interativo com botões para gerenciar as regras e proibições da IA."""
+    total = len([r for r in lista_regras if isinstance(r, dict) and str(r.get("texto") or "").strip()])
     embed = discord.Embed(
-        title="📜 Painel de Regras da IA",
+        title="📜 Painel de Regras & Proibições da IA",
         description=(
             "Gerencie as proibições e regras de conduta da Inteligência Artificial!\n\n"
             "• **📜 Ver Regras:** Exibe a lista de proibições ativas.\n"
@@ -10930,6 +10931,11 @@ async def painel_regras_cmd(ctx):
             "• **🗑️ Remover Regra:** Remove uma regra existente pelo número."
         ),
         color=discord.Color.blue()
+    )
+    embed.add_field(
+        name="📊 Status do Sistema",
+        value=f"• **Regras Ativas:** `{total}` / 100\n• **Atalhos Úteis:** `!proibir`, `!regras_bot`, `!resumo_regras`",
+        inline=False
     )
     embed.set_footer(text="Brasil Origins • Regras da IA")
     await ctx.send(embed=embed, view=PainelRegrasView())
