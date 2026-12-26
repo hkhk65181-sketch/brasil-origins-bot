@@ -14809,10 +14809,24 @@ async def proibir_cmd(ctx, *, texto: str = ""):
 async def regras_cmd(ctx):
     """!regras_bot — lista as proibições salvas."""
     if not lista_regras:
-        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
+        embed = discord.Embed(
+            title="🚫 Proibições Salvas da IA",
+            description="Não há nenhuma regra salva no momento.\n\nUse `!proibir <instrução>` para registrar uma proibição.",
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text="Brasil Origins • Proibições da IA")
+        await ctx.send(embed=embed)
         return
-    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
-    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
+
+    embed = discord.Embed(
+        title="🚫 Proibições Salvas da IA",
+        description="Lista de regras e restrições ativas que a IA deve obedecer rigorosamente:",
+        color=discord.Color.red()
+    )
+    linhas = [f"**#{i + 1}** {r.get('texto', '')} _(por {r.get('autor', '?')})_" for i, r in enumerate(lista_regras[:25])]
+    embed.add_field(name="📜 Regras Ativas", value="\n".join(linhas)[:1024], inline=False)
+    embed.set_footer(text=f"Total de regras: {len(lista_regras)} • Gerencie com !proibir e !esquecer_regra")
+    await ctx.send(embed=embed)
 
 
 @bot.command(name="esquecer_regra")
