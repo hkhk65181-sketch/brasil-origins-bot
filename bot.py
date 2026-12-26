@@ -326,8 +326,11 @@ def salvar_regra(texto, autor):
 def texto_regras():
     if not lista_regras:
         return ""
-    inicio = max(0, len(lista_regras) - 20)
-    linhas = [f"{i}. NÃO FAÇA: {r.get('texto', '')}" for i, r in enumerate(lista_regras[-20:], inicio + 1)]
+    validas = [r for r in lista_regras if isinstance(r, dict) and str(r.get("texto") or "").strip()]
+    if not validas:
+        return ""
+    inicio = max(0, len(validas) - 20)
+    linhas = [f"{i}. NÃO FAÇA: {r.get('texto', '').strip()}" for i, r in enumerate(validas[-20:], inicio + 1)]
     return "\n".join(linhas)
 
 
