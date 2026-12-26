@@ -10001,6 +10001,106 @@ async def limpar_titulo_cmd(ctx):
         await ctx.send(embed=embed)
 
 
+# --- Sistema de Compactação e Resumo de Memórias Persistentes (!resumo_memoria, !compactar_memorias) ---
+def _compactar_memorias_sistema(teto=100):
+    """Compacta a lista de memórias do bot: remove duplicados, limpa entradas inválidas e aplica o teto máximo."""
+    global memorias
+    if not isinstance(memorias, list):
+        memorias = []
+    
+    total_inicial = len(memorias)
+    vistos = set()
+    memorias_unicas = []
+    
+    for item in memorias:
+        if not isinstance(item, dict):
+            if isinstance(item, str) and item.strip():
+                item = {"texto": item.strip(), "autor": "Sistema", "data": ""}
+            else:
+                continue
+        texto = str(item.get("texto") or "").strip()
+        if not texto:
+            continue
+        chave = texto.lower()
+        if chave not in vistos:
+            vistos.add(chave)
+            memorias_unicas.append({
+                "texto": texto,
+                "autor": str(item.get("autor") or "Anônimo"),
+                "data": str(item.get("data") or "")
+            })
+            
+    if len(memorias_unicas) > teto:
+        memorias_unicas = memorias_unicas[-teto:]
+        
+    removidos = total_inicial - len(memorias_unicas)
+    memorias[:] = memorias_unicas
+    if removidos > 0:
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+    return max(0, removidos)
+
+
+@bot.command(name="resumo_memoria")
+async def resumo_memoria_cmd(ctx):
+    """!resumo_memoria — Exibe estatísticas e resumo consolidado das memórias persistentes salvas."""
+    if not isinstance(memorias, list) or not memorias:
+        embed = discord.Embed(
+            title="🧠 Resumo de Memórias Persistentes",
+            description="Nenhuma memória salva no sistema até o momento. Use `!lembrar <texto>` para adicionar!",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed)
+        return
+
+    total = len(memorias)
+    autores = {}
+    for m in memorias:
+        if isinstance(m, dict):
+            aut = str(m.get("autor") or "Anônimo")
+            autores[aut] = autores.get(aut, 0) + 1
+
+    top_autores = sorted(autores.items(), key=lambda x: x[1], reverse=True)[:3]
+    str_autores = ", ".join([f"**{a}** ({c})" for a, c in top_autores]) if top_autores else "Nenhum"
+
+    recentes = []
+    for m in memorias[-5:]:
+        if isinstance(m, dict):
+            txt = str(m.get("texto") or "").strip()
+            if len(txt) > 60:
+                txt = txt[:57] + "..."
+            recentes.append(f"• {txt}")
+
+    str_recentes = "\n".join(recentes) if recentes else "Nenhuma"
+
+    embed = discord.Embed(
+        title="🧠 Resumo de Memórias Persistentes",
+        description="Consolidação em tempo real da memória de longo prazo do bot.",
+        color=discord.Color.purple()
+    )
+    embed.add_field(name="📊 Total de Memórias", value=f"**{total}** / 100 max", inline=True)
+    embed.add_field(name="👑 Principais Autores", value=str_autores, inline=True)
+    embed.add_field(name="📌 Memórias Recentes", value=str_recentes, inline=False)
+    embed.set_footer(text="Use !compactar_memorias para remover duplicados ou aplicar teto.")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="compactar_memorias")
+@commands.has_permissions(manage_guild=True)
+async def compactar_memorias_cmd(ctx):
+    """!compactar_memorias — Compacta memórias salvando espaço e removendo duplicadas (só Staff)."""
+    removidos = _compactar_memorias_sistema(teto=100)
+    total_atual = len(memorias) if isinstance(memorias, list) else 0
+    
+    embed = discord.Embed(
+        title="🧹 Compactação de Memórias",
+        description="Processo de compactação de memórias concluído com sucesso!",
+        color=discord.Color.green()
+    )
+    embed.add_field(name="🗑️ Memórias Removidas/Excedentes", value=f"**{removidos}**", inline=True)
+    embed.add_field(name="📚 Memórias Ativas", value=f"**{total_atual}** / 100 max", inline=True)
+    await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -10327,6 +10427,9 @@ WIKI_CATEGORIAS = [
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
 
         {"nome": "resumo_seguranca", "uso": "!resumo_seguranca", "desc": "Exibe o resumo consolidado dos módulos de segurança e moderação", "quem": "Staff/Todo mundo", "slash": False},
+
+        {"nome": "resumo_memoria", "uso": "!resumo_memoria", "desc": "Exibe estatísticas e resumo consolidado das memórias salvas", "quem": "Todo mundo", "slash": False},
+        {"nome": "compactar_memorias", "uso": "!compactar_memorias", "desc": "Compacta memórias salvas removendo duplicadas e aplicando teto", "quem": "Staff", "slash": False},
         {"nome": "bloquear", "uso": "!bloquear @player", "desc": "A IA para de falar com esse player", "quem": "Staff", "slash": True},
         {"nome": "desbloquear", "uso": "!desbloquear @player", "desc": "A IA volta a falar com o player", "quem": "Staff", "slash": True},
         {"nome": "bloqueados", "uso": "!bloqueados", "desc": "Lista os players bloqueados pela IA", "quem": "Staff", "slash": True},
@@ -15614,6 +15717,13 @@ async def on_message(message):
 
     if _pediu_ip_servidor(message.content):
         await message.channel.send(_texto_ip_servidor())
+        return
+
+
+    t_msg_lower = message.content.lower()
+    if any(p in t_msg_lower for p in ("resumo das memorias", "resumo de memorias", "resumo da memoria", "ver resumo de memoria")):
+        ctx_fake = await bot.get_context(message)
+        await resumo_memoria_cmd(ctx_fake)
         return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
