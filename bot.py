@@ -10006,6 +10006,110 @@ async def limpar_titulo_cmd(ctx):
         await ctx.send(embed=embed)
 
 
+class AdicionarMemoriaModal(discord.ui.Modal, title="➕ Adicionar Memória"):
+    texto = discord.ui.TextInput(label="O que a IA deve lembrar?", style=discord.TextStyle.paragraph, max_length=250, required=True)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        val = self.texto.value.strip()
+        if not val:
+            await interaction.response.send_message("❌ A memória não pode estar vazia.", ephemeral=True)
+            return
+        item = {
+            "texto": val,
+            "autor": interaction.user.display_name,
+            "data": datetime.now().strftime("%d/%m/%Y %H:%M")
+        }
+        memorias.append(item)
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+        embed = discord.Embed(
+            title="✅ Memória Guardada",
+            description=f"Guardei na minha memória persistentemente:\n\n> _{val}_",
+            color=discord.Color.green()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class EsquecerMemoriaModal(discord.ui.Modal, title="🗑️ Esquecer Memória"):
+    numero = discord.ui.TextInput(label="Número da memória (ex: 1)", placeholder="1", max_length=5, required=True)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            num = int(self.numero.value.strip())
+        except ValueError:
+            await interaction.response.send_message("❌ Por favor, informe um número válido.", ephemeral=True)
+            return
+
+        if not memorias or num < 1 or num > len(memorias):
+            await interaction.response.send_message(f"❌ Não existe memória com o número #{num}.", ephemeral=True)
+            return
+
+        removido = memorias.pop(num - 1)
+        salvar_json(ARQUIVO_MEMORIAS, memorias)
+
+        embed = discord.Embed(
+            title="🗑️ Memória Removida",
+            description=f"Esqueci a memória #{num} com sucesso!\n\n> _{removido.get('texto', '')}_",
+            color=discord.Color.gold()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class PainelMemoriaView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📖 Ver Memórias", style=discord.ButtonStyle.primary, custom_id="painel_memoria_ver", row=0)
+    async def ver_memorias(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not memorias:
+            embed = discord.Embed(
+                title="🧠 Memórias Salvas",
+                description="Nenhuma memória salva no sistema. Clique em **➕ Adicionar Memória** para guardar algo!",
+                color=discord.Color.blue()
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            title="🧠 Memórias Persistentes",
+            color=discord.Color.blue()
+        )
+        linhas = []
+        inicio = max(0, len(memorias) - 15)
+        for i, m in enumerate(memorias[-15:], inicio + 1):
+            txt = m.get("texto", "") if isinstance(m, dict) else str(m)
+            aut = m.get("autor", "Anônimo") if isinstance(m, dict) else "Anônimo"
+            linhas.append(f"**#{i}** {txt} _(por {aut})_")
+
+        embed.add_field(name=f"Memórias ({len(memorias)} total)", value="\n".join(linhas), inline=False)
+        embed.set_footer(text="Brasil Origins • Memória Persistente da IA")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Adicionar Memória", style=discord.ButtonStyle.success, custom_id="painel_memoria_add", row=0)
+    async def adicionar_memoria(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarMemoriaModal())
+
+    @discord.ui.button(label="🗑️ Esquecer Memória", style=discord.ButtonStyle.danger, custom_id="painel_memoria_del", row=0)
+    async def remover_memoria(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(EsquecerMemoriaModal())
+
+
+@bot.command(name="painel_memoria")
+async def painel_memoria_cmd(ctx):
+    """!painel_memoria — Abre o painel interativo com botões para gerenciar a memória persistente da IA."""
+    embed = discord.Embed(
+        title="🧠 Painel de Memórias da IA",
+        description=(
+            "Gerencie as memórias persistentes da Inteligência Artificial por botões e formulários!\n\n"
+            "• **📖 Ver Memórias:** Exibe a lista de memórias salvas na base.\n"
+            "• **➕ Adicionar Memória:** Adiciona um novo fato ou lembrete para a IA.\n"
+            "• **🗑️ Esquecer Memória:** Remove uma memória da lista pelo número."
+        ),
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text="Brasil Origins • Memória Persistente")
+    await ctx.send(embed=embed, view=PainelMemoriaView())
+
+
 # --- Sistema de Compactação e Resumo de Memórias Persistentes (!resumo_memoria, !compactar_memorias) ---
 def _compactar_memorias_sistema(teto=100):
     """Compacta a lista de memórias do bot: remove duplicados, limpa entradas inválidas e aplica o teto máximo."""
@@ -11770,6 +11874,11 @@ async def on_ready():
         bot.add_view(PainelTicketView())
         bot.add_view(PainelAprendizadosView())
 
+        try:
+            bot.add_view(PainelMemoriaView())
+        except Exception:
+            pass
+
         bot.add_view(PainelTituloView())
 
         bot.add_view(PainelRegrasView())
@@ -12080,6 +12189,8 @@ WIKI_CATEGORIAS = [
         {"nome": "resumo_seguranca", "uso": "!resumo_seguranca", "desc": "Exibe o resumo consolidado dos módulos de segurança e moderação", "quem": "Staff/Todo mundo", "slash": False},
 
         {"nome": "resumo_memoria", "uso": "!resumo_memoria", "desc": "Exibe estatísticas e resumo consolidado das memórias salvas", "quem": "Todo mundo", "slash": False},
+
+        {"nome": "painel_memoria", "uso": "!painel_memoria", "desc": "Painel interativo com botões para visualizar, adicionar e esquecer memórias da IA", "quem": "Todo mundo", "slash": False},
         {"nome": "compactar_memorias", "uso": "!compactar_memorias", "desc": "Compacta memórias salvas removendo duplicadas e aplicando teto", "quem": "Staff", "slash": False},
         {"nome": "bloquear", "uso": "!bloquear @player", "desc": "A IA para de falar com esse player", "quem": "Staff", "slash": True},
         {"nome": "desbloquear", "uso": "!desbloquear @player", "desc": "A IA volta a falar com o player", "quem": "Staff", "slash": True},
