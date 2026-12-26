@@ -9900,6 +9900,82 @@ async def resumo_seguranca_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+# --- Sistema de Título Personalizado dos Players (!titulo, !ver_titulo, !limpar_titulo) ---
+def _cfg_titulos():
+    cfg = config.get("titulos_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["titulos_players"] = cfg
+    return cfg
+
+
+def _salvar_titulos():
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+@bot.command(name="titulo")
+async def titulo_cmd(ctx, *, texto: str = ""):
+    """!titulo <texto> — Define seu título/alcunha personalizado no servidor."""
+    texto = texto.strip()
+    if not texto:
+        embed = discord.Embed(
+            title="🏷️ Título Personalizado",
+            description="Use `!titulo <texto>` para definir sua alcunha ou título!\nExemplo: `!titulo O Mestre do Redstone`",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed)
+        return
+    if len(texto) > 40:
+        await ctx.send("❌ Seu título pode ter no máximo 40 caracteres!")
+        return
+    texto_limpo = re.sub(r"<@!?\d+>", "", texto).strip()
+    if not texto_limpo:
+        await ctx.send("❌ Título inválido.")
+        return
+    cfg = _cfg_titulos()
+    cfg[str(ctx.author.id)] = texto_limpo
+    _salvar_titulos()
+    embed = discord.Embed(
+        title="🏷️ Título Definido!",
+        description=f"Seu novo título agora é: **« {texto_limpo} »** 🎉",
+        color=discord.Color.green()
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="ver_titulo")
+async def ver_titulo_cmd(ctx, membro: discord.Member = None):
+    """!ver_titulo [@membro] — Consulta o título personalizado de um jogador."""
+    target = membro or ctx.author
+    cfg = _cfg_titulos()
+    titulo = cfg.get(str(target.id))
+    if not titulo:
+        msg = "Você ainda não definiu um título! Use `!titulo <texto>`." if target == ctx.author else f"**{target.display_name}** ainda não possui um título definido."
+        embed = discord.Embed(title="🏷️ Título Personalizado", description=msg, color=discord.Color.orange())
+        await ctx.send(embed=embed)
+        return
+    embed = discord.Embed(
+        title=f"🏷️ Título de {target.display_name}",
+        description=f"**« {titulo} »**",
+        color=discord.Color.purple()
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="limpar_titulo")
+async def limpar_titulo_cmd(ctx):
+    """!limpar_titulo — Apaga seu título personalizado."""
+    cfg = _cfg_titulos()
+    if str(ctx.author.id) in cfg:
+        del cfg[str(ctx.author.id)]
+        _salvar_titulos()
+        embed = discord.Embed(title="🗑️ Título Removido", description="Seu título personalizado foi removido com sucesso!", color=discord.Color.green())
+        await ctx.send(embed=embed)
+    else:
+        embed = discord.Embed(title="ℹ️ Nenhum Título", description="Você não possui nenhum título configurado.", color=discord.Color.orange())
+        await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -15444,6 +15520,16 @@ async def on_message(message):
     await dar_xp(message.author)
 
     texto_baixo = message.content.strip().lower()
+
+
+    if texto_baixo in ("meu titulo", "ver meu titulo", "qual meu titulo", "mostrar meu titulo", "meu titulo no servidor"):
+        cfg_t = _cfg_titulos()
+        t_user = cfg_t.get(str(message.author.id))
+        if t_user:
+            await message.channel.send(f"🏷️ Seu título atual é: **« {t_user} »**")
+        else:
+            await message.channel.send("🏷️ Você ainda não tem um título! Use `!titulo <texto>` para definir um.")
+        return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
