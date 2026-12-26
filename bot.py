@@ -10361,6 +10361,33 @@ async def resumo_social_cmd(ctx):
 
 
 
+@bot.command(name="resumo_aprendizados")
+async def resumo_aprendizados_cmd(ctx):
+    """!resumo_aprendizados — Consolida estatísticas gerais da base de conhecimento e aprendizados do bot."""
+    apr = aprendizado if isinstance(globals().get("aprendizado"), dict) else {}
+    fatos = apr.get("fatos", []) if isinstance(apr.get("fatos"), list) else []
+    apelidos = apr.get("apelidos", {}) if isinstance(apr.get("apelidos"), dict) else {}
+    
+    tot_fatos = len(fatos)
+    tot_apelidos = len(apelidos)
+    autores = set()
+    for f in fatos:
+        if isinstance(f, dict) and f.get("autor"):
+            autores.add(str(f.get("autor")))
+            
+    embed = discord.Embed(
+        title="🧠 Resumo da Base de Aprendizados",
+        description="Consolidação estatística do conhecimento acumulado pela IA e interações da comunidade.",
+        color=discord.Color.dark_purple()
+    )
+    embed.add_field(name="📚 Fatos Aprendidos", value=f"**{tot_fatos}** fato(s)", inline=True)
+    embed.add_field(name="🏷️ Apelidos Conhecidos", value=f"**{tot_apelidos}** apelido(s)", inline=True)
+    embed.add_field(name="👥 Colaboradores", value=f"**{len(autores)}** autor(es)", inline=True)
+    embed.set_footer(text="Brasil Origins • Base de Conhecimento")
+    await ctx.send(embed=embed)
+
+
+
 @bot.command(name="resumo_metas")
 async def resumo_metas_cmd(ctx):
     """!resumo_metas — Consolida estatísticas gerais das metas e objetivos dos jogadores."""
@@ -12380,6 +12407,8 @@ WIKI_CATEGORIAS = [
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "Conecta o bot no seu canal de voz para falar textos usando a voz configurada (!voz / !tom). Suporta os comandos '!call entrar' (entra na call), '!call falar <texto>' (fala a mensagem no áudio) e '!call sair' (desconecta da call), além de aceitar pedidos em linguagem natural (ex: 'entra na call e fala oi'). Requer estar conectado em um canal de voz.", "quem": "Todos", "slash": False},
 
         {"nome": "lembrete_atividade", "uso": "!lembrete_atividade on|off|canal [#canal]|horas <1-24>", "desc": "Configura o envio periódico de lembrete de atividades e comandos da comunidade sem pings. Permite ativar/desativar, definir canal e intervalo em horas (só staff).", "quem": "Staff", "slash": False},
+
+        {"nome": "resumo_aprendizados", "uso": "!resumo_aprendizados", "desc": "Consolida estatísticas gerais da base de conhecimento e fatos aprendidos pelo bot", "quem": "Todos", "slash": False},
 
         {"nome": "hobby", "uso": "!hobby [texto] | !ver_hobby [@membro] | !limpar_hobby | !painel_hobby", "desc": "Gerencia seus hobbies e interesses pessoais (máx 100 chars). Permite definir (!hobby <texto>), visualizar (!ver_hobby [@membro]), remover (!limpar_hobby) ou abrir o painel interativo por botões e modal (!painel_hobby). Integra ao resumo social do servidor.", "quem": "Todos", "slash": False},
 
@@ -17739,6 +17768,20 @@ async def on_message(message):
         if cmd_resumo_anotacoes:
             ctx_fake = await bot.get_context(message)
             await ctx_fake.invoke(cmd_resumo_anotacoes)
+            return
+
+
+    # Atalho em linguagem natural para !resumo_aprendizados antes da IA
+    frases_resumo_aprendizados = (
+        "resumo dos aprendizados", "resumo de aprendizados", "ver resumo dos aprendizados",
+        "ver resumo de aprendizados", "status dos aprendizados", "status de aprendizados",
+        "estatisticas dos aprendizados", "estatisticas de aprendizados"
+    )
+    if any(f in message.content.lower() for f in frases_resumo_aprendizados):
+        cmd_resumo_apr = bot.get_command("resumo_aprendizados")
+        if cmd_resumo_apr:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_resumo_apr)
             return
 
 
