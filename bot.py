@@ -10234,6 +10234,26 @@ class PainelAprendizadosView(discord.ui.View):
         await interaction.response.send_modal(EsquecerAprendizadoModal())
 
 
+@bot.command(name="resumo_social")
+async def resumo_social_cmd(ctx):
+    """!resumo_social — Consolida estatísticas dos perfis sociais dos jogadores (títulos e hobbies)."""
+    cfg_tit = _cfg_titulos() if callable(globals().get("_cfg_titulos")) else config.get("titulos_players", {})
+    cfg_hob = _cfg_hobbies() if callable(globals().get("_cfg_hobbies")) else config.get("hobbies_players", {})
+    
+    tot_titulos = len(cfg_tit) if isinstance(cfg_tit, dict) else 0
+    tot_hobbies = len(cfg_hob) if isinstance(cfg_hob, dict) else 0
+    
+    embed = discord.Embed(
+        title="👥 Resumo de Perfis Sociais da Comunidade",
+        description="Consolidação dos dados de títulos personalizados e hobbies cadastrados pelos jogadores do Brasil Origins.",
+        color=discord.Color.purple()
+    )
+    embed.add_field(name="🏷️ Títulos Personalizados", value=f"**{tot_titulos}** jogador(es)", inline=True)
+    embed.add_field(name="🎮 Hobbies & Interesses", value=f"**{tot_hobbies}** jogador(es)", inline=True)
+    embed.set_footer(text="Brasil Origins • Consulta de Leitura Social")
+    await ctx.send(embed=embed)
+
+
 @bot.command(name="resumo_economia")
 async def resumo_economia_cmd(ctx):
     """!resumo_economia — Consolida e exibe estatísticas gerais da economia do servidor."""
