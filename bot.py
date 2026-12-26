@@ -12071,6 +12071,8 @@ WIKI_CATEGORIAS = [
         {"nome": "meta", "uso": "!meta [texto] | !metas [@membro] | !concluir_meta <num> | !limpar_metas | !painel_metas | !resumo_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor (máx 5 metas, 100 chars cada). Permite adicionar (!meta <texto>), listar (!metas), marcar como concluída (!concluir_meta <num>), limpar (!limpar_metas), ver o resumo geral de metas (!resumo_metas) ou usar o painel interativo por botões e modal (!painel_metas).", "quem": "Todos", "slash": False},
 
         {"nome": "anotar", "uso": "!anotar <texto> | !anotacoes [@membro] | !limpar_anotacoes [num] | !painel_anotacoes", "desc": "Gerencia suas anotações e lembretes pessoais no servidor (máx 5 anotações, 120 chars cada). Permite criar (!anotar <texto>), listar (!anotacoes), remover (!limpar_anotacoes) ou usar o painel interativo por botões e modal (!painel_anotacoes).", "quem": "Todos", "slash": False},
+
+        {"nome": "titulo", "uso": "!titulo <texto> | !ver_titulo [@membro] | !limpar_titulo | !painel_titulo", "desc": "Gerencia seu título personalizado de exibição no servidor (máx 40 caracteres). Permite definir (!titulo <texto>), visualizar (!ver_titulo [@membro]), remover (!limpar_titulo) ou abrir o painel interativo por botões e modal (!painel_titulo). Exibido nos dados do jogador e resumo social.", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
@@ -12098,6 +12100,7 @@ WIKI_ALIASES = {
     "diversao": "diversao", "fun": "diversao", "jogos": "diversao", "brincadeira": "diversao", "memes": "diversao",
     "moderacao": "moderacao", "mod": "moderacao", "staff": "moderacao", "punicao": "moderacao",
     "ticket": "tickets", "tickets": "tickets", "suporte": "tickets",
+    "titulo": "geral", "titulos": "geral",
     "configuracao": "configuracao", "config": "configuracao", "utilidades": "configuracao", "util": "configuracao",
 }
 
