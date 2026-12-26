@@ -10256,6 +10256,36 @@ async def resumo_social_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+
+@bot.command(name="resumo_metas")
+async def resumo_metas_cmd(ctx):
+    """!resumo_metas — Consolida estatísticas gerais das metas e objetivos dos jogadores."""
+    cfg_m = _cfg_metas() if callable(globals().get("_cfg_metas")) else config.get("metas_players", {})
+    tot_jogadores = len(cfg_m) if isinstance(cfg_m, dict) else 0
+    tot_metas = 0
+    tot_concluidas = 0
+    if isinstance(cfg_m, dict):
+        for uid, lista in cfg_m.items():
+            if isinstance(lista, list):
+                tot_metas += len(lista)
+                for item in lista:
+                    if isinstance(item, dict) and item.get("concluida"):
+                        tot_concluidas += 1
+    
+    tot_pendentes = max(0, tot_metas - tot_concluidas)
+    embed = discord.Embed(
+        title="🎯 Resumo Geral de Metas Pessoais",
+        description="Consolidação de dados das metas e objetivos definidos pela comunidade no Brasil Origins.",
+        color=discord.Color.teal()
+    )
+    embed.add_field(name="👥 Jogadores com Metas", value=f"**{tot_jogadores}** jogador(es)", inline=True)
+    embed.add_field(name="📋 Total de Metas", value=f"**{tot_metas}** meta(s)", inline=True)
+    embed.add_field(name="✅ Metas Concluídas", value=f"**{tot_concluidas}** meta(s)", inline=True)
+    embed.add_field(name="⏳ Metas Pendentes", value=f"**{tot_pendentes}** meta(s)", inline=True)
+    embed.set_footer(text="Brasil Origins • Consulta de Leitura de Metas")
+    await ctx.send(embed=embed)
+
+
 @bot.command(name="resumo_economia")
 async def resumo_economia_cmd(ctx):
     """!resumo_economia — Consolida e exibe estatísticas gerais da economia do servidor."""
@@ -11831,7 +11861,7 @@ WIKI_CATEGORIAS = [
 
         {"nome": "hobby", "uso": "!hobby [texto] | !ver_hobby [@membro] | !limpar_hobby | !painel_hobby", "desc": "Gerencia seus hobbies e interesses pessoais (máx 100 chars). Permite definir (!hobby <texto>), visualizar (!ver_hobby [@membro]), remover (!limpar_hobby) ou abrir o painel interativo por botões e modal (!painel_hobby). Integra ao resumo social do servidor.", "quem": "Todos", "slash": False},
 
-        {"nome": "meta", "uso": "!meta [texto] | !metas [@membro] | !concluir_meta <num> | !limpar_metas | !painel_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor (máx 5 metas, 100 chars cada). Permite adicionar (!meta <texto>), listar (!metas), marcar como concluída (!concluir_meta <num>), limpar (!limpar_metas) ou usar o painel interativo por botões e modal (!painel_metas).", "quem": "Todos", "slash": False},
+        {"nome": "meta", "uso": "!meta [texto] | !metas [@membro] | !concluir_meta <num> | !limpar_metas | !painel_metas | !resumo_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor (máx 5 metas, 100 chars cada). Permite adicionar (!meta <texto>), listar (!metas), marcar como concluída (!concluir_meta <num>), limpar (!limpar_metas), ver o resumo geral de metas (!resumo_metas) ou usar o painel interativo por botões e modal (!painel_metas).", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
@@ -17124,6 +17154,20 @@ async def on_message(message):
         if cmd_resumo_regras:
             ctx_fake = await bot.get_context(message)
             await ctx_fake.invoke(cmd_resumo_regras)
+            return
+
+
+    # Atalho em linguagem natural para !resumo_metas antes da IA
+    frases_resumo_metas = (
+        "resumo das metas", "resumo de metas", "ver resumo das metas",
+        "ver resumo de metas", "status das metas", "status de metas",
+        "estatisticas das metas", "estatisticas de metas"
+    )
+    if any(f in message.content.lower() for f in frases_resumo_metas):
+        cmd_resumo_metas = bot.get_command("resumo_metas")
+        if cmd_resumo_metas:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_resumo_metas)
             return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
