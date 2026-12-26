@@ -17366,6 +17366,20 @@ async def on_message(message):
             return
 
 
+    # Atalho em linguagem natural para !metas antes da IA
+    frases_minhas_metas = (
+        "minhas metas", "ver minhas metas", "mostrar minhas metas",
+        "olhar minhas metas", "meus objetivos", "ver meus objetivos",
+        "mostrar meus objetivos", "olhar meus objetivos"
+    )
+    if any(f in message.content.lower() for f in frases_minhas_metas):
+        cmd_metas_pessoais = bot.get_command("metas")
+        if cmd_metas_pessoais:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_metas_pessoais)
+            return
+
+
     # Atalho em linguagem natural para !resumo_metas antes da IA
     frases_resumo_metas = (
         "resumo das metas", "resumo de metas", "ver resumo das metas",
