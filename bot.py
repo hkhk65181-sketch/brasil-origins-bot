@@ -13755,10 +13755,34 @@ async def desbloquear_cmd(ctx, membro: discord.Member):
 async def bloqueados_cmd(ctx):
     """!bloqueados — lista os players que a IA ignora (só staff)."""
     if not bloqueados:
-        await ctx.send("Ninguém tá bloqueado.")
+        embed = discord.Embed(
+            title="🔇 Players Bloqueados",
+            description="Nenhum player está bloqueado no momento.\n\n💡 Use `!bloquear @player` para impedir a IA de responder a um membro.",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed)
         return
-    linhas = [f"**{i + 1}.** {b.get('nome', b.get('id'))} (por {b.get('por', '?')})" for i, b in enumerate(bloqueados)]
-    await _enviar_em_partes(ctx.send, "🔇 **Players bloqueados — a IA não fala com eles**\n" + "\n".join(linhas))
+    linhas = []
+    for i, b in enumerate(bloqueados, 1):
+        if isinstance(b, dict):
+            nome = b.get("nome") or b.get("id") or "Player Desconhecido"
+            por = b.get("por") or "?"
+        else:
+            nome = str(b)
+            por = "?"
+        linhas.append(f"**{i}.** {nome} *(por {por})*")
+    
+    texto = "\n".join(linhas)
+    if len(texto) <= 3800:
+        embed = discord.Embed(
+            title=f"🔇 Players Bloqueados ({len(bloqueados)})",
+            description="A IA não responde nem interage com os membros da lista:\n\n" + texto,
+            color=discord.Color.red()
+        )
+        embed.set_footer(text="Use !desbloquear @player para liberar um membro.")
+        await ctx.send(embed=embed)
+    else:
+        await _enviar_em_partes(ctx.send, f"🔇 **Players bloqueados ({len(bloqueados)}) — a IA não fala com eles**\n" + texto)
 
 
 @bot.command(name="apagar")
