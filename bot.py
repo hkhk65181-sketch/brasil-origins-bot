@@ -10110,7 +10110,7 @@ def texto_ajuda():
         "`!warn @alguém <motivo>` — avisa um player (só staff)\n"
         "`!avisos [@alguém]` — lista os avisos\n"
         "`!mute @alguém <min>`, `!kick @alguém`, `!ban @alguém` — moderação (só staff)\n"
-        "`!sorteio server|fora <minutos> <prêmio>` — sorteio com reação: server analisa e entrega/fila o prêmio do Minecraft (ex: raça Herobrine), fora é entrega manual; escolhe vencedores e cargos que pode/não pode participar (só staff; sem tipo pergunta nos botões) | `!sorteios` `!cancelar_sorteio` `!entrega_sorteio` `!setup_sorteio` (dono)\n"
+        "`!sorteio server|fora <minutos> <prêmio>` — sorteio com reação: server analisa e entrega/fila o prêmio do Minecraft (ex: raça Herobrine), fora é entrega manual; escolhe vencedores, cargos que pode/não pode participar e a hora que termina no horário de Brasília (ex: `!sorteio server termina às 20:00 raça Herobrine`, `termina amanhã 07:00`, `termina 26/12 20:00`) (só staff; sem tipo pergunta nos botões) | `!sorteios` `!cancelar_sorteio` `!skip_sorteio [id]` (skipa/encerra agora, só dono/ADM) `!entrega_sorteio` `!setup_sorteio` (dono)\n"
         "`!agendar amanhã 07:00 | @everyone revive` ou `| @Staff reunião` — agenda mensagem/ping de cargo (só staff); ping de cargo na hora: `marca o cargo Staff`\n"        "\n**💰 Economia (Origins Coins):**\n"
         "`!daily` — bônus diário | `!saldo` — seu saldo | `!ranking` — top 10\n"
         "`!transferir @user <qtd>` — transfere moedas | `!transacoes` — histórico\n"
@@ -10288,11 +10288,12 @@ WIKI_CATEGORIAS = [
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
-        {"nome": "sorteio", "uso": "!sorteio server|fora <minutos> <prêmio>", "desc": "Sorteio com reação 🎉: server analisa o prêmio do Minecraft (raça Herobrine, item, VIP, cargo, coins) e entrega ou põe na fila com comando pro console; fora é prêmio externo com entrega manual; sem tipo pergunta nos botões; persistente (sobrevive a restart)", "quem": "Staff", "slash": True},
+        {"nome": "sorteio", "uso": "!sorteio server|fora <minutos|termina às HH:MM> <prêmio>", "desc": "Sorteio com reação 🎉: server analisa o prêmio do Minecraft (raça Herobrine, item, VIP, cargo, coins) e entrega ou põe na fila com comando pro console; fora é prêmio externo com entrega manual; sem tipo pergunta nos botões; dá pra escolher a hora que termina no horário de Brasília (termina às 20:00 / termina amanhã 07:00 / termina 26/12 20:00; sem dia, se a hora já passou hoje vai pra amanhã); persistente (sobrevive a restart)", "quem": "Staff", "slash": True},
         {"nome": "setup_sorteio", "uso": "!setup_sorteio [#canal]", "desc": "Só o dono: canal privado da fila de entrega dos sorteios", "quem": "Só o dono", "slash": False},
         {"nome": "entrega_sorteio", "uso": "!entrega_sorteio listar|nick <id> <nick>|entregue <id>|comando <id>", "desc": "Fila de entrega dos sorteios: ganhador manda o nick do Minecraft, staff vê o comando e marca entregue", "quem": "Todos/staff", "slash": False},
         {"nome": "sorteios", "uso": "!sorteios", "desc": "Lista sorteios ativos e entregas pendentes", "quem": "Todos", "slash": False},
-        {"nome": "cancelar_sorteio", "uso": "!cancelar_sorteio [id]", "desc": "Cancela um sorteio ativo", "quem": "Staff", "slash": False},
+        {"nome": "cancelar_sorteio", "uso": "!cancelar_sorteio [id]", "desc": "Cancela um sorteio ativo (sem sortear)", "quem": "Staff", "slash": False},
+        {"nome": "skip_sorteio", "uso": "!skip_sorteio [id]", "desc": "Skipa/encerra o sorteio AGORA e já sorteia os ganhadores (aliases !encerrar_sorteio !skipar_sorteio; ou marcando o bot: skipa o sorteio). Só dono/ADM", "quem": "Dono/ADM", "slash": False},
     ]),
 ]
 
@@ -11894,6 +11895,10 @@ async def ban_cmd(ctx, membro: discord.Member, *, motivo: str = "sem motivo"):
 # _loop_sorteios (on_ready) finaliza na hora certa mesmo se o bot reiniciar.
 # Setup só do dono: !setup_sorteio [#canal] escolhe o canal (privado!) onde
 # a fila de entrega/comandos é postada.
+# Hora de término escolhível (horário de Brasília): "termina às 20:00",
+# "termina amanhã 07:00", "termina 26/12 20:00" — a hora explícita vence a
+# duração em minutos. !skip_sorteio [id] (só dono/ADM) encerra AGORA já
+# sorteando os ganhadores (diferente de cancelar, que não sorteia).
 ARQUIVO_SORTEIOS = os.path.join(PASTA_DADOS, "sorteios.json")
 _sorteios_db = carregar_json(ARQUIVO_SORTEIOS, {"config": {}, "sorteios": {}, "entregas": {}, "seq": 0})
 if not isinstance(_sorteios_db, dict):
@@ -11904,6 +11909,7 @@ for _k in ("config", "sorteios", "entregas"):
 if not isinstance(_sorteios_db.get("seq"), int):
     _sorteios_db["seq"] = 0
 _ultimo_sorteio = {}
+_sorteios_finalizando = set()  # trava anti-duplo: skip + loop ao mesmo tempo
 
 # Raças do addon (id interno -> nomes que a staff pode escrever).
 _RACAS_SORTEIO = {
@@ -12020,6 +12026,132 @@ def _parse_sorteio(texto):
     texto = re.sub(r"\s+(?:por|durante)$", "", texto, flags=re.I).strip()
     return tipo, minutos, ganhadores, texto
 
+
+
+def _agora_br_sorteio():
+    """Agora em America/Sao_Paulo (Railway roda em UTC)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Sao_Paulo"))
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=-3)))
+
+
+def _fmt_hora_br_sorteio(epoch):
+    """Epoch -> '25/12/2026 às 20:00' no horário de Brasília."""
+    tz = _agora_br_sorteio().tzinfo
+    return datetime.fromtimestamp(int(epoch), tz=tz).strftime("%d/%m/%Y às %H:%M")
+
+
+def _parse_hora_termino_sorteio(texto, agora=None):
+    """Escolher a HORA que o sorteio termina, no horário de Brasília.
+
+    Aceita: "termina às 20:00", "acaba 20h30", "encerra às 20h",
+    "termina hoje 20:00", "termina amanhã 07:00", "termina 26/12 20:00",
+    "termina 26/12/2026 às 20:00", "amanhã 07:00", "26/12 20:00".
+    Sem dia: hoje se a hora ainda não passou, senão amanhã.
+    Retorna (termina_epoch|None, texto_sem_a_hora, erro|None)."""
+    texto = texto or ""
+    sem = _sem_acento(texto)
+    padrao = re.compile(
+        r"\b(?:(?P<kw>termina|acaba|encerra|finaliza|fim|ate)\s+)?"
+        r"(?:(?P<as1>as)\s+)?"
+        r"(?:(?P<dia>hoje|amanha)\s+(?:(?P<as2>as)\s+)?"
+        r"|(?P<data>\d{1,2}/\d{1,2}(?:/\d{2,4})?)\s+(?:(?P<as3>as)\s+)?)?"
+        r"(?P<hora>\d{1,2})(?:(?P<sep>[:h])(?P<min>\d{2})?(?:h)?)?"
+        r"(?P<minuto_txt>\s*(?:min|minutos?))?\b"
+        r"(?:\s+(?P<dia2>hoje|amanha)\b)?")
+    m = None
+    for cand in padrao.finditer(sem):
+        # Sem palavra-chave, só vale com dia/data explícitos ("amanhã 07:00").
+        if not cand.group("kw") and not (cand.group("dia") or cand.group("data")):
+            continue
+        # Hora pelada: com "às" antes ("termina às 20") ou logo depois de
+        # termina/acaba/encerra/finaliza ("termina 20 raça..."), mas nunca
+        # "termina 10 minutos" (isso é duração, não hora).
+        if not cand.group("sep") and not (cand.group("as1") or cand.group("as2")
+                                          or cand.group("as3")):
+            if cand.group("kw") not in ("termina", "acaba", "encerra", "finaliza"):
+                continue
+            if cand.group("minuto_txt"):
+                continue
+        m = cand
+        break
+    if m is None:
+        return None, texto, None
+    hora = int(m.group("hora"))
+    minuto = int(m.group("min") or 0)
+    if hora > 23 or minuto > 59:
+        return None, texto, (f"hora inválida ({hora:02d}:{minuto:02d}) — "
+                             "usa tipo `termina às 20:00` (horário de Brasília)")
+    agora = agora or _agora_br_sorteio()
+    if agora.tzinfo is None:
+        agora = agora.replace(tzinfo=_agora_br_sorteio().tzinfo)
+    dia_txt = m.group("dia") or m.group("dia2")
+    data_txt = m.group("data")
+    ano_explicito = bool(data_txt and data_txt.count("/") == 2)
+    try:
+        if data_txt:
+            partes = [int(x) for x in data_txt.split("/")]
+            ano = partes[2] + (2000 if partes[2] < 100 else 0) if ano_explicito else agora.year
+            termina = agora.replace(year=ano, month=partes[1], day=partes[0],
+                                    hour=hora, minute=minuto, second=0, microsecond=0)
+        else:
+            termina = agora.replace(hour=hora, minute=minuto, second=0, microsecond=0)
+            if dia_txt == "amanha":
+                termina += timedelta(days=1)
+    except ValueError:
+        return None, texto, ("data/hora inválida — usa tipo `termina 26/12 20:00` "
+                             "(horário de Brasília)")
+    if termina <= agora:
+        if dia_txt == "hoje" or ano_explicito:
+            return None, texto, (f"essa hora já passou ({_fmt_hora_br_sorteio(termina.timestamp())} "
+                                 "de Brasília) — escolhe uma hora futura")
+        # Sem dia (ou data sem ano): próxima ocorrência.
+        if data_txt:
+            try:
+                termina = termina.replace(year=termina.year + 1)
+            except ValueError:  # 29/02 em ano não bissexto
+                termina += timedelta(days=365)
+        else:
+            termina += timedelta(days=1)
+    if (termina - agora).total_seconds() > 7 * 24 * 3600:
+        return None, texto, ("o sorteio tem que terminar em até 7 dias — "
+                             f"{_fmt_hora_br_sorteio(termina.timestamp())} (Brasília) tá longe demais")
+    limpo = (texto[:m.start()] + texto[m.end():]).strip(" ,;")
+    limpo = re.sub(r"\s{2,}", " ", limpo)
+    return int(termina.timestamp()), limpo, None
+
+
+def _pode_skipar_sorteio(autor, guild):
+    """Skipar/encerrar sorteio agora: só dono (guild/pessoal) ou ADM."""
+    if autor is None or guild is None:
+        return False
+    if _eh_dono_staff(autor, guild):
+        return True
+    perms = getattr(autor, "guild_permissions", None)
+    return bool(getattr(perms, "administrator", False))
+
+
+def _pedido_skip_sorteio(pergunta):
+    """'skipa o sorteio', 'encerra o sorteio agora', 'termina o sorteio #3'
+    -> (True, id|0). Citação/relato/pergunta não dispara."""
+    texto = _sem_acento(pergunta or "").strip()
+    if not texto or "?" in texto:
+        return False, 0
+    if texto.startswith(("como ", "ele ", "ela ", "o bot ", "por que", "porque")):
+        return False, 0
+    if "nao funcionou" in texto or "nao encerrou" in texto or "nao skipou" in texto:
+        return False, 0
+    m = re.search(r"\b(?:skipa|skipar|skip|encerra|encerrar|termina|terminar|"
+                  r"finaliza|finalizar|pula|pular)\s+(?:agora\s+)?(?:o\s+)?sorteio\b"
+                  r"(?:\s+agora)?(?:\s*#?\s*(\d+))?", texto)
+    if not m:
+        return False, 0
+    antes = texto[max(0, m.start() - 16):m.start()]
+    if "nao " in antes or antes.rstrip().endswith("nao"):
+        return False, 0
+    return True, int(m.group(1) or 0)
 
 
 def _resolver_cargo_sorteio(guild, nome):
@@ -12172,7 +12304,18 @@ async def _criar_entregas(guild, sorteio, ganhadores):
 
 
 async def _finalizar_sorteio(sorteio):
-    """Sorteia os ganhadores de um sorteio ativo (chamado pelo loop)."""
+    """Sorteia os ganhadores uma vez só (loop ou skip, sem duplicar)."""
+    if sorteio.get("status") != "ativo" or sorteio.get("id") in _sorteios_finalizando:
+        return
+    _sorteios_finalizando.add(sorteio.get("id"))
+    try:
+        await _finalizar_sorteio_inner(sorteio)
+    finally:
+        _sorteios_finalizando.discard(sorteio.get("id"))
+
+
+async def _finalizar_sorteio_inner(sorteio):
+    """Sorteia os ganhadores de um sorteio ativo (chamado pelo loop/skip)."""
     guild = bot.get_guild(sorteio["guild_id"])
     canal = guild.get_channel(sorteio["canal_id"]) if guild else None
     if canal is None:
@@ -12231,7 +12374,13 @@ async def sorteio_cmd(ctx, *, texto: str = ""):
     Server = prêmio do Minecraft (raça Herobrine, item, VIP...): o bot analisa
     e entrega/fila com comando. Fora = prêmio externo, entrega manual.
     Ex: !sorteio server 10 raça Herobrine 3 vencedores só cargo VIP pode participar, cargo Staff não pode | !sorteio fora 30 Nitro |
-    !sorteio 10 cargo @VIP (sem tipo ele pergunta nos botões)"""
+    !sorteio server termina às 20:00 raça Herobrine (hora de Brasília; também
+    termina amanhã 07:00 / termina 26/12 20:00) | !sorteio 10 cargo @VIP
+    (sem tipo ele pergunta nos botões). Skipar/encerrar agora: !skip_sorteio"""
+    termina_hora, texto, erro_hora = _parse_hora_termino_sorteio(texto)
+    if erro_hora:
+        await ctx.send(f"🎁 {erro_hora} 🙂")
+        return
     tipo, minutos, ganhadores_qtd, premio = _parse_sorteio(texto)
     premio, cargos_ok, cargos_fora, erro_cargo = _parse_restricoes_cargo(ctx.guild, premio)
     if erro_cargo:
@@ -12243,14 +12392,17 @@ async def sorteio_cmd(ctx, *, texto: str = ""):
         cargos_fora = [ctx.guild.get_role(i) for i in cfg_padrao.get("cargos_bloqueados_ids", [])]
         cargos_ok = [c for c in cargos_ok if c]
         cargos_fora = [c for c in cargos_fora if c]
-    if minutos is None:
-        minutos = 10
-    if minutos < 1 or minutos > 10080:
-        await ctx.send("O sorteio tem que durar de 1 minuto até 7 dias 🙂")
-        return
+    if termina_hora is None:
+        if minutos is None:
+            minutos = 10
+        if minutos < 1 or minutos > 10080:
+            await ctx.send("O sorteio tem que durar de 1 minuto até 7 dias "
+                           "(ou escolhe a hora: `termina às 20:00`) 🙂")
+            return
     if not premio:
-        await ctx.send("Fala o prêmio: `!sorteio server 10 raça Herobrine` ou "
-                       "`!sorteio fora 10 Nitro` 🙂")
+        await ctx.send("Fala o prêmio: `!sorteio server 10 raça Herobrine`, "
+                       "`!sorteio fora 10 Nitro` ou "
+                       "`!sorteio server termina às 20:00 raça Herobrine` 🙂")
         return
     if tipo is None:
         view = _EscolhaTipoSorteioView(ctx.author.id)
@@ -12283,7 +12435,8 @@ async def sorteio_cmd(ctx, *, texto: str = ""):
     analise = _analisar_premio_sorteio(tipo, premio, cargo)
     _sorteios_db["seq"] += 1
     sid = _sorteios_db["seq"]
-    termina = int(time.time()) + minutos * 60
+    # Hora escolhida (Brasília) vence a duração em minutos.
+    termina = termina_hora or (int(time.time()) + minutos * 60)
     rotulo = "🎮 Prêmio do servidor" if tipo == "server" else "🌍 Prêmio de fora"
     embed = discord.Embed(
         title="🎉 Sorteio — Brasil Origins",
@@ -12293,7 +12446,8 @@ async def sorteio_cmd(ctx, *, texto: str = ""):
                      + (f"**Quem pode:** só {', '.join(c.mention for c in cargos_ok)}\n" if cargos_ok else "")
                      + (f"**Quem não pode:** {', '.join(c.mention for c in cargos_fora)}\n" if cargos_fora else "")
                      + f"Reage com 🎉 para participar!\n"
-                     f"Termina <t:{termina}:R> (<t:{termina}:f>)"),
+                     f"**Termina:** {_fmt_hora_br_sorteio(termina)} "
+                     f"(horário de Brasília) · <t:{termina}:R>"),
         color=discord.Color.gold(),
     )
     embed.set_footer(text=f"Sorteio #{sid} de {ctx.author.display_name}")
@@ -12305,6 +12459,7 @@ async def sorteio_cmd(ctx, *, texto: str = ""):
         "premio": premio[:300], "analise": analise,
         "cargo_id": cargo.id if cargo else None,
         "ganhadores_qtd": ganhadores_qtd, "termina_em": termina,
+        "hora_escolhida": bool(termina_hora),
         "cargos_permitidos_ids": [c.id for c in cargos_ok],
         "cargos_bloqueados_ids": [c.id for c in cargos_fora],
         "status": "ativo", "participantes": [], "ganhadores": [],
@@ -12323,7 +12478,8 @@ async def sorteios_cmd(ctx):
     linhas = []
     for s in sorted(ativos, key=lambda x: x["id"]):
         rotulo = "🎮 server" if s["tipo"] == "server" else "🌍 fora"
-        linhas.append(f"🎉 #{s['id']} {rotulo} **{s['premio']}** — termina <t:{s['termina_em']}:R>")
+        linhas.append(f"🎉 #{s['id']} {rotulo} **{s['premio']}** — termina "
+                      f"{_fmt_hora_br_sorteio(s['termina_em'])} (Brasília) · <t:{s['termina_em']}:R>")
     for e in sorted(pendentes, key=lambda x: x["id"]):
         linhas.append(f"🎁 Entrega #{e['id']}: **{e['premio']}** pra <@{e['ganhador_id']}> "
                       f"({e['status']})")
@@ -12347,6 +12503,28 @@ async def cancelar_sorteio_cmd(ctx, sorteio_id: int = 0):
     alvo["status"] = "cancelado"
     _salvar_sorteios()
     await ctx.send(f"🛑 Sorteio #{alvo['id']} **{alvo['premio']}** cancelado.")
+
+
+@bot.command(name="skip_sorteio", aliases=["encerrar_sorteio", "skipar_sorteio", "terminar_sorteio"])
+async def skip_sorteio_cmd(ctx, sorteio_id: int = 0):
+    """!skip_sorteio [id] — skipa/encerra o sorteio AGORA já sorteando os
+    ganhadores (só dono/ADM). Sem id, encerra o sorteio ativo mais novo."""
+    if ctx.guild is None or not _pode_skipar_sorteio(ctx.author, ctx.guild):
+        await ctx.send("Só dono/ADM pode skipar/encerrar o sorteio agora 🙂")
+        return
+    alvo = None
+    if sorteio_id:
+        alvo = _sorteios_db["sorteios"].get(str(sorteio_id))
+    else:
+        ativos = [s for s in _sorteios_db["sorteios"].values()
+                  if s.get("guild_id") == ctx.guild.id and s.get("status") == "ativo"]
+        alvo = max(ativos, key=lambda x: x["id"]) if ativos else None
+    if not alvo or alvo.get("status") != "ativo" or alvo.get("guild_id") != ctx.guild.id:
+        await ctx.send("Não achei sorteio ativo com esse id 🙂 (`!sorteios` lista)")
+        return
+    await ctx.send(f"⏭️ Skipando o sorteio #{alvo['id']} **{alvo['premio']}** — "
+                   "encerrando agora e sorteando os ganhadores...")
+    await _finalizar_sorteio(alvo)
 
 
 @bot.command(name="setup_sorteio")
@@ -12385,7 +12563,7 @@ async def setup_sorteio_cmd(ctx, canal: discord.TextChannel = None, *, resto: st
     atual = cfg.get("canal_entrega_id")
     onde = f"<#{atual}>" if atual else "nenhum (entregas só aparecem no `!sorteios`)"
     await ctx.send(f"🎁 Setup do sorteio — canal da fila de entrega: {onde}\n"
-                   "Uso: `!sorteio server 10 raça Herobrine` · `!sorteio fora 10 Nitro` · "
+                   "Uso: `!sorteio server 10 raça Herobrine` · `!sorteio server termina às 20:00 raça Herobrine` · `!skip_sorteio [id]` (dono/ADM) · "
                    "`!entrega_sorteio listar|nick|entregue <id>`")
 
 
@@ -14765,6 +14943,14 @@ async def executar_comando_natural(message, pergunta):
             return True
         await ctx.invoke(comando, message.channel)
         return True
+    # Skipar sorteio falando normal (marcando o bot): "skipa o sorteio",
+    # "encerra o sorteio agora" — a trava dono/ADM fica no comando.
+    _quer_skip, _skip_id = _pedido_skip_sorteio(pergunta)
+    if _quer_skip:
+        comando = bot.get_command("skip_sorteio")
+        ctx = await bot.get_context(message)
+        await ctx.invoke(comando, sorteio_id=_skip_id)
+        return True
     # Sorteio falando normal: "faz sorteio de cargo VIP por 10 minutos"
     m_sort = re.search(r"\b(?:faz|cria|abre|inicia)\s+(?:um\s+)?sorteio\s+(?:de\s+)?(.+)$", pergunta, re.I)
     if m_sort:
@@ -16469,14 +16655,19 @@ async def slash_ban(interaction: discord.Interaction, membro: discord.Member, mo
 
 @bot.tree.command(name="sorteio", description="Cria um sorteio com reação 🎉")
 @discord.app_commands.describe(tipo="server = prêmio do Minecraft, fora = prêmio externo",
-                               minutos="Minutos", vencedores="Quantidade de vencedores", premio="Prêmio (pode citar: só cargo VIP pode participar, cargo Staff não pode)")
+                               minutos="Minutos (ignorado se preencher termina)", vencedores="Quantidade de vencedores", premio="Prêmio (pode citar: só cargo VIP pode participar, cargo Staff não pode)",
+                               termina="Hora que termina, horário de Brasília: 20:00, amanhã 07:00, 26/12 20:00 (vazio = usa minutos)")
 @discord.app_commands.choices(tipo=[
     discord.app_commands.Choice(name="🎮 Do servidor", value="server"),
     discord.app_commands.Choice(name="🌍 De fora", value="fora")])
 async def slash_sorteio(interaction: discord.Interaction, tipo: str = 'server',
-                        minutos: int = 10, vencedores: int = 1, premio: str = 'prêmio'):
-    await _executar_comando_slash(interaction, "sorteio",
-                                  texto=f"{tipo} {minutos} {max(1, min(20, vencedores))} vencedores {premio}")
+                        minutos: int = 10, vencedores: int = 1, premio: str = 'prêmio',
+                        termina: str = ''):
+    if (termina or '').strip():
+        texto = f"{tipo} termina {termina.strip()} {max(1, min(20, vencedores))} vencedores {premio}"
+    else:
+        texto = f"{tipo} {minutos} {max(1, min(20, vencedores))} vencedores {premio}"
+    await _executar_comando_slash(interaction, "sorteio", texto=texto)
 
 @bot.tree.command(name="agendar", description="Agenda uma mensagem para uma hora")
 @discord.app_commands.describe(resto="Texto do comando")
