@@ -10231,6 +10231,37 @@ class PainelAprendizadosView(discord.ui.View):
         await interaction.response.send_modal(EsquecerAprendizadoModal())
 
 
+@bot.command(name="resumo_economia")
+async def resumo_economia_cmd(ctx):
+    """!resumo_economia — Consolida e exibe estatísticas gerais da economia do servidor."""
+    if not isinstance(economia, dict) or not economia:
+        await ctx.send("📊 **Resumo da Economia**: Nenhuma conta registrada no sistema ainda.")
+        return
+    
+    total_contas = len(economia)
+    saldos = [dados.get("saldo", 0) for dados in economia.values() if isinstance(dados, dict) and isinstance(dados.get("saldo"), (int, float))]
+    total_moedas = sum(saldos) if saldos else 0
+    maior_saldo = max(saldos) if saldos else 0
+    media_moedas = (total_moedas / total_contas) if total_contas > 0 else 0
+    
+    empregados = sum(1 for dados in economia.values() if isinstance(dados, dict) and dados.get("job"))
+    total_transacoes = sum(len(dados.get("transacoes", [])) for dados in economia.values() if isinstance(dados, dict) and isinstance(dados.get("transacoes"), list))
+    
+    embed = discord.Embed(
+        title="💰 Resumo Geral da Economia",
+        description="Consolidação de dados econômicos em tempo real do servidor Brasil Origins.",
+        color=discord.Color.gold()
+    )
+    embed.add_field(name="👥 Contas Ativas", value=f"**{total_contas}** jogador(es)", inline=True)
+    embed.add_field(name="🪙 Coins em Circulação", value=f"**{int(total_moedas):,}** Origins Coins", inline=True)
+    embed.add_field(name="📊 Média por Jogador", value=f"**{int(media_moedas):,}** Origins Coins", inline=True)
+    embed.add_field(name="💼 Jogadores Empregados", value=f"**{empregados}** trabalhador(es)", inline=True)
+    embed.add_field(name="🏆 Maior Fortuna", value=f"**{int(maior_saldo):,}** Origins Coins", inline=True)
+    embed.add_field(name="📜 Transações Registradas", value=f"**{total_transacoes}** histórico(s)", inline=True)
+    embed.set_footer(text="Brasil Origins • Consulta de Leitura de Economia")
+    await ctx.send(embed=embed)
+
+
 @bot.command(name="painel_aprendizados")
 async def painel_aprendizados_cmd(ctx):
     """!painel_aprendizados — Exibe o painel interativo de aprendizados do bot."""
@@ -15879,6 +15910,12 @@ async def on_message(message):
     if any(p in t_msg_lower for p in ("resumo das memorias", "resumo de memorias", "resumo da memoria", "ver resumo de memoria")):
         ctx_fake = await bot.get_context(message)
         await resumo_memoria_cmd(ctx_fake)
+        return
+
+
+    if any(p in t_msg_lower for p in ("resumo da economia", "resumo de economia", "resumo da eco", "ver resumo da economia")):
+        ctx_fake = await bot.get_context(message)
+        await resumo_economia_cmd(ctx_fake)
         return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
