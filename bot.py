@@ -10510,6 +10510,100 @@ async def compactar_aprendizados_cmd(ctx):
     await ctx.send(embed=embed, view=PainelHobbyView())
 
 
+class DefinirTituloModal(discord.ui.Modal, title="🏷️ Definir Título Personalizado"):
+    titulo_input = discord.ui.TextInput(
+        label="Seu Título",
+        placeholder="Ex: O Destruidor de Dragões",
+        max_length=50,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        texto = _filtrar_palavroes(self.titulo_input.value.strip())[:50]
+        if not texto:
+            await interaction.response.send_message("❌ Por favor, digite um título válido.", ephemeral=True)
+            return
+
+        cfg = _cfg_titulos()
+        cfg[str(interaction.user.id)] = {
+            "titulo": texto,
+            "quando": datetime.now().strftime("%d/%m/%Y %H:%M")
+        }
+        salvar_json(ARQUIVO_CONFIG, config)
+
+        embed = discord.Embed(
+            title="✅ Título Atualizado",
+            description=f"Seu título foi alterado para:\n\n✨ **{texto}**",
+            color=discord.Color.green()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class PainelTituloView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🏷️ Ver Meu Título", style=discord.ButtonStyle.primary, custom_id="painel_titulo_ver", row=0)
+    async def ver_titulo(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_titulos()
+        dados = cfg.get(str(interaction.user.id))
+        if isinstance(dados, dict) and dados.get("titulo"):
+            t = dados["titulo"]
+            embed = discord.Embed(
+                title="🏷️ Seu Título Personalizado",
+                description=f"Seu título atual é:\n\n✨ **{t}**",
+                color=discord.Color.blue()
+            )
+        else:
+            embed = discord.Embed(
+                title="ℹ️ Nenhum Título",
+                description="Você ainda não definiu um título personalizado. Clique em **✏️ Definir Título** para escolher um!",
+                color=discord.Color.orange()
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="✏️ Definir Título", style=discord.ButtonStyle.success, custom_id="painel_titulo_definir", row=0)
+    async def definir_titulo(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(DefinirTituloModal())
+
+    @discord.ui.button(label="🗑️ Limpar Título", style=discord.ButtonStyle.danger, custom_id="painel_titulo_limpar", row=0)
+    async def limpar_titulo(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_titulos()
+        uid = str(interaction.user.id)
+        if uid in cfg:
+            cfg.pop(uid, None)
+            salvar_json(ARQUIVO_CONFIG, config)
+            embed = discord.Embed(
+                title="🗑️ Título Removido",
+                description="Seu título personalizado foi removido com sucesso!",
+                color=discord.Color.green()
+            )
+        else:
+            embed = discord.Embed(
+                title="ℹ️ Nenhum Título",
+                description="Você não possui nenhum título configurado para remover.",
+                color=discord.Color.orange()
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@bot.command(name="painel_titulo")
+async def painel_titulo_cmd(ctx):
+    """!painel_titulo — Abre o painel interativo com botões para gerenciar seu título personalizado."""
+    embed = discord.Embed(
+        title="🏷️ Painel de Título Personalizado",
+        description=(
+            "Gerencie seu título personalizado do Discord!\n\n"
+            "• **🏷️ Ver Meu Título:** Exibe seu título cadastrado.\n"
+            "• **✏️ Definir Título:** Escreva um novo título personalizado.\n"
+            "• **🗑️ Limpar Título:** Remove seu título atual."
+        ),
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text="Brasil Origins • Título Personalizado")
+    await ctx.send(embed=embed, view=PainelTituloView())
+
+
 
 @bot.event
 async def on_ready():
@@ -10544,6 +10638,8 @@ async def on_ready():
         bot._views_persistentes_registradas = True
         bot.add_view(PainelTicketView())
         bot.add_view(PainelAprendizadosView())
+
+        bot.add_view(PainelTituloView())
         bot.add_view(FecharTicketView())
         bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
