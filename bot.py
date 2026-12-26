@@ -10101,6 +10101,152 @@ async def compactar_memorias_cmd(ctx):
     await ctx.send(embed=embed)
 
 
+# --- Painel Interativo de Aprendizados do Bot (!painel_aprendizados) ---
+class AdicionarAprendizadoModal(discord.ui.Modal, title="Ensinar o Bot (Aprendizado)"):
+    fato = discord.ui.TextInput(
+        label="O que o bot deve aprender?",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: O Luan é o construtor principal do servidor",
+        min_length=5,
+        max_length=250,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        texto = self.fato.value.strip()
+        if not texto:
+            await interaction.response.send_message("❌ O texto do aprendizado não pode ser vazio.", ephemeral=True)
+            return
+        
+        fatos = aprendizado.get("fatos")
+        if not isinstance(fatos, list):
+            fatos = []
+            aprendizado["fatos"] = fatos
+
+        for f in fatos:
+            if isinstance(f, dict) and str(f.get("texto", "")).lower() == texto.lower():
+                await interaction.response.send_message("ℹ️ Eu já aprendi essa informação anteriormente!", ephemeral=True)
+                return
+
+        fatos.append({
+            "texto": texto,
+            "autor": interaction.user.display_name,
+            "quando": datetime.now().strftime("%d/%m/%Y %H:%M")
+        })
+        salvar_aprendizado()
+        
+        embed = discord.Embed(
+            title="🧠 Novo Aprendizado Registrado",
+            description=f"Aprendi com sucesso! ✅\n\n> _{texto}_",
+            color=discord.Color.green()
+        )
+        embed.set_footer(text=f"Ensinado por {interaction.user.display_name}")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class EsquecerAprendizadoModal(discord.ui.Modal, title="Esquecer Aprendizado"):
+    numero = discord.ui.TextInput(
+        label="Número do Aprendizado",
+        style=discord.TextStyle.short,
+        placeholder="Digite o número (ex: 1)",
+        min_length=1,
+        max_length=5,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        member = interaction.guild.get_member(interaction.user.id) if interaction.guild else None
+        is_staff = False
+        if interaction.user.id == DONO_PESSOAL_ID or (member and member.guild_permissions.manage_guild):
+            is_staff = True
+
+        if not is_staff:
+            await interaction.response.send_message("❌ Apenas membros da Staff podem remover aprendizados registrados.", ephemeral=True)
+            return
+
+        try:
+            num = int(self.numero.value.strip())
+        except ValueError:
+            await interaction.response.send_message("❌ Por favor, informe um número válido.", ephemeral=True)
+            return
+
+        fatos = aprendizado.get("fatos", [])
+        if num < 1 or num > len(fatos):
+            await interaction.response.send_message(f"❌ Não existe aprendizado com o número #{num}. Use 'Ver Aprendizados' para checar a lista.", ephemeral=True)
+            return
+
+        removido = fatos.pop(num - 1)
+        salvar_aprendizado()
+
+        embed = discord.Embed(
+            title="🗑️ Aprendizado Removido",
+            description=f"Esqueci o aprendizado #{num} com sucesso!\n\n> _{removido.get('texto', '')}_",
+            color=discord.Color.gold()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class PainelAprendizadosView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📚 Ver Aprendizados", style=discord.ButtonStyle.primary, custom_id="painel_aprendizados_ver", row=0)
+    async def ver_aprendizados(self, interaction: discord.Interaction, button: discord.ui.Button):
+        fatos = aprendizado.get("fatos", [])
+        apelidos = aprendizado.get("apelidos", {})
+        pessoas = aprendizado.get("pessoas", {})
+
+        if not fatos and not apelidos and not pessoas:
+            embed = discord.Embed(
+                title="🧠 Aprendizados do Bot",
+                description="Ainda não aprendi nada com o pessoal. Clique em **➕ Ensinar Algo** para me ensinar!",
+                color=discord.Color.blue()
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            title="🧠 Aprendizados Registrados",
+            color=discord.Color.blue()
+        )
+        linhas = []
+        inicio = max(0, len(fatos) - 15)
+        for i, f in enumerate(fatos[-15:], inicio + 1):
+            linhas.append(f"**#{i}** {f.get('texto', '')} _(por {f.get('autor', '?')}, {f.get('quando', '')})_")
+
+        if linhas:
+            embed.add_field(name="📖 Fatos Aprendidos", value="\n".join(linhas), inline=False)
+        if apelidos:
+            embed.add_field(name="🏷️ Apelidos Conhecidos", value=", ".join(sorted(set(apelidos.values())))[:1024], inline=False)
+        
+        embed.set_footer(text=f"Total de fatos: {len(fatos)} • Sistema Autônomo de Aprendizado")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Ensinar Algo", style=discord.ButtonStyle.success, custom_id="painel_aprendizados_ensinar", row=0)
+    async def ensinar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarAprendizadoModal())
+
+    @discord.ui.button(label="🗑️ Esquecer (#)", style=discord.ButtonStyle.danger, custom_id="painel_aprendizados_esquecer", row=0)
+    async def esquecer(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(EsquecerAprendizadoModal())
+
+
+@bot.command(name="painel_aprendizados")
+async def painel_aprendizados_cmd(ctx):
+    """!painel_aprendizados — Exibe o painel interativo de aprendizados do bot."""
+    embed = discord.Embed(
+        title="🧠 Painel Interativo de Aprendizados",
+        description="Gerencie e ensine novas informações para a inteligência do bot Brasil Origins!\n\n"
+                    "• **📚 Ver Aprendizados**: Lista os fatos e apelidos guardados.\n"
+                    "• **➕ Ensinar Algo**: Adiciona um fato novo na memória do bot.\n"
+                    "• **🗑️ Esquecer (#)**: Remove um aprendizado pelo número (apenas Staff).",
+        color=discord.Color.purple()
+    )
+    embed.set_footer(text="Brasil Origins • Inteligência Evolutiva")
+    await ctx.send(embed=embed, view=PainelAprendizadosView())
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -10128,6 +10274,7 @@ async def on_ready():
     if not getattr(bot, "_views_persistentes_registradas", False):
         bot._views_persistentes_registradas = True
         bot.add_view(PainelTicketView())
+        bot.add_view(PainelAprendizadosView())
         bot.add_view(FecharTicketView())
         bot.add_view(AvaliacaoView())
         bot.add_view(PainelSetupView())
@@ -10422,6 +10569,8 @@ WIKI_CATEGORIAS = [
         {"nome": "aprendizado", "uso": "!aprendizado on|off", "desc": "Liga ou desliga o aprendizado do bot", "quem": "Staff", "slash": True},
         {"nome": "aprendizados", "uso": "!aprendizados", "desc": "Lista o que o bot aprendeu com o pessoal", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_aprendizado", "uso": "!esquecer_aprendizado <número>", "desc": "Apaga um aprendizado pelo número", "quem": "Staff", "slash": True},
+
+        {"nome": "painel_aprendizados", "uso": "!painel_aprendizados", "desc": "Painel interativo com botões para visualizar, ensinar e gerenciar aprendizados do bot", "quem": "Todos/Staff", "slash": False},
         {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
         {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
@@ -15712,6 +15861,12 @@ async def on_message(message):
             await message.channel.send(f"🏷️ Seu título atual é: **« {t_user} »**")
         else:
             await message.channel.send("🏷️ Você ainda não tem um título! Use `!titulo <texto>` para definir um.")
+        return
+
+
+    if texto_baixo in ("painel de aprendizados", "ver painel de aprendizados", "mostrar painel de aprendizados", "painel aprendizados"):
+        ctx_fake = await bot.get_context(message)
+        await painel_aprendizados_cmd(ctx_fake)
         return
 
 
