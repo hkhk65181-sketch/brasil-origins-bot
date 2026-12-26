@@ -16090,6 +16090,14 @@ async def on_message(message):
         return
 
 
+    if any(p in t_msg_lower for p in ("resumo da seguranca", "resumo de seguranca", "ver resumo de seguranca", "status da seguranca", "status de seguranca")):
+        ctx_fake = await bot.get_context(message)
+        cmd_res_seg = bot.get_command("resumo_seguranca")
+        if cmd_res_seg:
+            await ctx_fake.invoke(cmd_res_seg)
+            return
+
+
     if any(p in t_msg_lower for p in ("meu saldo", "ver saldo", "ver meu saldo", "mostrar saldo", "minhas moedas", "meus coins", "quanto tenho de coins", "quantas moedas eu tenho")):
         ctx_fake = await bot.get_context(message)
         cmd_saldo = bot.get_command("saldo")
