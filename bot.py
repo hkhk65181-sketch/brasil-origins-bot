@@ -10437,6 +10437,75 @@ async def painel_hobby_cmd(ctx):
                     "• **🗑️ Limpar Hobby**: Remova seu hobby cadastrado.",
         color=discord.Color.purple()
     )
+# --- Sistema de Compactação e Otimização de Aprendizados do Bot (!compactar_aprendizados) ---
+def _compactar_aprendizados_sistema(teto=150):
+    """Compacta a base de aprendizados do bot: remove fatos duplicados e aplica o teto máximo de segurança."""
+    global aprendizado
+    if not isinstance(aprendizado, dict):
+        aprendizado = {"fatos": [], "apelidos": {}}
+    
+    fatos = aprendizado.get("fatos")
+    if not isinstance(fatos, list):
+        fatos = []
+        aprendizado["fatos"] = fatos
+
+    total_inicial = len(fatos)
+    vistos = set()
+    fatos_unicos = []
+    
+    for item in fatos:
+        if isinstance(item, dict):
+            texto = str(item.get("texto") or "").strip()
+            autor = str(item.get("autor") or "Anônimo")
+            data = str(item.get("data") or "")
+        elif isinstance(item, str) and item.strip():
+            texto = item.strip()
+            autor = "Anônimo"
+            data = ""
+        else:
+            continue
+            
+        if not texto:
+            continue
+        chave = texto.lower()
+        if chave not in vistos:
+            vistos.add(chave)
+            fatos_unicos.append({
+                "texto": texto,
+                "autor": autor,
+                "data": data
+            })
+            
+    if len(fatos_unicos) > teto:
+        fatos_unicos = fatos_unicos[-teto:]
+        
+    removidos = total_inicial - len(fatos_unicos)
+    aprendizado["fatos"] = fatos_unicos
+    
+    if removidos > 0:
+        arquivo = globals().get("ARQUIVO_APRENDIZADO") or os.path.join(PASTA_DADOS, "aprendizado.json")
+        salvar_json(arquivo, aprendizado)
+    return max(0, removidos)
+
+
+@bot.command(name="compactar_aprendizados")
+@commands.has_permissions(manage_guild=True)
+async def compactar_aprendizados_cmd(ctx):
+    """!compactar_aprendizados — Compacta a memória de aprendizados do bot, removendo duplicatas e aplicando teto."""
+    removidos = _compactar_aprendizados_sistema(teto=150)
+    fatos_len = len(aprendizado.get("fatos", [])) if isinstance(aprendizado, dict) and isinstance(aprendizado.get("fatos"), list) else 0
+    
+    embed = discord.Embed(
+        title="🧠 Compactação de Aprendizados",
+        description="A base de fatos aprendidos pelo bot foi otimizada com sucesso!",
+        color=discord.Color.green()
+    )
+    embed.add_field(name="🗑️ Duplicatas / Excedentes Removidos", value=f"**{removidos}** item(ns)", inline=True)
+    embed.add_field(name="📊 Total Atual de Fatos", value=f"**{fatos_len}** / 150 max", inline=True)
+    embed.set_footer(text="Brasil Origins • Memória e Aprendizado")
+    await ctx.send(embed=embed)
+
+
     embed.set_footer(text="Brasil Origins • Perfil Pessoal")
     await ctx.send(embed=embed, view=PainelHobbyView())
 
