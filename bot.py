@@ -11279,6 +11279,113 @@ async def compactar_regras_cmd(ctx):
 
 
 
+# --- Sistema de Lembrete Periódico de Daily (!lembrete_daily) ---
+def _cfg_lembrete_daily():
+    cfg = config.get("lembrete_daily")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["lembrete_daily"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", None)
+    cfg.setdefault("intervalo_horas", 12)
+    cfg.setdefault("ultimo_envio", 0.0)
+    return cfg
+
+
+def _salvar_lembrete_daily():
+    config["lembrete_daily"] = _cfg_lembrete_daily()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+async def _loop_lembrete_daily():
+    await bot.wait_until_ready()
+    if getattr(bot, "_loop_lembrete_daily_iniciado", False):
+        return
+    setattr(bot, "_loop_lembrete_daily_iniciado", True)
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_lembrete_daily()
+            if cfg.get("ativo") and cfg.get("canal_id"):
+                agora = time.time()
+                intervalo_sec = max(3600, int(cfg.get("intervalo_horas", 12)) * 3600)
+                ultimo = float(cfg.get("ultimo_envio", 0.0))
+                if agora - ultimo >= intervalo_sec:
+                    canal = bot.get_channel(int(cfg["canal_id"]))
+                    if canal is not None and hasattr(canal, "send"):
+                        embed = discord.Embed(
+                            title="🎁 Bônus Diário & Economia",
+                            description="Lembrete: Não se esqueça de resgatar suas moedas diárias com `!daily`!\n\nUse também `!job` e `!trabalhar` para juntar mais **Origins Coins**.",
+                            color=discord.Color.gold()
+                        )
+                        embed.set_footer(text="Brasil Origins • Lembrete Automático (sem ping)")
+                        await canal.send(embed=embed)
+                        cfg["ultimo_envio"] = agora
+                        _salvar_lembrete_daily()
+        except Exception as erro:
+            print(f"Erro no loop lembrete daily: {erro}")
+        await asyncio.sleep(60)
+
+
+@bot.command(name="lembrete_daily")
+@commands.has_permissions(manage_guild=True)
+async def lembrete_daily_cmd(ctx, acao: str = "", canal_mencao: discord.TextChannel = None):
+    """!lembrete_daily on #canal | off | status | testar — configura lembrete periódico de daily."""
+    cfg = _cfg_lembrete_daily()
+    sub = acao.strip().lower()
+
+    if sub == "on":
+        target = canal_mencao or ctx.channel
+        cfg["ativo"] = True
+        cfg["canal_id"] = target.id
+        _salvar_lembrete_daily()
+        embed = discord.Embed(
+            title="✅ Lembrete de Daily Ativado",
+            description=f"O lembrete periódico de daily foi ativado no canal {target.mention}.\n\nIntervalo configurado: **{cfg.get('intervalo_horas', 12)} horas**.",
+            color=discord.Color.green()
+        )
+        await ctx.send(embed=embed)
+    elif sub == "off":
+        cfg["ativo"] = False
+        _salvar_lembrete_daily()
+        embed = discord.Embed(
+            title="🔴 Lembrete de Daily Desativado",
+            description="O envio automático do lembrete de daily foi desligado.",
+            color=discord.Color.red()
+        )
+        await ctx.send(embed=embed)
+    elif sub == "testar":
+        embed = discord.Embed(
+            title="🎁 Bônus Diário & Economia (Teste)",
+            description="Lembrete: Não se esqueça de resgatar suas moedas diárias com `!daily`!\n\nUse também `!job` e `!trabalhar` para juntar mais **Origins Coins**.",
+            color=discord.Color.gold()
+        )
+        embed.set_footer(text="Brasil Origins • Lembrete Automático (sem ping)")
+        await ctx.send(embed=embed)
+    elif sub == "status":
+        st = "🟢 Ativo" if cfg.get("ativo") else "🔴 Desativado"
+        cid = cfg.get("canal_id")
+        ch_str = f"<#{cid}>" if cid else "Nenhum"
+        embed = discord.Embed(
+            title="📊 Status do Lembrete de Daily",
+            description=f"**Status:** {st}\n**Canal Configurado:** {ch_str}\n**Intervalo:** {cfg.get('intervalo_horas', 12)}h",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed)
+    else:
+        embed = discord.Embed(
+            title="💡 Comando !lembrete_daily",
+            description="Use este comando para configurar o lembrete automático do `!daily` sem pings.\n\n"
+                        "**Subcomandos:**\n"
+                        "`!lembrete_daily on [#canal]` — Ativa no canal desejado\n"
+                        "`!lembrete_daily off` — Desativa o lembrete\n"
+                        "`!lembrete_daily status` — Exibe o status atual\n"
+                        "`!lembrete_daily testar` — Envia um aviso de teste",
+            color=discord.Color.gold()
+        )
+        await ctx.send(embed=embed)
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -11293,6 +11400,10 @@ async def on_ready():
         bot.add_view(PainelMetasView())
     except Exception:
         pass
+
+
+    if not getattr(bot, "_loop_lembrete_daily_iniciado", False):
+        bot.loop.create_task(_loop_lembrete_daily())
 
     if not getattr(bot, "_loop_avisos_uteis_iniciado", False):
         bot._loop_avisos_uteis_iniciado = True
