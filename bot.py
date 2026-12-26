@@ -10753,12 +10753,293 @@ async def avisos_uteis_cmd(ctx, acao: str = "", canal_target: discord.TextChanne
 
 
 
+# --- Sistema de Metas Pessoais dos Players (!meta, !metas, !concluir_meta, !limpar_metas, !painel_metas) ---
+def _cfg_metas():
+    cfg = config.get("metas_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["metas_players"] = cfg
+    return cfg
+
+
+def _salvar_metas():
+    config["metas_players"] = _cfg_metas()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+class AdicionarMetaModal(discord.ui.Modal, title="🎯 Nova Meta Pessoal"):
+    meta_input = discord.ui.TextInput(
+        label="Sua Meta ou Objetivo",
+        placeholder="Ex: Comprar meu primeiro VIP / Juntar 1000 coins",
+        style=discord.TextStyle.short,
+        max_length=100,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        user_id = str(interaction.user.id)
+        texto = self.meta_input.value.strip()
+        if not texto:
+            await interaction.response.send_message("❌ A meta não pode ser vazia.", ephemeral=True)
+            return
+
+        cfg = _cfg_metas()
+        metas = cfg.get(user_id)
+        if not isinstance(metas, list):
+            metas = []
+            cfg[user_id] = metas
+
+        if len(metas) >= 5:
+            await interaction.response.send_message("⚠️ Você já atingiu o limite de 5 metas! Conclua ou limpe metas existentes.", ephemeral=True)
+            return
+
+        prox_id = max([m.get("id", 0) for m in metas if isinstance(m, dict)], default=0) + 1
+        metas.append({
+            "id": prox_id,
+            "texto": texto,
+            "concluida": False,
+            "data": _agora_br().strftime('%d/%m/%Y')
+        })
+        _salvar_metas()
+
+        embed = discord.Embed(
+            title="🎯 Meta Adicionada",
+            description=f"**Meta #{prox_id}:** {texto}",
+            color=discord.Color.green()
+        )
+        embed.set_footer(text="Use !metas para ver todas as suas metas.")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class ConcluirMetaModal(discord.ui.Modal, title="✅ Concluir Meta Pessoal"):
+    num_input = discord.ui.TextInput(
+        label="Número da Meta (#ID)",
+        placeholder="Ex: 1",
+        style=discord.TextStyle.short,
+        max_length=5,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        user_id = str(interaction.user.id)
+        val = self.num_input.value.strip()
+        if not val.isdigit():
+            await interaction.response.send_message("❌ Informe um número válido de ID da meta.", ephemeral=True)
+            return
+
+        num = int(val)
+        cfg = _cfg_metas()
+        metas = cfg.get(user_id)
+        if not isinstance(metas, list) or not metas:
+            await interaction.response.send_message("❌ Você não possui metas cadastradas.", ephemeral=True)
+            return
+
+        achou = False
+        for m in metas:
+            if isinstance(m, dict) and m.get("id") == num:
+                m["concluida"] = True
+                achou = True
+                break
+
+        if not achou:
+            await interaction.response.send_message(f"❌ Meta #{num} não encontrada.", ephemeral=True)
+            return
+
+        _salvar_metas()
+        await interaction.response.send_message(f"🎉 Parabéns! Meta #{num} marcada como concluída! ✅", ephemeral=True)
+
+
+class PainelMetasView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📋 Minhas Metas", style=discord.ButtonStyle.primary, custom_id="painel_metas_ver", row=0)
+    async def ver(self, interaction: discord.Interaction, button: discord.ui.Button):
+        user_id = str(interaction.user.id)
+        cfg = _cfg_metas()
+        metas = cfg.get(user_id)
+        if not isinstance(metas, list) or not metas:
+            await interaction.response.send_message("📌 Você ainda não definiu nenhuma meta. Clique em **➕ Nova Meta** para criar uma!", ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            title=f"🎯 Metas Pessoais de {interaction.user.display_name}",
+            color=discord.Color.blue()
+        )
+        linhas = []
+        for m in metas:
+            if isinstance(m, dict):
+                st = "✅" if m.get("concluida") else "⏳"
+                linhas.append(f"{st} **#{m.get('id')}**: {m.get('texto')} *(criada em {m.get('data', 'N/A')})*")
+        embed.description = "\n".join(linhas) if linhas else "Nenhuma meta cadastrada."
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Nova Meta", style=discord.ButtonStyle.success, custom_id="painel_metas_adicionar", row=0)
+    async def adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarMetaModal())
+
+    @discord.ui.button(label="✅ Concluir Meta", style=discord.ButtonStyle.secondary, custom_id="painel_metas_concluir", row=0)
+    async def concluir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ConcluirMetaModal())
+
+    @discord.ui.button(label="🧹 Limpar Metas", style=discord.ButtonStyle.danger, custom_id="painel_metas_limpar", row=0)
+    async def limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        user_id = str(interaction.user.id)
+        cfg = _cfg_metas()
+        if user_id in cfg:
+            cfg.pop(user_id, None)
+            _salvar_metas()
+            await interaction.response.send_message("🧹 Todas as suas metas foram removidas com sucesso!", ephemeral=True)
+        else:
+            await interaction.response.send_message("📌 Você não tinha metas salvas.", ephemeral=True)
+
+
+@bot.command(name="meta")
+async def meta_cmd(ctx, *, texto: str = ""):
+    """!meta <texto> — Adiciona uma nova meta pessoal ou exibe o ajuda/painel."""
+    texto = texto.strip()
+    if not texto:
+        embed = discord.Embed(
+            title="🎯 Sistema de Metas Pessoais",
+            description=(
+                "Gerencie seus objetivos no servidor!\n\n"
+                "• `!meta <texto>` — Adiciona uma nova meta (máx 5 metas, 100 chars)\n"
+                "• `!metas [@membro]` — Lista suas metas ou de outro membro\n"
+                "• `!concluir_meta <id>` — Marca uma meta como concluída\n"
+                "• `!limpar_metas` — Apaga todas as suas metas\n"
+                "• `!painel_metas` — Abre o painel interativo com botões"
+            ),
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed, view=PainelMetasView())
+        return
+
+    user_id = str(ctx.author.id)
+    cfg = _cfg_metas()
+    metas = cfg.get(user_id)
+    if not isinstance(metas, list):
+        metas = []
+        cfg[user_id] = metas
+
+    if len(metas) >= 5:
+        await ctx.send("⚠️ Você já possui 5 metas cadastradas! Conclua ou limpe metas com `!concluir_meta` ou `!limpar_metas`.")
+        return
+
+    if len(texto) > 100:
+        await ctx.send("⚠️ A descrição da meta não pode ter mais de 100 caracteres.")
+        return
+
+    prox_id = max([m.get("id", 0) for m in metas if isinstance(m, dict)], default=0) + 1
+    metas.append({
+        "id": prox_id,
+        "texto": texto,
+        "concluida": False,
+        "data": _agora_br().strftime('%d/%m/%Y')
+    })
+    _salvar_metas()
+
+    embed = discord.Embed(
+        title="🎯 Meta Adicionada!",
+        description=f"**Meta #{prox_id}:** {texto}",
+        color=discord.Color.green()
+    )
+    embed.set_footer(text="Consulte suas metas a qualquer momento com !metas ou !painel_metas")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="metas")
+async def metas_cmd(ctx, membro: discord.Member = None):
+    """!metas [@membro] — Lista as metas pessoais."""
+    alvo = membro or ctx.author
+    user_id = str(alvo.id)
+    cfg = _cfg_metas()
+    metas = cfg.get(user_id)
+
+    if not isinstance(metas, list) or not metas:
+        msg = f"📌 {alvo.display_name} ainda não tem metas cadastradas." if membro else "📌 Você ainda não definiu nenhuma meta! Use `!meta <texto>` para adicionar."
+        await ctx.send(msg)
+        return
+
+    embed = discord.Embed(
+        title=f"🎯 Metas Pessoais de {alvo.display_name}",
+        color=discord.Color.blue()
+    )
+    linhas = []
+    for m in metas:
+        if isinstance(m, dict):
+            st = "✅" if m.get("concluida") else "⏳"
+            linhas.append(f"{st} **#{m.get('id')}**: {m.get('texto')} *(criada em {m.get('data', 'N/A')})*")
+    embed.description = "\n".join(linhas)
+    await ctx.send(embed=embed, view=PainelMetasView() if alvo == ctx.author else None)
+
+
+@bot.command(name="concluir_meta")
+async def concluir_meta_cmd(ctx, num: int = None):
+    """!concluir_meta <id> — Marca uma meta como concluída."""
+    if num is None:
+        await ctx.send("📌 Uso: `!concluir_meta <número>` — ex: `!concluir_meta 1`")
+        return
+
+    user_id = str(ctx.author.id)
+    cfg = _cfg_metas()
+    metas = cfg.get(user_id)
+    if not isinstance(metas, list) or not metas:
+        await ctx.send("📌 Você não tem nenhuma meta salva.")
+        return
+
+    achou = False
+    for m in metas:
+        if isinstance(m, dict) and m.get("id") == num:
+            m["concluida"] = True
+            achou = True
+            break
+
+    if not achou:
+        await ctx.send(f"❌ Meta #{num} não foi encontrada nas suas metas.")
+        return
+
+    _salvar_metas()
+    await ctx.send(f"🎉 Parabéns, {ctx.author.mention}! Meta #{num} concluída com sucesso! ✅")
+
+
+@bot.command(name="limpar_metas")
+async def limpar_metas_cmd(ctx):
+    """!limpar_metas — Limpa todas as metas pessoais."""
+    user_id = str(ctx.author.id)
+    cfg = _cfg_metas()
+    if user_id in cfg:
+        cfg.pop(user_id, None)
+        _salvar_metas()
+        await ctx.send("🧹 Todas as suas metas foram apagadas com sucesso!")
+    else:
+        await ctx.send("📌 Você não possui metas salvas.")
+
+
+@bot.command(name="painel_metas")
+async def painel_metas_cmd(ctx):
+    """!painel_metas — Painel interativo com botões para gerenciar metas."""
+    embed = discord.Embed(
+        title="🎯 Painel de Metas Pessoais",
+        description="Use os botões abaixo para visualizar, criar, concluir ou limpar suas metas pessoais no servidor!",
+        color=discord.Color.purple()
+    )
+    embed.set_footer(text="Brasil Origins • Sistema de Metas Pessoais")
+    await ctx.send(embed=embed, view=PainelMetasView())
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
 
     try:
         bot.add_view(PainelHobbyView())
+    except Exception:
+        pass
+
+
+    try:
+        bot.add_view(PainelMetasView())
     except Exception:
         pass
 
@@ -11183,6 +11464,8 @@ WIKI_CATEGORIAS = [
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "Conecta o bot no seu canal de voz para falar textos usando a voz configurada (!voz / !tom). Suporta os comandos '!call entrar' (entra na call), '!call falar <texto>' (fala a mensagem no áudio) e '!call sair' (desconecta da call), além de aceitar pedidos em linguagem natural (ex: 'entra na call e fala oi'). Requer estar conectado em um canal de voz.", "quem": "Todos", "slash": False},
 
         {"nome": "hobby", "uso": "!hobby [texto] | !ver_hobby [@membro] | !limpar_hobby | !painel_hobby", "desc": "Gerencia seus hobbies e interesses pessoais (máx 100 chars). Permite definir (!hobby <texto>), visualizar (!ver_hobby [@membro]), remover (!limpar_hobby) ou abrir o painel interativo por botões e modal (!painel_hobby). Integra ao resumo social do servidor.", "quem": "Todos", "slash": False},
+
+        {"nome": "meta", "uso": "!meta [texto] | !metas [@membro] | !concluir_meta <num> | !limpar_metas | !painel_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor (máx 5 metas, 100 chars cada). Permite adicionar (!meta <texto>), listar (!metas), marcar como concluída (!concluir_meta <num>), limpar (!limpar_metas) ou usar o painel interativo por botões e modal (!painel_metas).", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
@@ -16422,6 +16705,13 @@ async def on_message(message):
         cmd_saldo = bot.get_command("saldo")
         if cmd_saldo:
             await ctx_fake.invoke(cmd_saldo)
+            return
+
+
+    if any(p == texto_baixo for p in ("minhas metas", "ver minhas metas", "mostrar minhas metas", "meus objetivos")):
+        cmd_metas = bot.get_command("metas")
+        if cmd_metas:
+            await ctx_fake.invoke(cmd_metas)
             return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
