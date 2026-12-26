@@ -941,6 +941,11 @@ async def interpretar_pedido_admin(pergunta, canal_atual=None):
         '{"acao": "renomear_canal", "nome": "__atual__", "novo_nome": "🤖-ia-do-lotus"}; '
         "'dá o cargo VIP para @fulano' -> "
         '{"acao": "dar_cargo", "nome": "VIP", "membro": "fulano"}; '
+        "membro 'todos' SÓ se o pedido disser explicitamente todos/"
+        "todo mundo/quem não tem; relato, citação, pergunta ou "
+        "negacao sobre cargo (ex: 'o bot deu cargo suporte pra "
+        "todos', 'quem deu esse cargo?') é "
+        '{"acao": "nenhuma"}. '
         "se não for um pedido de criar/modificar/apagar canal ou cargo, "
         '{"acao": "nenhuma"}.'
         f"Pedido: {pergunta}"
@@ -1769,7 +1774,8 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
             f"pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
 
 
-def _relatorio_cargo(nome_cargo, acao, mudaram, ja_estavam, falhas):
+def _relatorio_cargo(nome_cargo, acao, mudaram, ja_estavam, falhas,
+                     faltavam=0, cancelado=False):
     """Conta separada (chat-br 2026-12-23): dizer só o total (332) quando
     250 já tinham o cargo gerou contestação. Nome em texto puro, sem
     menção: nomear o cargo não é pingar quem tem ele."""
@@ -1779,11 +1785,394 @@ def _relatorio_cargo(nome_cargo, acao, mudaram, ja_estavam, falhas):
     else:
         partes = [f"**{mudaram}** tirados agora", f"**{ja_estavam}** já estavam sem"]
     partes.append(f"**{len(falhas)}** falharam")
-    texto = f"Cargo **{nome_cargo}**: " + ", ".join(partes) + " ✅"
+    if faltavam:
+        partes.append(f"**{faltavam}** faltavam (não cheguei neles)")
+    texto = f"Cargo **{nome_cargo}**: " + ", ".join(partes)
+    texto += " 🛑 (ação cancelada no meio)" if cancelado else " ✅"
     if falhas:
         texto += f" — não consegui em: {'; '.join(falhas[:5])}"
         if len(falhas) > 5:
             texto += f" e mais {len(falhas) - 5}"
+    return texto
+
+
+# --- Cargo em massa: trava, cancelar e desfazer (2026-12-26) --------------
+# Relato do dono: "o bot deu cargo suporte pra todos". Auditoria: dar
+# cargo falando normal executava SEM chamar o bot (parser local no
+# on_message pra qualquer staff com Gerenciar Cargos), "pra todos /
+# todo mundo / quem nao tem / bots" virava a guild inteira sem pedir
+# "confirma", e !dar_cargo_todos//dar_cargo_todos so exigiam
+# Gerenciar Cargos. Cargo staff/sensivel em massa agora exige dono/ADM
+# + confirma explicito + alvo explicito; so citar/relatar/perguntar
+# fica em silencio. Toda mudanca de cargo passa pelo runner abaixo:
+# da pra cancelar no meio ("para"/"cancela"/!cancelar_cargo) e desfazer
+# a ultima acao (!desfazer_cargo), revertendo so quem mudou nela.
+_LIMITE_MASSA_CARGO = 5
+_acoes_cargo_rodando = {}  # guild_id -> job (1 acao de cargo por vez)
+
+
+def _cargo_sensivel(cargo):
+    """Cargo staff/sensivel: nome de staff (Suporte/Mod/Supervisor/
+    Gerente/ADM/Staff/Dono e variantes grudadas) OU permissao forte.
+    Dar isso pra todo mundo e o acidente que nao pode repetir."""
+    if cargo is None:
+        return False
+    nome = _normalizar_texto(getattr(cargo, "name", "") or "")
+    tokens = [t for t in re.split(r"[^a-z0-9]+", nome) if t]
+    compacto = "".join(tokens)
+    raizes = ("suporte", "support", "moderador", "moderadora", "supervisor",
+              "supervisora", "gerente", "administrador", "administradora",
+              "atendente", "atendimento", "helper", "staff", "owner")
+    if any(compacto.startswith(r) or compacto.endswith(r) for r in raizes):
+        return True
+    if any(t in ("mod", "mods", "adm", "adms", "admin", "dono", "dona",
+                 "codono", "subdono", "subadm", "headmod") for t in tokens):
+        return True
+    if compacto.endswith(("adm", "mod")) and len(compacto) > 3:
+        return True
+    perms = getattr(cargo, "permissions", None)
+    fortes = ("administrator", "manage_guild", "manage_roles",
+              "manage_channels", "manage_messages", "ban_members",
+              "kick_members", "moderate_members", "mention_everyone")
+    return bool(perms and any(getattr(perms, f, False) for f in fortes))
+
+
+def _eh_dono_ou_adm_cargo(autor, guild):
+    """Dono da guild, conta pessoal do Guilherme ou Administrador."""
+    if autor is None or guild is None:
+        return False
+    if autor.id == guild.owner_id:
+        return True
+    if autor.id == globals().get("DONO_PESSOAL_ID", 813942802341560332):
+        return True
+    perms = getattr(autor, "guild_permissions", None)
+    return bool(perms and getattr(perms, "administrator", False))
+
+
+def _confirmou_cargo(texto):
+    """'confirma/confirmar' explicito na frase (sem negacao colada)."""
+    t = _normalizar_texto(texto or "")
+    t = re.sub(r"\b(sem|nao|nunca)\s+confirm\w*", " ", t)
+    return bool(re.search(r"\bconfirm(a|ar|ado|ada)\b", t))
+
+
+def _alvo_massa_cargo(alvo_texto, qtd_alvos=0):
+    """Alvo em massa: todos/todo mundo/geral/quem nao tem/bots, ou
+    lista grande de alvos explicitos."""
+    alvo = _normalizar_texto(alvo_texto or "").strip()
+    if alvo.startswith(("todos", "todo mundo", "geral", "quem nao tem",
+                        "all", "everyone")):
+        return True
+    if re.search(r"\bbots?\b", alvo):
+        return True
+    return (qtd_alvos or 0) > _LIMITE_MASSA_CARGO
+
+
+def _pedido_cargo_silencioso(texto):
+    """Citacao/relato/pergunta/negacao sobre dar/tirar cargo: silencio.
+    'o bot deu cargo suporte pra todos', 'quem deu cargo...?', 'como
+    faz pra dar cargo pra todos?', 'nao da cargo suporte pra todos',
+    'se eu falar da cargo...' nao executam nada."""
+    t = _normalizar_texto(texto or "")
+    t = re.sub(r"<@[!&]?\d+>", " ", t).strip()
+    if "cargo" not in t:
+        return False
+    if re.search(r"\b(nao funcionou|nao ta funcionando|quebrou|citei|"
+                 r"mencionei|falei de|falaram de|ele falou|ela falou|"
+                 r"como funciona|como faz|como dar|como da|como tirar|"
+                 r"como tira|sem querer|nao era pra|foi errado|"
+                 r"deu errado)\b", t):
+        return True
+    # Passado/relato: alguem DEU/TIROU cargo (imperativo e da/tira).
+    if re.search(r"\b(deu|deram|tirou|tiraram|colocou|botou|removeu|"
+                 r"adicionou)\b[^.!?]*\bcargo\b", t):
+        return True
+    if re.search(r"^\s*(quem|quando|por ?que|porque|como)\b[^.!?]*"
+                 r"\b(cargo|deu|tirou)\b", t):
+        return True
+    # Negacao do pedido (mas 'nao retirou cargo do X' e correcao que
+    # pede pra tirar de verdade: nao entra aqui).
+    if re.search(r"\bnao\s+(da|dar|de|tira|tirar|coloca|bota|adiciona|"
+                 r"quero|vai dar|vai tirar)\b[^.!?]*\bcargo\b", t):
+        return True
+    if re.search(r"\b(para de|pare de|sem)\s+(dar|tirar|colocar)\b"
+                 r"[^.!?]*\bcargo\b", t):
+        return True
+    if re.search(r"^\s*se\s+(eu\s+)?(falar|pedir|mandar|disser)\b", t):
+        return True
+    if re.search(r"\b(ele|ela|eles|elas|alguem)\s+quer\b[^.!?]*"
+                 r"\bcargo\b", t):
+        return True
+    return False
+
+
+def _tem_verbo_cargo(texto):
+    """Verbo imperativo de dar/tirar cargo na frase. Sem isso, a IA
+    interpretadora nao pode inventar dar_cargo de uma citacao."""
+    t = _normalizar_texto(texto or "")
+    return bool(re.search(
+        r"\b(da|dar|de|tira|tirar|retire|retira|retirar|remove|remover|"
+        r"coloca|bota|adiciona|adciona|give)\b[^.!?]*\bcargo\b"
+        r"|\bcargo\b[^.!?]*\b(pro|pra|para)\b", t))
+
+
+def _pedido_cancelar_cargo(texto):
+    """'para', 'cancela', 'cancelar acao', 'cancela a acao de cargo',
+    'para de dar cargo' — pedido claro de parar a acao de cargo.
+    Pergunta/relato/negacao nao dispara. Quem chama confere
+    _chamou_bot e permissao (dono/ADM)."""
+    t = _normalizar_texto(texto or "")
+    t = re.sub(r"<@[!&]?\d+>", " ", t).strip(" .,!?")
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"^(ei |oi |ola |opa )?(bot|ultron|brasil origins)"
+               r"\s*[,!:]?\s+", "", t)
+    t = re.sub(r",\s*(bot|ultron|brasil origins)$", "", t)
+    if not t or t.startswith("!"):
+        return False
+    if any(p in t for p in ("nao funcionou", "quebrou", "como cancela",
+                            "como cancelar", "como para", "citei",
+                            "mencionei")):
+        return False
+    if re.search(r"\bnao\s+(cancela|cancelar|para|parar)\b", t):
+        return False
+    if re.fullmatch(r"(para|parar|pare|cancela|cancelar|cancele|stop)"
+                    r"( isso| ai| agora| a acao| acao| o cargo| cargo|"
+                    r" de dar cargo| de tirar cargo| dar cargo|"
+                    r" tirar cargo| a acao de cargo| a distribuicao"
+                    r"( de cargo)?)?", t):
+        return True
+    if re.search(r"\b(cancela|cancelar|cancele|para|parar|pare)\b"
+                 r"[^.!?]*\b(acao de cargo|dar cargo|tirar cargo|"
+                 r"distribuicao de cargo)\b", t):
+        return True
+    if re.search(r"\bcancelar acao\b", t):
+        return True
+    return False
+
+
+def _pedido_desfazer_cargo(texto):
+    """'desfaz ultima acao de cargo', 'desfaz o cargo que deu pra
+    todos', 'reverte a acao de cargo'. Pergunta/relato nao dispara."""
+    t = _normalizar_texto(texto or "")
+    t = re.sub(r"<@[!&]?\d+>", " ", t).strip(" .,!?")
+    t = re.sub(r"^(ei |oi |ola |opa )?(bot|ultron|brasil origins)"
+               r"\s*[,!:]?\s+", "", t)
+    if not t or t.startswith("!") or "backup" in t:
+        return False
+    if any(p in t for p in ("nao funcionou", "quebrou", "como desfaz",
+                            "como desfazer", "como reverte", "citei",
+                            "mencionei")):
+        return False
+    if re.search(r"\bnao\s+(desfaz|desfazer|reverte|reverter)\b", t):
+        return False
+    return bool(re.search(
+        r"\b(desfaz|desfazer|desfaca|reverte|reverter|volta atras)\b"
+        r"[^.!?]*\b(cargo|acao)\b", t))
+
+
+def _trava_massa_cargo(autor, guild, cargo, acao, qtd_mudam, ja_estavam,
+                       confirmado, como_confirmar):
+    """None = pode rodar. Senao, texto da trava: cargo staff/sensivel
+    em massa so dono/ADM; qualquer massa exige 'confirma' explicito
+    depois de ver quantos vao mudar."""
+    if _cargo_sensivel(cargo) and not _eh_dono_ou_adm_cargo(autor, guild):
+        return (f"⚠️ O cargo **{cargo.name}** é cargo de staff/sensível: "
+                "dar/tirar ele em massa é **só dono/Administrador**, "
+                "mesmo com confirma. Não mexi em ninguém 🙂")
+    if not confirmado:
+        verbo = "receber" if acao == "dar_cargo" else "perder"
+        return (f"⚠️ Isso mexe no cargo **{cargo.name}** em massa: "
+                f"**{qtd_mudam}** pessoa(s) vão {verbo} o cargo "
+                f"({ja_estavam} já estavam assim). Não mexi em ninguém. "
+                f"Se é isso mesmo, {como_confirmar}")
+    return None
+
+
+def _ultima_acao_cargo(guild_id):
+    dados = config.get("ultima_acao_cargo")
+    if not isinstance(dados, dict):
+        return None
+    reg = dados.get(str(guild_id))
+    return reg if isinstance(reg, dict) else None
+
+
+def _salvar_ultima_acao_cargo(guild_id, reg):
+    dados = config.get("ultima_acao_cargo")
+    if not isinstance(dados, dict):
+        dados = {}
+        config["ultima_acao_cargo"] = dados
+    if reg is None:
+        dados.pop(str(guild_id), None)
+    else:
+        dados[str(guild_id)] = reg
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+async def _executar_mudanca_cargo(guild, autor, cargo, acao, alvos,
+                                  checar_hierarquia=False,
+                                  registrar_ultima=True, motivo=None):
+    """Runner unico de dar/tirar cargo (falando normal, ! e slash).
+
+    Conta honesta: mudaram agora / ja estavam / falharam / faltavam
+    (cancelado antes de chegar). Cancelavel no meio pelo evento do
+    job (_cancelar_acao_cargo): quem ja comecou termina, o resto nem
+    e tentado. Registra a ultima acao com os ids de quem MUDOU (quem
+    ja tinha nao entra), pro !desfazer_cargo reverter so esses.
+    Devolve dict com as contas e ids; ou {'ocupado': True} se ja tem
+    acao de cargo rodando na guild."""
+    if guild.id in _acoes_cargo_rodando:
+        return {"ocupado": True}
+    ja_ids, pendentes, falhas = [], [], []
+    for membro in alvos:
+        tem = cargo in membro.roles
+        if (acao == "dar_cargo" and tem) or \
+                (acao == "tirar_cargo" and not tem):
+            ja_ids.append(membro.id)
+        elif checar_hierarquia and not pode_agir_sobre(autor, membro):
+            falhas.append(
+                f"{membro.display_name} (cargo dele é maior/igual ao seu)")
+        else:
+            pendentes.append(membro)
+    job = {"acao": acao, "cargo_id": cargo.id, "cargo_nome": cargo.name,
+           "autor_id": autor.id, "total": len(alvos),
+           "ja_estavam": len(ja_ids), "feitos_ids": [], "falhas": falhas,
+           "tentados": 0, "pendentes": len(pendentes),
+           "cancelar": asyncio.Event(), "iniciado_em": time.time()}
+    _acoes_cargo_rodando[guild.id] = job
+    indice = 0
+    trava = asyncio.Lock()
+
+    async def _trabalhador():
+        nonlocal indice
+        while True:
+            if job["cancelar"].is_set():
+                return
+            async with trava:
+                if indice >= len(pendentes) or job["cancelar"].is_set():
+                    return
+                membro = pendentes[indice]
+                indice += 1
+                job["tentados"] += 1
+            try:
+                if acao == "dar_cargo":
+                    await membro.add_roles(
+                        cargo, reason=motivo or f"Pedido por {autor}")
+                else:
+                    await membro.remove_roles(
+                        cargo, reason=motivo or f"Pedido por {autor}")
+                job["feitos_ids"].append(membro.id)
+            except discord.Forbidden:
+                job["falhas"].append(
+                    f"{membro.display_name} (sem permissão/hierarquia "
+                    "pra mexer nele)")
+            except Exception as erro:
+                job["falhas"].append(f"{membro.display_name} ({erro})")
+
+    try:
+        await asyncio.gather(*[_trabalhador() for _ in range(8)])
+    finally:
+        _acoes_cargo_rodando.pop(guild.id, None)
+    cancelado = job["cancelar"].is_set() and \
+        job["tentados"] < len(pendentes)
+    faltam_ids = [m.id for m in pendentes[job["tentados"]:]]
+    resultado = {
+        "ocupado": False, "feitos": len(job["feitos_ids"]),
+        "feitos_ids": list(job["feitos_ids"]),
+        "ja_estavam": len(ja_ids), "ja_ids": ja_ids,
+        "falhas": list(job["falhas"]), "faltavam": len(faltam_ids),
+        "faltam_ids": faltam_ids, "cancelado": cancelado,
+        "total": len(alvos),
+    }
+    if registrar_ultima and resultado["feitos"]:
+        _salvar_ultima_acao_cargo(guild.id, {
+            "acao": acao, "cargo_id": cargo.id, "cargo_nome": cargo.name,
+            "autor_id": autor.id,
+            "feitos_ids": resultado["feitos_ids"][:2000],
+            "ja_estavam": resultado["ja_estavam"],
+            "falhas": len(resultado["falhas"]),
+            "faltavam": resultado["faltavam"],
+            "cancelado": cancelado, "em": int(time.time()),
+            "desfeita_em": None,
+        })
+    return resultado
+
+
+def _cancelar_acao_cargo(guild):
+    """Pede pra parar a acao de cargo rodando. Devolve snapshot com as
+    contas ate agora, ou None se nao tem nada rodando."""
+    job = _acoes_cargo_rodando.get(guild.id) if guild else None
+    if not job:
+        return None
+    job["cancelar"].set()
+    return {"acao": job["acao"], "cargo_nome": job["cargo_nome"],
+            "feitos": len(job["feitos_ids"]),
+            "ja_estavam": job["ja_estavam"],
+            "falhas": len(job["falhas"]),
+            "faltavam": max(0, job["pendentes"] - job["tentados"]),
+            "total": job["total"]}
+
+
+async def _desfazer_ultima_acao_cargo(guild, autor):
+    """Desfaz a ultima acao de cargo: reverte SO quem mudou nela
+    (quem ja tinha o cargo antes nao perde; quem ja foi corrigido na
+    mao conta como ja estava). So dono/ADM."""
+    if not _eh_dono_ou_adm_cargo(autor, guild):
+        return "Só dono/Administrador pode desfazer ação de cargo 🙂"
+    reg = _ultima_acao_cargo(guild.id)
+    if reg and reg.get("desfeita_em"):
+        return (f"A última ação (cargo **{reg.get('cargo_nome')}**) já "
+                "foi desfeita 🙂")
+    if not reg or not reg.get("feitos_ids"):
+        return ("Não tem ação de cargo pra desfazer aqui 🙂 "
+                "(só guardo a última que eu fiz dando/tirando cargo)")
+    cargo = guild.get_role(reg.get("cargo_id") or 0)
+    if cargo is None:
+        return (f"O cargo **{reg.get('cargo_nome')}** da última ação "
+                "não existe mais; não mexi em ninguém 🙂")
+    meu = getattr(guild, "me", None)
+    if meu is not None and not cargo < meu.top_role:
+        return (f"Não consigo mexer no cargo **{cargo.name}** — ele tá "
+                "acima/igual ao meu. Sobe meu cargo e manda "
+                "`!desfazer_cargo` de novo 🙂")
+    inversa = "tirar_cargo" if reg.get("acao") == "dar_cargo" \
+        else "dar_cargo"
+    alvos, sumiram = [], 0
+    for membro_id in reg["feitos_ids"]:
+        membro = guild.get_member(membro_id)
+        if membro is None:
+            sumiram += 1
+        else:
+            alvos.append(membro)
+    resultado = await _executar_mudanca_cargo(
+        guild, autor, cargo, inversa, alvos, registrar_ultima=False,
+        motivo=f"Desfazer última ação de cargo, pedido por {autor}")
+    if resultado.get("ocupado"):
+        return ("Já tem uma ação de cargo rodando; cancela com "
+                "`!cancelar_cargo` ou espera terminar pra desfazer 🙂")
+    # Quem reverteu ou ja estava corrigido sai da lista; falha/faltou
+    # fica pra poder mandar desfazer de novo e terminar.
+    resolvidos = set(resultado["feitos_ids"]) | set(resultado["ja_ids"])
+    restantes = [i for i in reg["feitos_ids"] if i not in resolvidos]
+    reg["feitos_ids"] = restantes
+    if not restantes:
+        reg["desfeita_em"] = int(time.time())
+        reg["desfeita_por"] = autor.id
+    _salvar_ultima_acao_cargo(guild.id, reg)
+    verbo = "tirei de volta" if inversa == "tirar_cargo" \
+        else "devolvi"
+    texto = (f"↩️ Desfiz a última ação do cargo **{cargo.name}**: "
+             f"{verbo} em **{resultado['feitos']}**, "
+             f"**{resultado['ja_estavam']}** já estavam corrigidos, "
+             f"**{len(resultado['falhas'])}** falharam")
+    if sumiram:
+        texto += f", **{sumiram}** saíram do servidor"
+    if resultado["faltavam"]:
+        texto += (f", **{resultado['faltavam']}** faltavam "
+                  "(cancelado no meio; manda `!desfazer_cargo` de novo "
+                  "pra terminar)")
+    texto += ". Quem já tinha o cargo antes da ação não foi mexido ✅"
+    if resultado["falhas"]:
+        texto += f" — não consegui em: {'; '.join(resultado['falhas'][:5])}"
     return texto
 
 
@@ -1794,6 +2183,11 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
     # Sem isso caía no "renomear todos" genérico ou na IA interpretadora
     # e o bot falava do nada (2026-12-25: "Eu citei tema natalino...").
     if _tema_natalino_silencioso(pergunta):
+        return None
+    # Citar/relatar/perguntar sobre dar/tirar cargo nao executa
+    # (2026-12-26: "o bot deu cargo suporte pra todos" e relato, nao
+    # pedido). Correcao "nao retirou cargo do X" nao entra aqui.
+    if _pedido_cargo_silencioso(pergunta):
         return None
     # Tema natalino em todos os chats: antes do "renomear todos" genérico
     # (que embelezaria sem Natal) e da IA. Só dono/ADM + trava do confirma.
@@ -1870,10 +2264,14 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
     if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick", "servidor", "server", "canais", "chats", "inspir", "estrutura", "foto")):
         return None
     pedido = _interpretar_pedido_admin_local(pergunta, canal_atual)
+    _veio_local = pedido is not None
     if pedido is None:
         pedido = await interpretar_pedido_admin(pergunta, canal_atual)
     acao = pedido.get("acao") or "nenhuma"
     if acao == "nenhuma":
+        return None
+    if acao in ("dar_cargo", "tirar_cargo") and not _veio_local \
+            and not _tem_verbo_cargo(pergunta):
         return None
     if not pode_administrar(autor, acao):
         return ("Você não tem permissão para isso 🙂 Só quem tem cargo de "
@@ -2028,8 +2426,15 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             if not pode_agir_sobre(autor, alvo):
                 return (f"{'Criei o cargo' if criou else 'O cargo'} {cargo.mention}, mas não posso mexer no {alvo.display_name} — "
                         "cargo dele é maior/igual ao seu.")
-            if cargo not in alvo.roles:
+            _tinha_antes = cargo in alvo.roles
+            if not _tinha_antes:
                 await alvo.add_roles(cargo, reason=f"Pedido por {autor}")
+                _salvar_ultima_acao_cargo(guild.id, {
+                    "acao": "dar_cargo", "cargo_id": cargo.id,
+                    "cargo_nome": cargo.name, "autor_id": autor.id,
+                    "feitos_ids": [alvo.id], "ja_estavam": 0,
+                    "falhas": 0, "faltavam": 0, "cancelado": False,
+                    "em": int(time.time()), "desfeita_em": None})
             config["ultimo_cargo_id"] = cargo.id
             salvar_json(ARQUIVO_CONFIG, config)
             return (f"Cargo {cargo.mention} {'criado' if criou else 'já existia'} e dado pra {alvo.mention} ✅")
@@ -2494,19 +2899,23 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 cargo = guild.get_role(int(m_id_cargo.group(1)))
             if cargo is None and nome == "__ultimo_cargo__":
                 cargo = guild.get_role(int(config.get("ultimo_cargo_id") or 0))
+            nome_cargo = re.sub(r"\bconfirm(a|ar|ado|ada)\b", "",
+                                nome, flags=re.I).strip(" ,")
             if cargo is None:
-                cargo = _achar_cargo(guild, nome)
+                cargo = _achar_cargo(guild, nome_cargo)
             if not cargo:
-                candidatos = _candidatos_cargo(guild, nome)
+                candidatos = _candidatos_cargo(guild, nome_cargo)
                 cargo = candidatos[0] if len(candidatos) == 1 else None
             if not cargo:
-                return f"Não achei o cargo {nome}."
+                return f"Não achei o cargo {nome_cargo}."
             if not cargo_mexivel(cargo):
                 return "Não posso dar/tirar esse cargo — ele é maior/igual ao seu ou ao meu."
             perigosas = cargo.permissions.administrator or cargo.permissions.manage_guild or cargo.permissions.manage_roles or cargo.permissions.manage_channels or cargo.permissions.ban_members or cargo.permissions.kick_members
             if acao == "dar_cargo" and perigosas and autor.id != guild.owner_id and not autor.guild_permissions.administrator:
                 return "Cargo com permissão forte só o dono/Administrador pode mandar dar 🙂"
-            alvo_texto = str(pedido.get("membro") or "").strip()
+            alvo_texto = re.sub(r"\bconfirm(a|ar|ado|ada)\b", "",
+                                str(pedido.get("membro") or ""),
+                                flags=re.I).strip(" ,")
             alvo_norm = _normalizar_texto(alvo_texto)
             if alvo_norm.startswith(("todos", "todo mundo", "geral", "quem nao tem")):
                 excluidos = set()
@@ -2567,47 +2976,59 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                         return ("Achei mais de um player: " + "; ".join(ambiguos)
                                 + " — marca o certo com @ na mensagem que eu mexo no cargo dele ✅")
                     return "Não achei esse membro. Marca ele com @ na mensagem."
-            feitos = 0
-            ja_estavam = 0
-            falhas = []
-            # Pula quem já tá no estado certo e faz em paralelo (8 por vez):
-            # dar cargo pra todos um por um demorava demais. Quem já tinha
-            # conta SEPARADO: somar no total (332 com 250 que já tinham)
-            # fez parecer que 332 receberam na hora.
-            pendentes = []
-            for membro in alvos:
-                tem = cargo in membro.roles
-                if (acao == "dar_cargo" and tem) or (acao == "tirar_cargo" and not tem):
-                    ja_estavam += 1
-                elif not pode_agir_sobre(autor, membro):
-                    falhas.append(f"{membro.display_name} (cargo dele é maior/igual ao seu)")
-                else:
-                    pendentes.append(membro)
-            semaforo = asyncio.Semaphore(8)
-            async def _mexer_cargo(membro):
-                async with semaforo:
-                    try:
-                        if acao == "dar_cargo":
-                            await membro.add_roles(cargo, reason=f"Pedido por {autor}")
-                        else:
-                            await membro.remove_roles(cargo, reason=f"Pedido por {autor}")
-                        return None
-                    except discord.Forbidden:
-                        return f"{membro.display_name} (sem permissão/hierarquia pra mexer nele)"
-                    except Exception as erro:
-                        return f"{membro.display_name} ({erro})"
-            for resultado in await asyncio.gather(*[_mexer_cargo(m) for m in pendentes]):
-                if resultado:
-                    falhas.append(resultado)
-                else:
-                    feitos += 1
+            # Massa (todos/todo mundo/quem nao tem/bots/lista grande):
+            # so chamando o bot + confirma explicito; cargo staff/
+            # sensivel em massa so dono/ADM (2026-12-26, suporte pra
+            # todos). Sem chamar, silencio: conversa entre staff nao
+            # vira ordem. Alvo individual explicito segue como antes.
+            _massa = _alvo_massa_cargo(alvo_texto, len(alvos))
+            if _massa and message is not None and not _chamou_bot(message):
+                return None
+            if _massa:
+                _ja_prev = sum(
+                    1 for m in alvos
+                    if (acao == "dar_cargo" and cargo in m.roles)
+                    or (acao == "tirar_cargo" and cargo not in m.roles))
+                _mudam_prev = sum(
+                    1 for m in alvos
+                    if not ((acao == "dar_cargo" and cargo in m.roles)
+                            or (acao == "tirar_cargo"
+                                and cargo not in m.roles))
+                    and pode_agir_sobre(autor, m))
+                _verbo = "da" if acao == "dar_cargo" else "tira"
+                _trava = _trava_massa_cargo(
+                    autor, guild, cargo, acao, _mudam_prev, _ja_prev,
+                    _confirmou_cargo(pergunta),
+                    "manda a mesma frase marcando/chamando o bot e com "
+                    "**confirma** no fim. Ex: "
+                    f"`bot, {_verbo} cargo {cargo.name} pra todos "
+                    "confirma`")
+                if _trava:
+                    return _trava
+            resultado = await _executar_mudanca_cargo(
+                guild, autor, cargo, acao, alvos,
+                checar_hierarquia=True)
+            if resultado.get("ocupado"):
+                return ("Já tem uma ação de cargo rodando; cancela com "
+                        "`!cancelar_cargo` (ou fala 'para' chamando o "
+                        "bot) ou espera terminar 🙂")
             config["ultimo_cargo_id"] = cargo.id
             salvar_json(ARQUIVO_CONFIG, config)
-            if feitos == 0 and ja_estavam == 0:
+            feitos = resultado["feitos"]
+            ja_estavam = resultado["ja_estavam"]
+            falhas = resultado["falhas"]
+            if feitos == 0 and ja_estavam == 0 and not resultado["cancelado"]:
                 detalhe = "; ".join(falhas[:5]) if falhas else "nenhum player foi alterado"
                 return (f"Não consegui {'dar' if acao == 'dar_cargo' else 'tirar'} o cargo **{cargo.name}** pra ninguém: {detalhe}. "
                         "Confere se o cargo do bot tá acima do cargo do player na lista de cargos 🙂")
-            return _relatorio_cargo(cargo.name, acao, feitos, ja_estavam, falhas)
+            texto = _relatorio_cargo(
+                cargo.name, acao, feitos, ja_estavam, falhas,
+                faltavam=resultado["faltavam"],
+                cancelado=resultado["cancelado"])
+            if feitos:
+                texto += ("\nPra desfazer: `!desfazer_cargo` (só "
+                          "dono/ADM, reverte só quem mudou agora).")
+            return texto
     except discord.Forbidden:
         return ("Não consegui fazer isso — meu cargo está abaixo do cargo/canal "
                 "que eu tentei mexer, ou falta permissão. Sobe o cargo do bot "
@@ -9964,11 +10385,16 @@ async def on_member_join(member):
         await _antiraid_entrada(member)
     except Exception as erro:
         print(f"Anti-raid entrada: {erro}")
-    # Autorole: dá o cargo automático pra quem entrar.
+    # Autorole: dá o cargo automático pra quem entrar. Cargo staff/
+    # sensivel NUNCA entra automatico (2026-12-26): se o autorole
+    # estiver num cargo desses, pula e avisa no log.
     autorole_id = config.get("autorole_id")
     if autorole_id:
         cargo = member.guild.get_role(autorole_id)
-        if cargo:
+        if cargo and _cargo_sensivel(cargo):
+            print(f"Autorole pulado: cargo {cargo.name} é staff/"
+                  "sensível, não dou automático pra quem entra.")
+        elif cargo:
             try:
                 await member.add_roles(cargo)
             except Exception:
@@ -10246,8 +10672,10 @@ WIKI_CATEGORIAS = [
         {"nome": "palavroes", "uso": "!palavroes", "desc": "Lista as palavras proibidas", "quem": "Staff", "slash": True},
         {"nome": "tirar_palavrao", "uso": "!tirar_palavrao <palavra>", "desc": "Tira uma palavra proibida do filtro", "quem": "Staff", "slash": True},
         {"nome": "say", "uso": "!say <texto>", "desc": "Faz o bot falar um texto no canal", "quem": "Staff", "slash": True},
-        {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo", "desc": "Dá um cargo para todo mundo", "quem": "Staff", "slash": True},
-        {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo", "desc": "Tira um cargo de todo mundo", "quem": "Staff", "slash": True},
+        {"nome": "dar_cargo_todos", "uso": "!dar_cargo_todos @cargo confirma (slash: confirma=True) ou marcando/chamando o bot: bot, da cargo X pra todos confirma", "desc": "Dá um cargo pra todo mundo (sem bots). Massa sempre pede confirma depois de mostrar quantos vão mudar; cargo staff/sensível (Suporte/Mod/Supervisor/Gerente/ADM/Staff ou permissão forte) em massa só dono/Administrador. Só citar/relatar ('o bot deu cargo suporte pra todos') não executa, e falando normal sem chamar o bot também não. Conta separada: receberam agora/já tinham/falharam/faltavam", "quem": "Staff (sensível em massa: só dono/ADM)", "slash": True},
+        {"nome": "tirar_cargo_todos", "uso": "!tirar_cargo_todos @cargo confirma (slash: confirma=True) ou marcando/chamando o bot: bot, tira cargo X de todos confirma", "desc": "Tira um cargo de todo mundo (sem bots), com a mesma trava do dar: confirma explícito, cargo staff/sensível em massa só dono/Administrador, só citar não executa", "quem": "Staff (sensível em massa: só dono/ADM)", "slash": True},
+        {"nome": "cancelar_cargo", "uso": "!cancelar_cargo (só com !, sem slash) ou marcando/chamando o bot e falando: para / cancela / cancelar ação / cancela a ação de cargo (só citar sem chamar não ativa)", "desc": "Para na hora a ação de dar/tirar cargo que tá rodando: quem já começou termina, o resto nem é tentado. Reporta quantos já mudaram/já estavam/falharam/faltavam; quem já mudou fica (reverte com !desfazer_cargo)", "quem": "Só dono/Administrador", "slash": False},
+        {"nome": "desfazer_cargo", "uso": "!desfazer_cargo (só com !, sem slash) ou marcando/chamando o bot e falando: desfaz última ação de cargo", "desc": "Desfaz a última ação de dar/tirar cargo que o bot fez, revertendo SÓ quem mudou nela (quem já tinha o cargo antes não perde; quem já foi corrigido na mão conta como já estava). Fica salvo mesmo se o bot reiniciar", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "audit", "uso": "!audit", "desc": "Mostra a auditoria dos tickets", "quem": "Staff", "slash": True},
         {"nome": "promocao_staff", "uso": "!promocao_staff [dias] [@membro] (só com !, sem slash) ou marcando/chamando o bot e falando: faz a promoção / avalia os mods e suporte pra promoção (só citar promoção sem chamar não ativa; pedido de promoção tem prioridade; exclusão repetida não bloqueia)", "desc": "Lê todas as mensagens da equipe (texto, threads, chat de voz, fóruns e parcerias em servidores patrocinados), analisa o linguajar (palavrão inteiro e abreviado tipo crl/pqp/fdp/vsf, ofensa, educação, flood; xingando muito a nota tem teto justo pela taxa nas msgs lidas, sem punir só pelo volume), dá nota 0-10 por cargo (Suporte<Mod<Supervisor<Gerente<ADM, TODAS as variantes de suporte/mod/supervisor e cargo com permissão de moderação inclusos, menos Assistente e Dono/Co-dono em qualquer variação (não contam nem com permissão; quem tem cargo de dono nem é avaliado), ordenados menor→maior/baixo→cima pela posição do Discord, promover sobe um degrau e rebaixar desce um) com pontos fortes/fracos, leitura paralela com progresso no chat e prazo de ~20s (relatório parcial declarado se não der tempo, sem botão se cobertura baixa; cache de 30 min acelera repetir), fala a quantidade de promoções/rebaixamentos recomendados e manda no DM; não mexe em cargo sozinho: no DM do dono vão botões numerados desde o #1 pra TODOS os avaliados (⬆️ promover, ❌ reprovar/manter, ⬇️ rebaixar, recomendado ou não), só o dono clica e depois de aceitar no PV pode publicar o resultado no chat onde fez o comando (resumo sem nota ou detalhado com nota/pontos, só dono, uma vez); quem o dono excluiu nem é avaliado", "quem": "Só dono/Administrador", "slash": False},
         {"nome": "exclusao_promocao", "uso": "!exclusao_promocao excluir|incluir|listar|limpar [@membro/@cargo] (só com !, sem slash) ou marcando/chamando o bot e falando: não coloca cruel e nem multi face na lista de promoção (só citar sem chamar não ativa)", "desc": "Dono seleciona quem NÃO entra na lista de promoção/rebaixamento, por membro (vários nomes de uma vez, sem menção) ou por cargo; fica salvo por servidor, a avaliação pula quem tá fora e pendência antiga dele é cancelada", "quem": "Só o dono", "slash": False},
@@ -10265,7 +10693,7 @@ WIKI_CATEGORIAS = [
     ]),
     ("configuracao", "⚙️ Configuração", [
         {"nome": "setup", "uso": "!setup [#canal]", "desc": "Abre o painel de setup: canais, cargos, tickets e mais", "quem": "Staff (Gerenciar Servidor)", "slash": True},
-        {"nome": "autorole", "uso": "!autorole @cargo", "desc": "Define o cargo automático para quem entrar", "quem": "Staff", "slash": True},
+        {"nome": "autorole", "uso": "!autorole @cargo", "desc": "Define o cargo automático para quem entrar. Cargo staff/sensível é recusado no autorole (quem entra não ganha staff sozinho) e, se já estiver configurado, não é dado na entrada", "quem": "Staff", "slash": True},
         {"nome": "boasvindas", "uso": "!boasvindas #canal [msg]", "desc": "Define o canal e a mensagem de boas-vindas", "quem": "Staff", "slash": True},
         {"nome": "canal_midia", "uso": "!canal_midia #canal", "desc": "Define o canal onde vão os memes", "quem": "Staff", "slash": True},
         {"nome": "memes_ia", "uso": "!memes_ia on|off", "desc": "Liga ou desliga os memes que a IA manda", "quem": "Staff", "slash": True},
@@ -10282,7 +10710,7 @@ WIKI_CATEGORIAS = [
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
-        {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora específica do dia (ex: amanhã 07:00, 20:00); suporta avisos gerais e pings de cargos permitidos", "quem": "Staff", "slash": True},
+        {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
@@ -11383,98 +11811,192 @@ async def unmute_cmd(ctx, membro: discord.Member):
 
 @bot.command(name="dar_cargo")
 @commands.has_permissions(manage_roles=True)
-async def dar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[discord.Member]):
-    """!dar_cargo @cargo @player1 @player2 — dá cargo pra vários players."""
+async def dar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[discord.Member], confirma: str = ""):
+    """!dar_cargo @cargo @player1 @player2 — dá cargo pra vários players.
+    Lista grande (massa) pede 'confirma' no fim; cargo staff/sensível
+    em massa só dono/ADM."""
     if not membros:
-        await ctx.send("Marca os players: `!dar_cargo @cargo @player1 @player2` ou `!dar_cargo_todos @cargo`")
+        await ctx.send("Marca os players: `!dar_cargo @cargo @player1 @player2` ou `!dar_cargo_todos @cargo confirma`")
         return
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo dar esse cargo — ele precisa estar abaixo do seu cargo e do meu 🙂")
         return
-    feitos = ja_tinham = 0
-    falhas = []
-    for membro in membros:
-        if cargo in membro.roles:
-            ja_tinham += 1
-            continue
-        try:
-            await membro.add_roles(cargo)
-            feitos += 1
-        except Exception as erro:
-            falhas.append(f"{membro.display_name} ({erro})")
-    await ctx.send(_relatorio_cargo(cargo.name, "dar_cargo", feitos, ja_tinham, falhas))
+    if _alvo_massa_cargo("", len(membros)):
+        _ja = sum(1 for m in membros if cargo in m.roles)
+        _trava = _trava_massa_cargo(
+            ctx.author, ctx.guild, cargo, "dar_cargo",
+            len(membros) - _ja, _ja,
+            _confirmou_cargo(confirma) or _confirmou_cargo(
+                getattr(ctx.message, "content", "")),
+            "manda o comando de novo com **confirma** no fim: "
+            "`!dar_cargo @cargo @player1 @player2 ... confirma`")
+        if _trava:
+            await ctx.send(_trava)
+            return
+    resultado = await _executar_mudanca_cargo(
+        ctx.guild, ctx.author, cargo, "dar_cargo", list(membros))
+    if resultado.get("ocupado"):
+        await ctx.send("Já tem uma ação de cargo rodando; cancela com "
+                       "`!cancelar_cargo` ou espera terminar 🙂")
+        return
+    texto = _relatorio_cargo(cargo.name, "dar_cargo", resultado["feitos"],
+                             resultado["ja_estavam"], resultado["falhas"],
+                             faltavam=resultado["faltavam"],
+                             cancelado=resultado["cancelado"])
+    if resultado["feitos"]:
+        texto += "\nPra desfazer: `!desfazer_cargo` (só dono/ADM)."
+    await ctx.send(texto)
 
 
 @bot.command(name="tirar_cargo")
 @commands.has_permissions(manage_roles=True)
-async def tirar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[discord.Member]):
-    """!tirar_cargo @cargo @player1 @player2 — tira cargo de vários players."""
+async def tirar_cargo_cmd(ctx, cargo: discord.Role, membros: commands.Greedy[discord.Member], confirma: str = ""):
+    """!tirar_cargo @cargo @player1 @player2 — tira cargo de vários players.
+    Lista grande (massa) pede 'confirma' no fim; cargo staff/sensível
+    em massa só dono/ADM."""
     if not membros:
         await ctx.send("Marca os players: `!tirar_cargo @cargo @player1 @player2`")
         return
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo tirar esse cargo — ele precisa estar abaixo do seu cargo e do meu 🙂")
         return
-    feitos = ja_sem = 0
-    falhas = []
-    for membro in membros:
-        if cargo not in membro.roles:
-            ja_sem += 1
-            continue
-        try:
-            await membro.remove_roles(cargo)
-            feitos += 1
-        except Exception as erro:
-            falhas.append(f"{membro.display_name} ({erro})")
-    await ctx.send(_relatorio_cargo(cargo.name, "tirar_cargo", feitos, ja_sem, falhas))
+    if _alvo_massa_cargo("", len(membros)):
+        _ja = sum(1 for m in membros if cargo not in m.roles)
+        _trava = _trava_massa_cargo(
+            ctx.author, ctx.guild, cargo, "tirar_cargo",
+            len(membros) - _ja, _ja,
+            _confirmou_cargo(confirma) or _confirmou_cargo(
+                getattr(ctx.message, "content", "")),
+            "manda o comando de novo com **confirma** no fim: "
+            "`!tirar_cargo @cargo @player1 @player2 ... confirma`")
+        if _trava:
+            await ctx.send(_trava)
+            return
+    resultado = await _executar_mudanca_cargo(
+        ctx.guild, ctx.author, cargo, "tirar_cargo", list(membros))
+    if resultado.get("ocupado"):
+        await ctx.send("Já tem uma ação de cargo rodando; cancela com "
+                       "`!cancelar_cargo` ou espera terminar 🙂")
+        return
+    texto = _relatorio_cargo(cargo.name, "tirar_cargo", resultado["feitos"],
+                             resultado["ja_estavam"], resultado["falhas"],
+                             faltavam=resultado["faltavam"],
+                             cancelado=resultado["cancelado"])
+    if resultado["feitos"]:
+        texto += "\nPra desfazer: `!desfazer_cargo` (só dono/ADM)."
+    await ctx.send(texto)
 
 
 @bot.command(name="dar_cargo_todos")
 @commands.has_permissions(manage_roles=True)
-async def dar_cargo_todos_cmd(ctx, cargo: discord.Role):
-    """!dar_cargo_todos @cargo — dá um cargo a todos os membros (só staff)."""
+async def dar_cargo_todos_cmd(ctx, cargo: discord.Role, confirma: str = ""):
+    """!dar_cargo_todos @cargo confirma — dá um cargo a todos os membros
+    (sem bots). Massa sempre pede 'confirma' (slash: confirma=True);
+    cargo staff/sensível em massa só dono/ADM."""
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo dar esse cargo — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
         return
-    await ctx.send(f"Dando o cargo **{cargo.name}** pra todo mundo... pode demorar um pouco ⏳")
-    ja_tinham = sum(1 for m in ctx.guild.members if cargo in m.roles)
-    pendentes = [m for m in ctx.guild.members if cargo not in m.roles]
-    semaforo = asyncio.Semaphore(8)
-    async def _dar(membro):
-        async with semaforo:
-            try:
-                await membro.add_roles(cargo)
-                return None
-            except Exception as erro:
-                return f"{membro.display_name} ({erro})"
-    resultados = await asyncio.gather(*[_dar(m) for m in pendentes])
-    falhas = [r for r in resultados if r]
-    await ctx.send(_relatorio_cargo(cargo.name, "dar_cargo",
-                                     len(pendentes) - len(falhas), ja_tinham, falhas))
+    alvos = [m for m in ctx.guild.members if not m.bot]
+    _ja = sum(1 for m in alvos if cargo in m.roles)
+    _trava = _trava_massa_cargo(
+        ctx.author, ctx.guild, cargo, "dar_cargo", len(alvos) - _ja, _ja,
+        _confirmou_cargo(confirma) or _confirmou_cargo(
+            getattr(ctx.message, "content", "")),
+        "manda `!dar_cargo_todos @cargo confirma` (no slash, "
+        "confirma=True)")
+    if _trava:
+        await ctx.send(_trava)
+        return
+    await ctx.send(f"Dando o cargo **{cargo.name}** pra todo mundo "
+                   "(sem bots)... pode demorar ⏳ Pra parar: "
+                   "`!cancelar_cargo` ou fala 'para' chamando o bot.")
+    resultado = await _executar_mudanca_cargo(
+        ctx.guild, ctx.author, cargo, "dar_cargo", alvos)
+    if resultado.get("ocupado"):
+        await ctx.send("Já tem uma ação de cargo rodando; cancela com "
+                       "`!cancelar_cargo` ou espera terminar 🙂")
+        return
+    texto = _relatorio_cargo(cargo.name, "dar_cargo", resultado["feitos"],
+                             resultado["ja_estavam"], resultado["falhas"],
+                             faltavam=resultado["faltavam"],
+                             cancelado=resultado["cancelado"])
+    if resultado["feitos"]:
+        texto += ("\nPra desfazer: `!desfazer_cargo` (só dono/ADM, "
+                  "reverte só quem mudou agora).")
+    await ctx.send(texto)
 
 
 @bot.command(name="tirar_cargo_todos")
 @commands.has_permissions(manage_roles=True)
-async def tirar_cargo_todos_cmd(ctx, cargo: discord.Role):
-    """!tirar_cargo_todos @cargo — tira um cargo de todos os membros (só staff)."""
+async def tirar_cargo_todos_cmd(ctx, cargo: discord.Role, confirma: str = ""):
+    """!tirar_cargo_todos @cargo confirma — tira um cargo de todos os
+    membros (sem bots). Massa sempre pede 'confirma' (slash:
+    confirma=True); cargo staff/sensível em massa só dono/ADM."""
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo tirar esse cargo — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
         return
-    await ctx.send(f"Tirando o cargo **{cargo.name}** de todo mundo... ⏳")
-    ja_sem = sum(1 for m in ctx.guild.members if cargo not in m.roles)
-    pendentes = [m for m in ctx.guild.members if cargo in m.roles]
-    semaforo = asyncio.Semaphore(8)
-    async def _tirar(membro):
-        async with semaforo:
-            try:
-                await membro.remove_roles(cargo)
-                return None
-            except Exception as erro:
-                return f"{membro.display_name} ({erro})"
-    resultados = await asyncio.gather(*[_tirar(m) for m in pendentes])
-    falhas = [r for r in resultados if r]
-    await ctx.send(_relatorio_cargo(cargo.name, "tirar_cargo",
-                                     len(pendentes) - len(falhas), ja_sem, falhas))
+    alvos = [m for m in ctx.guild.members if not m.bot]
+    _ja = sum(1 for m in alvos if cargo not in m.roles)
+    _trava = _trava_massa_cargo(
+        ctx.author, ctx.guild, cargo, "tirar_cargo", len(alvos) - _ja, _ja,
+        _confirmou_cargo(confirma) or _confirmou_cargo(
+            getattr(ctx.message, "content", "")),
+        "manda `!tirar_cargo_todos @cargo confirma` (no slash, "
+        "confirma=True)")
+    if _trava:
+        await ctx.send(_trava)
+        return
+    await ctx.send(f"Tirando o cargo **{cargo.name}** de todo mundo "
+                   "(sem bots)... ⏳ Pra parar: `!cancelar_cargo` ou "
+                   "fala 'para' chamando o bot.")
+    resultado = await _executar_mudanca_cargo(
+        ctx.guild, ctx.author, cargo, "tirar_cargo", alvos)
+    if resultado.get("ocupado"):
+        await ctx.send("Já tem uma ação de cargo rodando; cancela com "
+                       "`!cancelar_cargo` ou espera terminar 🙂")
+        return
+    texto = _relatorio_cargo(cargo.name, "tirar_cargo", resultado["feitos"],
+                             resultado["ja_estavam"], resultado["falhas"],
+                             faltavam=resultado["faltavam"],
+                             cancelado=resultado["cancelado"])
+    if resultado["feitos"]:
+        texto += ("\nPra desfazer: `!desfazer_cargo` (só dono/ADM, "
+                  "reverte só quem mudou agora).")
+    await ctx.send(texto)
+
+
+@bot.command(name="cancelar_cargo",
+             aliases=["cancelar_acao_cargo", "parar_cargo"])
+async def cancelar_cargo_cmd(ctx):
+    """!cancelar_cargo — para na hora a ação de dar/tirar cargo que tá
+    rodando (só dono/ADM). Quem já mudou fica; desfaz com
+    !desfazer_cargo."""
+    if not _eh_dono_ou_adm_cargo(ctx.author, ctx.guild):
+        await ctx.send("Só dono/Administrador pode cancelar ação de "
+                       "cargo 🙂")
+        return
+    snap = _cancelar_acao_cargo(ctx.guild)
+    if snap is None:
+        await ctx.send("Não tem ação de cargo rodando pra cancelar 🙂 "
+                       "Pra reverter a última que já terminou: "
+                       "`!desfazer_cargo`")
+        return
+    await ctx.send(
+        f"🛑 Cancelando a ação do cargo **{snap['cargo_nome']}**: até "
+        f"agora **{snap['feitos']}** mudaram, **{snap['ja_estavam']}** "
+        f"já estavam, **{snap['falhas']}** falharam e "
+        f"**{snap['faltavam']}** faltavam (não vou chegar neles). "
+        "Quem já começou termina; o relatório final sai no chat onde "
+        "a ação começou. Pra reverter quem mudou: `!desfazer_cargo`")
+
+
+@bot.command(name="desfazer_cargo",
+             aliases=["desfazer_acao_cargo", "reverter_cargo"])
+async def desfazer_cargo_cmd(ctx):
+    """!desfazer_cargo — desfaz a última ação de dar/tirar cargo,
+    revertendo só quem mudou nela (só dono/ADM)."""
+    await ctx.send(await _desfazer_ultima_acao_cargo(ctx.guild,
+                                                     ctx.author))
 
 
 @bot.command(name="say")
@@ -11513,8 +12035,10 @@ async def limpar_cmd(ctx, quantidade: int = 10):
 # --- Configuração do servidor (estilo Lobão) ---------------------------------
 @bot.command(name="autorole")
 @commands.has_permissions(manage_guild=True)
-async def autorole_cmd(ctx, cargo: discord.Role = None):
-    """!autorole @cargo — cargo automático pra quem entrar | !autorole — vê o atual."""
+async def autorole_cmd(ctx, cargo: discord.Role = None, confirma: str = ""):
+    """!autorole @cargo — cargo automático pra quem entrar | !autorole — vê o atual.
+    Cargo staff/sensível no autorole é recusado (quem entra não ganha
+    staff sozinho)."""
     if cargo is None:
         atual = config.get("autorole_id")
         c = ctx.guild.get_role(atual) if atual else None
@@ -11522,6 +12046,12 @@ async def autorole_cmd(ctx, cargo: discord.Role = None):
         return
     if not _cargo_pode_ser_mexido(ctx, cargo):
         await ctx.send("Não consigo usar esse cargo no autorole — ele precisa estar abaixo do seu cargo e do meu, e não pode ser @everyone nem cargo de bot 🙂")
+        return
+    if _cargo_sensivel(cargo):
+        await ctx.send(f"⚠️ O cargo **{cargo.name}** é cargo de staff/"
+                       "sensível: não coloco ele no autorole, senão "
+                       "todo mundo que entrar ganha staff sozinho. "
+                       "Não mudei nada 🙂")
         return
     config["autorole_id"] = cargo.id
     salvar_json(ARQUIVO_CONFIG, config)
@@ -12374,7 +12904,14 @@ async def _criar_entregas(guild, sorteio, ganhadores):
     for ganhador in ganhadores:
         if analise["categoria"] == "cargo" and sorteio.get("cargo_id"):
             cargo = guild.get_role(sorteio["cargo_id"]) if guild else None
-            if cargo:
+            if cargo and _cargo_sensivel(cargo):
+                # Cargo staff/sensivel de premio: entrega manual da
+                # staff, nunca automatica (trava de massa/staff).
+                extras.append(
+                    f"{ganhador.mention} ganhou o cargo **{cargo.name}** "
+                    "— como é cargo de staff, a entrega é manual na "
+                    "fila (staff confere e dá).")
+            elif cargo:
                 try:
                     await ganhador.add_roles(cargo, reason="Ganhou sorteio")
                     extras.append(f"{ganhador.mention} ganhou o cargo {cargo.mention} ✅")
@@ -15209,6 +15746,46 @@ async def on_message(message):
         if await executar_comando_natural(message, message.content):
             return
 
+    # Cancelar/desfazer acao de cargo falando normal, SO chamando o
+    # bot (marcar/responder/vocativo) e so dono/ADM. So citar nao
+    # ativa; comando !cancelar_cargo/!desfazer_cargo vale direto.
+    if not message.content.strip().startswith("!") and _chamou_bot(message):
+        if _pedido_desfazer_cargo(message.content):
+            await message.channel.send(
+                await _desfazer_ultima_acao_cargo(message.guild,
+                                                  message.author),
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False, roles=False, users=False))
+            return
+        if _pedido_cancelar_cargo(message.content) and (
+                message.guild.id in _acoes_cargo_rodando
+                or "cargo" in _normalizar_texto(message.content)
+                or "acao" in _normalizar_texto(message.content)):
+            if not _eh_dono_ou_adm_cargo(message.author, message.guild):
+                await message.channel.send(
+                    "Só dono/Administrador pode cancelar ação de "
+                    "cargo 🙂")
+                return
+            _snap_cargo = _cancelar_acao_cargo(message.guild)
+            if _snap_cargo is None:
+                await message.channel.send(
+                    "Não tem ação de cargo rodando pra cancelar 🙂 "
+                    "Pra reverter a última que já terminou: "
+                    "`!desfazer_cargo`")
+            else:
+                await message.channel.send(
+                    f"🛑 Cancelando a ação do cargo "
+                    f"**{_snap_cargo['cargo_nome']}**: até agora "
+                    f"**{_snap_cargo['feitos']}** mudaram, "
+                    f"**{_snap_cargo['ja_estavam']}** já estavam, "
+                    f"**{_snap_cargo['falhas']}** falharam e "
+                    f"**{_snap_cargo['faltavam']}** faltavam (não vou "
+                    "chegar neles). Pra reverter quem mudou: "
+                    "`!desfazer_cargo`",
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False, roles=False, users=False))
+            return
+
     # Setup ticket/parceria falando normal, sem precisar marcar o bot/IA.
     if not message.content.strip().startswith("!"):
         _secao_setup_ticket = _pediu_setup_ticket(message.content)
@@ -15519,7 +16096,24 @@ async def on_message(message):
             tarefas = [t for t in acoes_em_andamento.get(message.guild.id, set()) if not t.done()]
             for t in tarefas:
                 t.cancel()
-            await message.channel.send(f"🛑 Parei a ação ({len(tarefas)} em andamento)." if tarefas else "Não tem nenhuma ação em andamento pra parar.")
+            _snap_parar = (_cancelar_acao_cargo(message.guild)
+                           if _eh_dono_ou_adm_cargo(message.author,
+                                                   message.guild)
+                           else None)
+            if _snap_parar is not None:
+                await message.channel.send(
+                    f"🛑 Parei a ação de cargo "
+                    f"**{_snap_parar['cargo_nome']}**: "
+                    f"**{_snap_parar['feitos']}** já mudaram, "
+                    f"**{_snap_parar['ja_estavam']}** já estavam, "
+                    f"**{_snap_parar['faltavam']}** faltavam. "
+                    "Pra reverter quem mudou: `!desfazer_cargo`")
+            elif message.guild.id in _acoes_cargo_rodando:
+                await message.channel.send(
+                    "Tem ação de cargo rodando, mas só dono/"
+                    "Administrador cancela ela 🙂")
+            else:
+                await message.channel.send(f"🛑 Parei a ação ({len(tarefas)} em andamento)." if tarefas else "Não tem nenhuma ação em andamento pra parar.")
             return
     _registrar_pessoa(message.author, contou_mensagem=True)
     if await _antiraid_mensagem(message):
@@ -16703,15 +17297,17 @@ async def slash_unban(interaction: discord.Interaction, user_id: int):
 async def slash_unmute(interaction: discord.Interaction, membro: discord.Member):
     await _executar_comando_slash(interaction, "unmute", membro=membro)
 
-@bot.tree.command(name="dar_cargo_todos", description="Dá um cargo para todo mundo")
-@discord.app_commands.describe(cargo="Cargo")
-async def slash_dar_cargo_todos(interaction: discord.Interaction, cargo: discord.Role):
-    await _executar_comando_slash(interaction, "dar_cargo_todos", cargo=cargo)
+@bot.tree.command(name="dar_cargo_todos", description="Dá um cargo para todo mundo (confirma=True)")
+@discord.app_commands.describe(cargo="Cargo", confirma="Confirma dar em massa")
+async def slash_dar_cargo_todos(interaction: discord.Interaction, cargo: discord.Role, confirma: bool = False):
+    await _executar_comando_slash(interaction, "dar_cargo_todos", cargo=cargo,
+                                  confirma="confirma" if confirma else "")
 
-@bot.tree.command(name="tirar_cargo_todos", description="Tira um cargo de todo mundo")
-@discord.app_commands.describe(cargo="Cargo")
-async def slash_tirar_cargo_todos(interaction: discord.Interaction, cargo: discord.Role):
-    await _executar_comando_slash(interaction, "tirar_cargo_todos", cargo=cargo)
+@bot.tree.command(name="tirar_cargo_todos", description="Tira um cargo de todo mundo (confirma=True)")
+@discord.app_commands.describe(cargo="Cargo", confirma="Confirma tirar em massa")
+async def slash_tirar_cargo_todos(interaction: discord.Interaction, cargo: discord.Role, confirma: bool = False):
+    await _executar_comando_slash(interaction, "tirar_cargo_todos", cargo=cargo,
+                                  confirma="confirma" if confirma else "")
 
 @bot.tree.command(name="say", description="Faz o bot falar um texto no canal")
 @discord.app_commands.describe(texto="Texto")
@@ -16724,7 +17320,7 @@ async def slash_limpar(interaction: discord.Interaction, quantidade: int = 10):
     await _executar_comando_slash(interaction, "limpar", quantidade=quantidade)
 
 @bot.tree.command(name="autorole", description="Define o cargo automático para quem entrar")
-@discord.app_commands.describe(cargo="Cargo")
+@discord.app_commands.describe(cargo="Cargo (staff/sensível é recusado)")
 async def slash_autorole(interaction: discord.Interaction, cargo: discord.Role | None = None):
     await _executar_comando_slash(interaction, "autorole", cargo=cargo)
 
