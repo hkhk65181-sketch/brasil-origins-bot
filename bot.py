@@ -11416,6 +11416,207 @@ async def lembrete_daily_cmd(ctx, acao: str = "", canal_mencao: discord.TextChan
 
 
 
+# --- Sistema de Anotações Pessoais dos Players (!anotar, !anotacoes, !limpar_anotacoes, !painel_anotacoes) ---
+def _cfg_anotacoes():
+    cfg = config.get("anotacoes_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["anotacoes_players"] = cfg
+    return cfg
+
+
+def _salvar_anotacoes():
+    config["anotacoes_players"] = _cfg_anotacoes()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+class AdicionarAnotacaoModal(discord.ui.Modal, title="📝 Nova Anotação"):
+    texto = discord.ui.TextInput(
+        label="Sua Anotação",
+        style=discord.TextStyle.paragraph,
+        placeholder="Escreva sua anotação pessoal aqui (máx 120 caracteres)...",
+        max_length=120,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        uid = str(interaction.user.id)
+        cfg = _cfg_anotacoes()
+        notas = cfg.get(uid, [])
+        if not isinstance(notas, list):
+            notas = []
+        if len(notas) >= 5:
+            await interaction.response.send_message(
+                "❌ Você já atingiu o limite de 5 anotações! Use `!limpar_anotacoes` ou o botão de limpar para remover alguma.",
+                ephemeral=True
+            )
+            return
+        item_texto = self.texto.value.strip()
+        if not item_texto:
+            await interaction.response.send_message("❌ A anotação não pode estar vazia.", ephemeral=True)
+            return
+        notas.append(item_texto)
+        cfg[uid] = notas
+        _salvar_anotacoes()
+        await interaction.response.send_message(
+            f"✅ Anotação salva com sucesso! (Total: {len(notas)}/5)",
+            ephemeral=True
+        )
+
+
+class PainelAnotacoesView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="➕ Nova Anotação", style=discord.ButtonStyle.success, custom_id="painel_anotacoes_adicionar", row=0)
+    async def adicionar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarAnotacaoModal())
+
+    @discord.ui.button(label="📋 Minhas Anotações", style=discord.ButtonStyle.primary, custom_id="painel_anotacoes_ver", row=0)
+    async def ver(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = str(interaction.user.id)
+        cfg = _cfg_anotacoes()
+        notas = cfg.get(uid, [])
+        if not isinstance(notas, list) or not notas:
+            await interaction.response.send_message("📝 Você ainda não tem nenhuma anotação salva.", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title=f"📝 Anotações Pessoais de {interaction.user.display_name}",
+            color=discord.Color.blue()
+        )
+        for idx, nota in enumerate(notas, 1):
+            embed.add_field(name=f"Anotação #{idx}", value=str(nota)[:1000], inline=False)
+        embed.set_footer(text=f"Total: {len(notas)}/5 • Use !limpar_anotacoes para remover")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🧹 Limpar Anotações", style=discord.ButtonStyle.danger, custom_id="painel_anotacoes_limpar", row=0)
+    async def limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = str(interaction.user.id)
+        cfg = _cfg_anotacoes()
+        if uid in cfg:
+            cfg.pop(uid, None)
+            _salvar_anotacoes()
+            await interaction.response.send_message("🧹 Todas as suas anotações foram removidas!", ephemeral=True)
+        else:
+            await interaction.response.send_message("ℹ️ Você não tinha nenhuma anotação salva.", ephemeral=True)
+
+
+@bot.command(name="anotar")
+async def anotar_cmd(ctx, *, texto: str = ""):
+    """!anotar <texto> — Adiciona uma anotação pessoal rápida."""
+    texto = texto.strip()
+    if not texto:
+        embed = discord.Embed(
+            title="📝 Como Usar O Comando !anotar",
+            description="Guarde lembretes e anotações pessoais com segurança!\n\n"
+                        "**Comandos relacionados:**\n"
+                        "`!anotar <texto>` — Salva uma nova anotação (máx 120 chars)\n"
+                        "`!anotacoes [@membro]` — Lista as anotações salvas\n"
+                        "`!limpar_anotacoes [número]` — Remove anotação específica ou todas\n"
+                        "`!painel_anotacoes` — Abre o painel interativo por botões",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed)
+        return
+
+    if len(texto) > 120:
+        await ctx.send("❌ Sua anotação deve ter no máximo 120 caracteres.")
+        return
+
+    uid = str(ctx.author.id)
+    cfg = _cfg_anotacoes()
+    notas = cfg.get(uid, [])
+    if not isinstance(notas, list):
+        notas = []
+
+    if len(notas) >= 5:
+        await ctx.send("❌ Você já atingiu o limite de 5 anotações! Use `!limpar_anotacoes` para remover alguma.")
+        return
+
+    notas.append(texto)
+    cfg[uid] = notas
+    _salvar_anotacoes()
+
+    embed = discord.Embed(
+        title="📝 Anotação Salva!",
+        description=f"\"{texto}\"",
+        color=discord.Color.green()
+    )
+    embed.set_footer(text=f"Autor: {ctx.author.display_name} • Total: {len(notas)}/5", icon_url=getattr(ctx.author.display_avatar, "url", None))
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="anotacoes")
+async def anotacoes_cmd(ctx, membro: discord.Member = None):
+    """!anotacoes [@membro] — Exibe as anotações pessoais salvas."""
+    alvo = membro or ctx.author
+    uid = str(alvo.id)
+    cfg = _cfg_anotacoes()
+    notas = cfg.get(uid, [])
+    if not isinstance(notas, list) or not notas:
+        if alvo.id == ctx.author.id:
+            await ctx.send("📝 Você não tem nenhuma anotação salva. Adicione com `!anotar <texto>`!")
+        else:
+            await ctx.send(f"📝 {alvo.display_name} não tem nenhuma anotação salva.")
+        return
+
+    embed = discord.Embed(
+        title=f"📝 Anotações Pessoais de {alvo.display_name}",
+        color=discord.Color.blue()
+    )
+    for idx, nota in enumerate(notas, 1):
+        embed.add_field(name=f"Anotação #{idx}", value=str(nota)[:1000], inline=False)
+
+    embed.set_footer(text=f"Total: {len(notas)}/5 • Gerencie com !painel_anotacoes", icon_url=getattr(alvo.display_avatar, "url", None))
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="limpar_anotacoes")
+async def limpar_anotacoes_cmd(ctx, num: str = ""):
+    """!limpar_anotacoes [número] — Remove anotações salvas."""
+    uid = str(ctx.author.id)
+    cfg = _cfg_anotacoes()
+    notas = cfg.get(uid, [])
+    if not isinstance(notas, list) or not notas:
+        await ctx.send("ℹ️ Você não tem nenhuma anotação para remover.")
+        return
+
+    num = num.strip()
+    if not num or num.lower() == "todas":
+        cfg.pop(uid, None)
+        _salvar_anotacoes()
+        await ctx.send("🧹 Todas as suas anotações foram removidas com sucesso!")
+        return
+
+    if num.isdigit():
+        idx = int(num) - 1
+        if 0 <= idx < len(notas):
+            removida = notas.pop(idx)
+            cfg[uid] = notas
+            _salvar_anotacoes()
+            await ctx.send(f"✅ Anotação #{int(num)} (\"{removida}\") foi removida!")
+        else:
+            await ctx.send(f"❌ Número inválido. Escolha entre 1 e {len(notas)}.")
+    else:
+        await ctx.send("❌ Informe o número da anotação (ex: `!limpar_anotacoes 1`) ou `!limpar_anotacoes todas`.")
+
+
+@bot.command(name="painel_anotacoes")
+async def painel_anotacoes_cmd(ctx):
+    """!painel_anotacoes — Abre o painel interativo de anotações pessoais."""
+    embed = discord.Embed(
+        title="📝 Painel de Anotações Pessoais",
+        description="Gerencie suas anotações e lembretes pessoais usando os botões abaixo:\n\n"
+                    "• **➕ Nova Anotação**: Adiciona uma nova anotação via formulário\n"
+                    "• **📋 Minhas Anotações**: Exibe suas anotações salvas\n"
+                    "• **🧹 Limpar Anotações**: Apaga todas as suas anotações",
+        color=discord.Color.purple()
+    )
+    embed.set_footer(text="Brasil Origins • Bloco de Notas Pessoal")
+    await ctx.send(embed=embed, view=PainelAnotacoesView())
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -11428,6 +11629,12 @@ async def on_ready():
 
     try:
         bot.add_view(PainelMetasView())
+    except Exception:
+        pass
+
+
+    try:
+        bot.add_view(PainelAnotacoesView())
     except Exception:
         pass
 
@@ -11862,6 +12069,8 @@ WIKI_CATEGORIAS = [
         {"nome": "hobby", "uso": "!hobby [texto] | !ver_hobby [@membro] | !limpar_hobby | !painel_hobby", "desc": "Gerencia seus hobbies e interesses pessoais (máx 100 chars). Permite definir (!hobby <texto>), visualizar (!ver_hobby [@membro]), remover (!limpar_hobby) ou abrir o painel interativo por botões e modal (!painel_hobby). Integra ao resumo social do servidor.", "quem": "Todos", "slash": False},
 
         {"nome": "meta", "uso": "!meta [texto] | !metas [@membro] | !concluir_meta <num> | !limpar_metas | !painel_metas | !resumo_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor (máx 5 metas, 100 chars cada). Permite adicionar (!meta <texto>), listar (!metas), marcar como concluída (!concluir_meta <num>), limpar (!limpar_metas), ver o resumo geral de metas (!resumo_metas) ou usar o painel interativo por botões e modal (!painel_metas).", "quem": "Todos", "slash": False},
+
+        {"nome": "anotar", "uso": "!anotar <texto> | !anotacoes [@membro] | !limpar_anotacoes [num] | !painel_anotacoes", "desc": "Gerencia suas anotações e lembretes pessoais no servidor (máx 5 anotações, 120 chars cada). Permite criar (!anotar <texto>), listar (!anotacoes), remover (!limpar_anotacoes) ou usar o painel interativo por botões e modal (!painel_anotacoes).", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
@@ -17169,6 +17378,14 @@ async def on_message(message):
             ctx_fake = await bot.get_context(message)
             await ctx_fake.invoke(cmd_resumo_metas)
             return
+
+
+        if any(p in texto_baixo for p in ("minhas anotacoes", "ver minhas anotacoes", "minhas notas", "ver minhas notas")):
+            cmd_anotacoes = bot.get_command("anotacoes")
+            if cmd_anotacoes:
+                ctx_fake = await bot.get_context(message)
+                await ctx_fake.invoke(cmd_anotacoes)
+                return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
