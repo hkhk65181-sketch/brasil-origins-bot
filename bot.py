@@ -12373,6 +12373,93 @@ async def painel_desejos_cmd(ctx):
     await ctx.send(embed=embed, view=PainelDesejosView())
 
 
+# --- Sistema de Lembrete Periódico de Metas Pessoais (!lembrete_meta) ---
+def _cfg_lembrete_meta():
+    cfg = config.get("lembrete_meta")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["lembrete_meta"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", None)
+    cfg.setdefault("intervalo_horas", 12)
+    cfg.setdefault("ultimo_envio", 0.0)
+    return cfg
+
+
+def _salvar_lembrete_meta():
+    config["lembrete_meta"] = _cfg_lembrete_meta()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+async def _loop_lembrete_meta():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_lembrete_meta()
+            if cfg.get("ativo") and cfg.get("canal_id"):
+                intervalo_sec = max(1800, int(cfg.get("intervalo_horas", 12)) * 3600)
+                agora = time.time()
+                ultimo = float(cfg.get("ultimo_envio", 0.0))
+                if agora - ultimo >= intervalo_sec:
+                    canal = bot.get_channel(int(cfg["canal_id"]))
+                    if canal is not None and hasattr(canal, "send"):
+                        embed = discord.Embed(
+                            title="🎯 Lembrete de Metas & Objetivos",
+                            description="Já definiu ou concluiu suas metas no servidor hoje? Mantenha o foco!",
+                            color=discord.Color.gold()
+                        )
+                        embed.add_field(name="📌 Comandos Úteis", value="• `!meta <texto>` — Adiciona uma meta\n• `!metas` — Veja suas metas ativas\n• `!concluir_meta <num>` — Marque como concluída\n• `!painel_metas` — Painel interativo por botões", inline=False)
+                        embed.add_field(name="📊 Visão Geral", value="Digite `!resumo_metas` para ver as estatísticas globais da comunidade!", inline=False)
+                        embed.set_footer(text="Brasil Origins • Lembrete Autônomo (Sem Pings)")
+                        await canal.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                        cfg["ultimo_envio"] = agora
+                        _salvar_lembrete_meta()
+        except Exception as erro:
+            print(f"Erro no loop lembrete_meta: {erro}")
+        await asyncio.sleep(60)
+
+
+@bot.command(name="lembrete_meta")
+@commands.has_permissions(manage_guild=True)
+async def lembrete_meta_cmd(ctx, acao: str = "", *, param: str = ""):
+    """!lembrete_meta on|off|canal [#canal]|horas <1-48> — Lembrete periódico de metas."""
+    cfg = _cfg_lembrete_meta()
+    sub = acao.lower().strip()
+    if sub in ("on", "ligar", "ativar"):
+        if not cfg.get("canal_id") and ctx.channel:
+            cfg["canal_id"] = ctx.channel.id
+        cfg["ativo"] = True
+        _salvar_lembrete_meta()
+        await ctx.send(f"✅ Lembrete periódico de metas ativado! Canal: <#{cfg.get('canal_id')}> | Intervalo: {cfg.get('intervalo_horas', 12)}h")
+    elif sub in ("off", "desligar", "desativar"):
+        cfg["ativo"] = False
+        _salvar_lembrete_meta()
+        await ctx.send("🛑 Lembrete periódico de metas desativado.")
+    elif sub in ("canal", "chat"):
+        canal = ctx.message.channel_mentions[0] if ctx.message.channel_mentions else ctx.channel
+        cfg["canal_id"] = canal.id
+        _salvar_lembrete_meta()
+        await ctx.send(f"📌 Canal do lembrete de metas definido para {canal.mention}.")
+    elif sub in ("horas", "intervalo", "tempo"):
+        try:
+            val = max(1, min(48, int(param.strip())))
+            cfg["intervalo_horas"] = val
+            _salvar_lembrete_meta()
+            await ctx.send(f"⏱️ Intervalo do lembrete de metas ajustado para {val} hora(s).")
+        except ValueError:
+            await ctx.send("❌ Informe um número válido de horas (ex: `!lembrete_meta horas 12`).")
+    else:
+        status = "🟢 Ativo" if cfg.get("ativo") else "🔴 Desativado"
+        canal_str = f"<#{cfg.get('canal_id')}>" if cfg.get("canal_id") else "Não configurado"
+        embed = discord.Embed(
+            title="⚙️ Configuração do Lembrete de Metas",
+            description=f"Status: **{status}**\nCanal: **{canal_str}**\nIntervalo: **{cfg.get('intervalo_horas', 12)} horas**",
+            color=discord.Color.gold()
+        )
+        embed.add_field(name="Comandos de Ajuste", value="`!lembrete_meta on` — Ativa o lembrete\n`!lembrete_meta off` — Desativa\n`!lembrete_meta canal #chat` — Define o canal\n`!lembrete_meta horas 12` — Define o intervalo", inline=False)
+        await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -12380,6 +12467,10 @@ async def on_ready():
     if not getattr(bot, "_loop_lembrete_atividade_iniciado", False):
         bot._loop_lembrete_atividade_iniciado = True
         bot.loop.create_task(_loop_lembrete_atividade())
+
+    if not getattr(bot, "_loop_lembrete_meta_iniciado", False):
+        bot._loop_lembrete_meta_iniciado = True
+        bot.loop.create_task(_loop_lembrete_meta())
 
     try:
         bot.add_view(PainelDesejosView())
@@ -12845,6 +12936,8 @@ WIKI_CATEGORIAS = [
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "Conecta o bot no seu canal de voz para falar textos usando a voz configurada (!voz / !tom). Suporta os comandos '!call entrar' (entra na call), '!call falar <texto>' (fala a mensagem no áudio) e '!call sair' (desconecta da call), além de aceitar pedidos em linguagem natural (ex: 'entra na call e fala oi'). Requer estar conectado em um canal de voz.", "quem": "Todos", "slash": False},
 
         {"nome": "lembrete_atividade", "uso": "!lembrete_atividade on|off|canal [#canal]|horas <1-24>", "desc": "Configura o envio periódico de lembrete de atividades e comandos da comunidade sem pings. Permite ativar/desativar, definir canal e intervalo em horas (só staff).", "quem": "Staff", "slash": False},
+
+        {"nome": "lembrete_meta", "uso": "!lembrete_meta on|off|canal [#canal]|horas <1-48>", "desc": "Configura o envio periódico de lembretes autônomos de metas e objetivos da comunidade sem pings. Permite ativar/desativar, definir canal e intervalo em horas (só staff).", "quem": "Staff", "slash": False},
 
         {"nome": "resumo_aprendizados", "uso": "!resumo_aprendizados", "desc": "Consolida e exibe em tempo real estatísticas gerais e métricas detalhadas da base de conhecimento do bot, incluindo a contagem de fatos aprendidos com a comunidade, apelidos conhecidos e registros de usuários.", "quem": "Todos", "slash": False},
 
