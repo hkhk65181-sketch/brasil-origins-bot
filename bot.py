@@ -10605,6 +10605,134 @@ async def painel_titulo_cmd(ctx):
 
 
 
+# --- Sistema de Avisos e Dicas Úteis Autônomos (!avisos_uteis) ---
+def _cfg_avisos_uteis():
+    cfg = config.get("avisos_uteis")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["avisos_uteis"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", None)
+    cfg.setdefault("intervalo_minutos", 120)
+    cfg.setdefault("ultimo_envio", 0.0)
+    cfg.setdefault("indice", 0)
+    return cfg
+
+
+def _salvar_avisos_uteis():
+    config["avisos_uteis"] = _cfg_avisos_uteis()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+DICAS_BOT_LISTA = [
+    ("💡 Dica de Economia", "Ganhe Origins Coins diariamente digitando `!daily` ou realizando trabalhos com `!job` e `!trabalhar`!"),
+    ("📖 Dica da Wiki", "Consulte todos os comandos e funcionalidades do bot organizados por categorias digitando `!wiki`."),
+    ("🎮 Servidor Minecraft", "Conecte-se ao nosso servidor de Minecraft usando o comando `!ip` para ver endereço e porta!"),
+    ("🛡️ Segurança & Moderação", "Descubra o status dos sistemas de proteção do servidor com o comando `!resumo_seguranca`."),
+    ("🏷️ Perfil & Títulos", "Personalize a sua identidade no servidor! Defina seu título com `!painel_titulo` e seus hobbies com `!painel_hobby`."),
+    ("📊 Suas Metas", "Acompanhe e gerencie seus objetivos pessoais e conquistas no servidor usando `!meta`."),
+    ("🪪 Ficha do Jogador", "Veja um resumo completo de suas estatísticas, nível, XP e coins com o comando `!ficha`."),
+    ("🧠 Aprendizados do Bot", "Veja o que o bot aprendeu com a comunidade usando `!painel_aprendizados`."),
+    ("📝 Bloco de Notas", "Guarde anotações pessoais com segurança usando `!anotar <texto>` e consulte com `!anotacoes`."),
+]
+
+
+async def _loop_avisos_uteis():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_avisos_uteis()
+            if cfg.get("ativo") and cfg.get("canal_id"):
+                intervalo_sec = max(30, int(cfg.get("intervalo_minutos", 120))) * 60
+                agora = time.time()
+                ultimo = float(cfg.get("ultimo_envio", 0.0))
+                if agora - ultimo >= intervalo_sec:
+                    canal = bot.get_channel(int(cfg["canal_id"]))
+                    if canal is not None and hasattr(canal, "send"):
+                        idx = int(cfg.get("indice", 0)) % len(DICAS_BOT_LISTA)
+                        titulo, desc = DICAS_BOT_LISTA[idx]
+                        embed = discord.Embed(
+                            title=titulo,
+                            description=desc,
+                            color=discord.Color.teal()
+                        )
+                        embed.set_footer(text="Dica Automática • Brasil Origins (Use !avisos_uteis status)")
+                        await canal.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                        cfg["ultimo_envio"] = agora
+                        cfg["indice"] = idx + 1
+                        _salvar_avisos_uteis()
+        except Exception as erro:
+            print(f"Erro no loop de avisos uteis: {erro}")
+        await asyncio.sleep(60)
+
+
+@bot.command(name="avisos_uteis")
+@commands.has_permissions(manage_guild=True)
+async def avisos_uteis_cmd(ctx, acao: str = "", canal_target: discord.TextChannel = None, intervalo: int = 120):
+    """!avisos_uteis on [#canal] [minutos] | off | status | testar — Avisos e dicas automáticas periodicamente."""
+    cfg = _cfg_avisos_uteis()
+    acao_norm = acao.strip().lower()
+
+    if acao_norm in ("on", "ligar", "ativar"):
+        target = canal_target or ctx.channel
+        minutos = max(30, int(intervalo))
+        cfg["ativo"] = True
+        cfg["canal_id"] = target.id
+        cfg["intervalo_minutos"] = minutos
+        _salvar_avisos_uteis()
+        embed = discord.Embed(
+            title="💡 Avisos e Dicas Automáticas Ativados",
+            description=f"O bot enviará dicas periódicas no canal {target.mention} a cada **{minutos}** minutos.",
+            color=discord.Color.green()
+        )
+        await ctx.send(embed=embed)
+
+    elif acao_norm in ("off", "desligar", "desativar"):
+        cfg["ativo"] = False
+        _salvar_avisos_uteis()
+        embed = discord.Embed(
+            title="🛑 Avisos Automáticos Desativados",
+            description="O envio periódico de dicas foi desligado com sucesso.",
+            color=discord.Color.red()
+        )
+        await ctx.send(embed=embed)
+
+    elif acao_norm in ("testar", "enviar", "agora"):
+        idx = int(cfg.get("indice", 0)) % len(DICAS_BOT_LISTA)
+        titulo, desc = DICAS_BOT_LISTA[idx]
+        embed = discord.Embed(
+            title=titulo,
+            description=desc,
+            color=discord.Color.teal()
+        )
+        embed.set_footer(text="Dica Automática (Teste) • Brasil Origins")
+        await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        cfg["indice"] = idx + 1
+        _salvar_avisos_uteis()
+
+    else:
+        st = "🟢 Ativo" if cfg.get("ativo") else "🔴 Desativado"
+        cid = cfg.get("canal_id")
+        ch_str = f"<#{cid}>" if cid else "Não configurado"
+        minutos = cfg.get("intervalo_minutos", 120)
+        ultimo = float(cfg.get("ultimo_envio", 0.0))
+        prox = max(0, int((ultimo + (minutos * 60) - time.time()) / 60)) if (cfg.get("ativo") and ultimo > 0) else 0
+
+        embed = discord.Embed(
+            title="💡 Status dos Avisos Úteis",
+            description="Configuração do envio automático de dicas e utilidades.",
+            color=discord.Color.blue()
+        )
+        embed.add_field(name="Status", value=st, inline=True)
+        embed.add_field(name="Canal", value=ch_str, inline=True)
+        embed.add_field(name="Intervalo", value=f"{minutos} min", inline=True)
+        if cfg.get("ativo"):
+            embed.add_field(name="Próximo Envio em", value=f"~{prox} minuto(s)", inline=False)
+        embed.set_footer(text="Uso: !avisos_uteis on #canal [minutos] | !avisos_uteis off | !avisos_uteis testar")
+        await ctx.send(embed=embed)
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -10613,6 +10741,10 @@ async def on_ready():
         bot.add_view(PainelHobbyView())
     except Exception:
         pass
+
+    if not getattr(bot, "_loop_avisos_uteis_iniciado", False):
+        bot._loop_avisos_uteis_iniciado = True
+        bot.loop.create_task(_loop_avisos_uteis())
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -10911,6 +11043,8 @@ WIKI_CATEGORIAS = [
     ]),
     ("servidor", "🎮 Servidor", [
         {"nome": "ip", "uso": "!ip", "desc": "Mostra o IP e a porta do servidor Minecraft", "quem": "Todo mundo", "slash": True},
+
+        {"nome": "avisos_uteis", "uso": "!avisos_uteis on|off|status|testar", "desc": "Configura envio de avisos e dicas úteis automáticas sem ping", "quem": "Staff", "slash": False},
         {"nome": "site", "uso": "!site", "desc": "Manda o link do site do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "app", "uso": "!app | /app | !aplicativo | !download", "desc": "Manda o link pra baixar/atualizar o aplicativo do Brasil Origins", "quem": "Todo mundo", "slash": True},
         {"nome": "login", "uso": "!login | /login | !tutorial", "desc": "Tutorial de como fazer login e entrar no servidor (conta no site + código da primeira vez)", "quem": "Todo mundo", "slash": True},
