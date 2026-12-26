@@ -12933,13 +12933,17 @@ async def autoridade_cmd(ctx, membro: discord.Member = None):
     """!autoridade [@alguém] — mostra o nível de autoridade do cargo."""
     membro = membro or ctx.author
     numero, nome = nivel_autoridade(membro)
-    await ctx.send(
-        f"👑 **{membro.display_name}**\n"
-        f"Autoridade: **{nome}** (nível {numero})\n"
-        f"Cargo maior: {membro.top_role.mention}\n"
-        f"Quanto maior o cargo, mais autoridade — ninguém age sobre "
-        f"quem tem cargo maior ou igual ao seu."
+    embed = discord.Embed(
+        title=f"👑 Nível de Autoridade — {membro.display_name}",
+        description="Confira abaixo o nível de autoridade e cargo principal do membro no servidor.",
+        color=discord.Color.gold()
     )
+    embed.add_field(name="🛡️ Nível de Autoridade", value=f"**{nome}** (nível {numero})", inline=True)
+    embed.add_field(name="🏷️ Cargo Maior", value=membro.top_role.mention, inline=True)
+    embed.set_footer(text="Ninguém age sobre quem tem cargo maior ou igual ao seu • Brasil Origins")
+    if getattr(membro, "display_avatar", None):
+        embed.set_thumbnail(url=membro.display_avatar.url)
+    await ctx.send(embed=embed)
 
 
 @bot.command(name="rank")
