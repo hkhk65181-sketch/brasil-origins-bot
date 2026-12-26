@@ -13716,12 +13716,31 @@ async def proibir_cmd(ctx, *, texto: str = ""):
     """!proibir <coisa> — salva uma regra "não faça isso" (só staff)."""
     texto = texto.strip()
     if not texto:
-        await ctx.send("Escreve o que não pode fazer, ex: `!proibir agendar ping`")
+        embed = discord.Embed(
+            title="🚫 Como Usar O Comando !proibir",
+            description="Use este comando para proibir uma ação específica da IA no bot.\n\n**Exemplo:**\n`!proibir agendar ping`",
+            color=discord.Color.orange()
+        )
+        embed.set_footer(text="Veja a lista completa de proibições com !regras_bot")
+        await ctx.send(embed=embed)
         return
-    if salvar_regra(texto, ctx.author.display_name):
-        await ctx.send(f"Anotado, não vou mais fazer isso: _{texto}_ ✅")
+    num_regra = salvar_regra(texto, ctx.author.display_name)
+    if num_regra:
+        embed = discord.Embed(
+            title="✅ Regra Adicionada com Sucesso",
+            description=f"Anotado! A seguinte proibição foi registrada no bot:\n\n📜 **Proibição #{num_regra}:** _{texto}_",
+            color=discord.Color.green()
+        )
+        embed.set_footer(text=f"Adicionada por {ctx.author.display_name} • Consulte com !regras_bot")
+        await ctx.send(embed=embed)
     else:
-        await ctx.send("Isso já tá anotado como regra 🙂")
+        embed = discord.Embed(
+            title="ℹ️ Regra Já Existente",
+            description=f"Esta regra já está registrada na lista de proibições do bot:\n\n📜 _{texto}_",
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text="Consulte todas as regras com !regras_bot")
+        await ctx.send(embed=embed)
 
 
 @bot.command(name="regras_bot")
@@ -13739,11 +13758,23 @@ async def regras_cmd(ctx):
 async def esquecer_regra_cmd(ctx, numero: int = 0):
     """!esquecer_regra <número> — apaga uma regra (só staff)."""
     if numero < 1 or numero > len(lista_regras):
-        await ctx.send("Número inválido. Vê a lista com `!regras_bot`.")
+        embed = discord.Embed(
+            title="❌ Número de Regra Inválido",
+            description="Informe o número de uma regra existente para remover.\n\n**Como usar:**\n`!esquecer_regra <número>`",
+            color=discord.Color.red()
+        )
+        embed.set_footer(text="Consulte os números das regras com !regras_bot")
+        await ctx.send(embed=embed)
         return
     regra = lista_regras.pop(numero - 1)
     salvar_json(ARQUIVO_REGRAS, lista_regras)
-    await ctx.send(f"Regra apagada: {regra.get('texto', '')}")
+    embed = discord.Embed(
+        title="🗑️ Regra Apagada",
+        description=f"A regra foi removida com sucesso:\n\n📜 **Regra:** _{regra.get('texto', '')}_",
+        color=discord.Color.green()
+    )
+    embed.set_footer(text=f"Removida por {ctx.author.display_name}")
+    await ctx.send(embed=embed)
 
 
 @bot.command(name="bloquear")
