@@ -11820,9 +11820,112 @@ async def compactar_anotacoes_cmd(ctx):
 
 
 
+# --- Sistema de Lembrete Periódico de Atividade e Interação (!lembrete_atividade) ---
+def _cfg_lembrete_atividade():
+    cfg = config.get("lembrete_atividade")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["lembrete_atividade"] = cfg
+    cfg.setdefault("ativo", False)
+    cfg.setdefault("canal_id", None)
+    cfg.setdefault("intervalo_horas", 6)
+    cfg.setdefault("ultimo_envio", 0.0)
+    return cfg
+
+
+def _salvar_lembrete_atividade():
+    config["lembrete_atividade"] = _cfg_lembrete_atividade()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+async def _loop_lembrete_atividade():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            cfg = _cfg_lembrete_atividade()
+            if cfg.get("ativo") and cfg.get("canal_id"):
+                intervalo_sec = max(1800, int(cfg.get("intervalo_horas", 6)) * 3600)
+                agora = time.time()
+                ultimo = float(cfg.get("ultimo_envio", 0.0))
+                if agora - ultimo >= intervalo_sec:
+                    canal = bot.get_channel(int(cfg["canal_id"]))
+                    if canal is not None and hasattr(canal, "send"):
+                        embed = discord.Embed(
+                            title="⚡ Lembrete de Atividades & Interação",
+                            description="Manter a comunidade ativa garante mais diversão e prêmios para todos!",
+                            color=discord.Color.blue()
+                        )
+                        embed.add_field(name="💰 Economia & Recompensas", value="Resgate seu `!daily`, trabalhe com `!job` e confira o `!ranking`!", inline=False)
+                        embed.add_field(name="🎯 Objetivos & Perfil", value="Defina suas metas com `!meta`, hobbies com `!hobby` e seu `!titulo`!", inline=False)
+                        embed.add_field(name="🎮 Diversão & Jogos", value="Jogue `!ppt`, `!velha` ou faça novos amigos no chat!", inline=False)
+                        embed.set_footer(text="Brasil Origins • Lembrete Automático (Sem Pings)")
+                        await canal.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                        cfg["ultimo_envio"] = agora
+                        _salvar_lembrete_atividade()
+        except Exception as erro:
+            print(f"Erro no loop lembrete_atividade: {erro}")
+        await asyncio.sleep(60)
+
+
+@bot.command(name="lembrete_atividade")
+@commands.has_permissions(manage_guild=True)
+async def lembrete_atividade_cmd(ctx, acao: str = "", *, param: str = ""):
+    """!lembrete_atividade on|off|canal [#canal]|horas <1-24> — Lembrete periódico de atividades."""
+    cfg = _cfg_lembrete_atividade()
+    sub = acao.lower().strip()
+    if sub in ("on", "ligar", "ativar"):
+        if not cfg.get("canal_id") and ctx.channel:
+            cfg["canal_id"] = ctx.channel.id
+        cfg["ativo"] = True
+        _salvar_lembrete_atividade()
+        await ctx.send(f"✅ Lembrete de atividades **ativado**! Canal: <#{cfg.get('canal_id')}> (Intervalo: {cfg.get('intervalo_horas', 6)}h).")
+    elif sub in ("off", "desligar", "desativar"):
+        cfg["ativo"] = False
+        _salvar_lembrete_atividade()
+        await ctx.send("🛑 Lembrete de atividades **desativado**.")
+    elif sub in ("canal", "setcanal"):
+        canal = ctx.message.channel_mentions[0] if ctx.message.channel_mentions else ctx.channel
+        cfg["canal_id"] = canal.id
+        _salvar_lembrete_atividade()
+        await ctx.send(f"📌 Canal dos lembretes de atividades definido para {canal.mention}.")
+    elif sub in ("horas", "intervalo"):
+        try:
+            val = int(param.strip())
+            if val < 1 or val > 24:
+                raise ValueError()
+            cfg["intervalo_horas"] = val
+            _salvar_lembrete_atividade()
+            await ctx.send(f"⏱️ Intervalo dos lembretes ajustado para **{val} hora(s)**.")
+        except Exception:
+            await ctx.send("⚠️ Informe um número válido de horas entre 1 e 24 (ex: `!lembrete_atividade horas 6`).")
+    else:
+        st = "🟢 Ativado" if cfg.get("ativo") else "🔴 Desativado"
+        cid = f"<#{cfg.get('canal_id')}>" if cfg.get("canal_id") else "*Não configurado*"
+        embed = discord.Embed(
+            title="⚙️ Configuração de Lembrete de Atividades",
+            description=(
+                f"**Status:** {st}\n"
+                f"**Canal:** {cid}\n"
+                f"**Intervalo:** {cfg.get('intervalo_horas', 6)} hora(s)\n\n"
+                "**Subcomandos:**\n"
+                "`!lembrete_atividade on` — Ativa o envio automático\n"
+                "`!lembrete_atividade off` — Desativa o envio automático\n"
+                "`!lembrete_atividade canal [#canal]` — Define o canal de envio\n"
+                "`!lembrete_atividade horas <1-24>` — Define o intervalo em horas"
+            ),
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text="Brasil Origins • Lembrete Periódico Autônomo")
+        await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    if not getattr(bot, "_loop_lembrete_atividade_iniciado", False):
+        bot._loop_lembrete_atividade_iniciado = True
+        bot.loop.create_task(_loop_lembrete_atividade())
 
     try:
         bot.add_view(PainelHobbyView())
@@ -12275,6 +12378,8 @@ WIKI_CATEGORIAS = [
         {"nome": "backups", "uso": "!backups", "desc": "Lista os backups salvos do primeiro pro último; volta com !restaurar_backup primeiro confirmar ou falando volta pro primeiro backup", "quem": "Staff", "slash": False},
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Sistema de proteção Anti-Raid contra entrada em massa de bots, spam de mensagens, menções excessivas e convites suspeitos. Permite ativar (!antiraid on), desativar (!antiraid off) ou verificar o status do sistema (!antiraid status) com relatório consolidado de segurança.", "quem": "Staff", "slash": True},
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "Conecta o bot no seu canal de voz para falar textos usando a voz configurada (!voz / !tom). Suporta os comandos '!call entrar' (entra na call), '!call falar <texto>' (fala a mensagem no áudio) e '!call sair' (desconecta da call), além de aceitar pedidos em linguagem natural (ex: 'entra na call e fala oi'). Requer estar conectado em um canal de voz.", "quem": "Todos", "slash": False},
+
+        {"nome": "lembrete_atividade", "uso": "!lembrete_atividade on|off|canal [#canal]|horas <1-24>", "desc": "Configura o envio periódico de lembrete de atividades e comandos da comunidade sem pings. Permite ativar/desativar, definir canal e intervalo em horas (só staff).", "quem": "Staff", "slash": False},
 
         {"nome": "hobby", "uso": "!hobby [texto] | !ver_hobby [@membro] | !limpar_hobby | !painel_hobby", "desc": "Gerencia seus hobbies e interesses pessoais (máx 100 chars). Permite definir (!hobby <texto>), visualizar (!ver_hobby [@membro]), remover (!limpar_hobby) ou abrir o painel interativo por botões e modal (!painel_hobby). Integra ao resumo social do servidor.", "quem": "Todos", "slash": False},
 
