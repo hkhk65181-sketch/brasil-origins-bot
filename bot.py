@@ -16086,6 +16086,14 @@ async def on_message(message):
         await resumo_economia_cmd(ctx_fake)
         return
 
+
+    if any(p in t_msg_lower for p in ("meu saldo", "ver saldo", "ver meu saldo", "mostrar saldo", "minhas moedas", "meus coins", "quanto tenho de coins", "quantas moedas eu tenho")):
+        ctx_fake = await bot.get_context(message)
+        cmd_saldo = bot.get_command("saldo")
+        if cmd_saldo:
+            await ctx_fake.invoke(cmd_saldo)
+            return
+
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
     # Fala com o bot: mencionou ele, respondeu uma mensagem dele, ou é comando.
