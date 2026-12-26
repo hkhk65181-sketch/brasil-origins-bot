@@ -11622,6 +11622,100 @@ async def painel_anotacoes_cmd(ctx):
 
 
 
+# --- Sistema de Compactação e Resumo de Anotações Pessoais (!resumo_anotacoes, !compactar_anotacoes) ---
+def _compactar_anotacoes_sistema(teto_por_player=5, max_players=200):
+    """Compacta a base de anotações dos membros: remove notas vazias/duplicadas por jogador, limita 5 notas e restringe a max 200 players."""
+    cfg = _cfg_anotacoes() if callable(globals().get("_cfg_anotacoes")) else config.get("anotacoes_players", {})
+    if not isinstance(cfg, dict):
+        return 0, 0
+    
+    total_removidos = 0
+    players_afetados = 0
+    uids_invalidos = []
+    
+    for uid, notas in list(cfg.items()):
+        if not isinstance(notas, list):
+            uids_invalidos.append(uid)
+            continue
+        
+        total_inicial = len(notas)
+        vistos = set()
+        notas_limpas = []
+        for n in notas:
+            txt = str(n or "").strip()
+            if txt and txt.lower() not in vistos:
+                vistos.add(txt.lower())
+                notas_limpas.append(txt[:120])
+                
+        if len(notas_limpas) > teto_por_player:
+            notas_limpas = notas_limpas[-teto_por_player:]
+            
+        rem = total_inicial - len(notas_limpas)
+        if rem > 0 or len(notas_limpas) != len(notas):
+            total_removidos += max(0, rem)
+            players_afetados += 1
+            cfg[uid] = notas_limpas
+            
+    for uid in uids_invalidos:
+        cfg.pop(uid, None)
+        total_removidos += 1
+        
+    if len(cfg) > max_players:
+        chaves_remover = list(cfg.keys())[:-max_players]
+        for k in chaves_remover:
+            cfg.pop(k, None)
+            total_removidos += 1
+
+    if total_removidos > 0 or uids_invalidos:
+        salvar_json(ARQUIVO_CONFIG, config)
+        
+    return total_removidos, players_afetados
+
+
+@bot.command(name="resumo_anotacoes")
+async def resumo_anotacoes_cmd(ctx):
+    """!resumo_anotacoes — Consolida estatísticas gerais das anotações salvas pelos membros."""
+    cfg = _cfg_anotacoes() if callable(globals().get("_cfg_anotacoes")) else config.get("anotacoes_players", {})
+    tot_players = len(cfg) if isinstance(cfg, dict) else 0
+    tot_notas = 0
+    if isinstance(cfg, dict):
+        for notas in cfg.values():
+            if isinstance(notas, list):
+                tot_notas += len(notas)
+                
+    embed = discord.Embed(
+        title="📝 Resumo de Anotações da Comunidade",
+        description="Consolidação das anotações pessoais mantidas pelos membros do servidor.",
+        color=discord.Color.blue()
+    )
+    embed.add_field(name="👥 Jogadores com Anotações", value=f"**{tot_players}** jogador(es)", inline=True)
+    embed.add_field(name="📌 Total de Anotações", value=f"**{tot_notas}** anotação(ões)", inline=True)
+    embed.add_field(name="⚡ Limites de Segurança", value="Máx 5 notas por player (120 chars)", inline=False)
+    embed.set_footer(text="Brasil Origins • Bloco de Notas Pessoal")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="compactar_anotacoes")
+@commands.has_permissions(manage_guild=True)
+async def compactar_anotacoes_cmd(ctx):
+    """!compactar_anotacoes — Compacta e otimiza a base de anotações pessoais da comunidade (só staff)."""
+    removidos, players = _compactar_anotacoes_sistema(teto_por_player=5, max_players=200)
+    cfg = _cfg_anotacoes() if callable(globals().get("_cfg_anotacoes")) else config.get("anotacoes_players", {})
+    tot_players = len(cfg) if isinstance(cfg, dict) else 0
+    
+    embed = discord.Embed(
+        title="🧹 Compactação de Anotações Pessoais",
+        description="A base de dados de anotações foi sanitizada e compactada com sucesso!",
+        color=discord.Color.green()
+    )
+    embed.add_field(name="🗑️ Excedentes / Duplicatas Removidos", value=f"**{removidos}** nota(s)", inline=True)
+    embed.add_field(name="👥 Jogadores Otimizados", value=f"**{players}** jogador(es)", inline=True)
+    embed.add_field(name="📊 Base Atual", value=f"**{tot_players}** jogador(es) ativos", inline=False)
+    embed.set_footer(text="Brasil Origins • Gestão de Dados")
+    await ctx.send(embed=embed)
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -17415,6 +17509,20 @@ async def on_message(message):
         if cmd_resumo_social:
             ctx_fake = await bot.get_context(message)
             await ctx_fake.invoke(cmd_resumo_social)
+            return
+
+
+    # Atalho em linguagem natural para !resumo_anotacoes antes da IA
+    frases_resumo_anotacoes = (
+        "resumo das anotacoes", "resumo de anotacoes", "ver resumo das anotacoes",
+        "ver resumo de anotacoes", "status das anotacoes", "status de anotacoes",
+        "estatisticas das anotacoes", "estatisticas de anotacoes"
+    )
+    if any(f in message.content.lower() for f in frases_resumo_anotacoes):
+        cmd_resumo_anotacoes = bot.get_command("resumo_anotacoes")
+        if cmd_resumo_anotacoes:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_resumo_anotacoes)
             return
 
 
