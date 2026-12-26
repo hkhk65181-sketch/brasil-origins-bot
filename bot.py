@@ -11612,7 +11612,12 @@ async def painel_anotacoes_cmd(ctx):
                     "• **🧹 Limpar Anotações**: Apaga todas as suas anotações",
         color=discord.Color.purple()
     )
-    embed.set_footer(text="Brasil Origins • Bloco de Notas Pessoal")
+    embed.add_field(
+        name="💡 Comandos de Atalho",
+        value="• `!anotar <texto>` — Cria uma anotação rápida\n• `!anotacoes` — Lista suas anotações\n• `!limpar_anotacoes` — Limpa suas notas",
+        inline=False
+    )
+    embed.set_footer(text="Brasil Origins • Bloco de Notas Pessoal • Limite: 5 notas por jogador")
     await ctx.send(embed=embed, view=PainelAnotacoesView())
 
 
