@@ -10277,10 +10277,176 @@ async def painel_aprendizados_cmd(ctx):
     await ctx.send(embed=embed, view=PainelAprendizadosView())
 
 
+# --- Sistema de Hobbies e Interesses dos Players (!hobby, !ver_hobby, !limpar_hobby, !painel_hobby) ---
+def _cfg_hobbies():
+    cfg = config.get("hobbies_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["hobbies_players"] = cfg
+    if len(cfg) > 500:
+        chaves = list(cfg.keys())
+        for k in chaves[:100]:
+            cfg.pop(k, None)
+    return cfg
+
+def _salvar_hobbies():
+    config["hobbies_players"] = _cfg_hobbies()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+class EditarHobbyModal(discord.ui.Modal, title="✏️ Definir Hobby / Interesses"):
+    texto = discord.ui.TextInput(
+        label="Quais são seus hobbies ou interesses?",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: Jogar Minecraft, ouvir música, codar, ver animes...",
+        required=True,
+        max_length=100
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        val = str(self.texto.value).strip()
+        if not val:
+            await interaction.response.send_message("❌ O hobby não pode ser vazio.", ephemeral=True)
+            return
+        cfg = _cfg_hobbies()
+        cfg[str(interaction.user.id)] = {
+            "texto": val,
+            "autor": interaction.user.display_name,
+            "data": _agora_br().strftime("%d/%m/%Y %H:%M")
+        }
+        _salvar_hobbies()
+        embed = discord.Embed(
+            title="🎮 Hobby Atualizado",
+            description=f"Seu hobby foi definido como:\n**{val}**",
+            color=discord.Color.green()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+class PainelHobbyView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✏️ Definir Hobby", style=discord.ButtonStyle.primary, custom_id="painel_hobby_definir", row=0)
+    async def definir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(EditarHobbyModal())
+
+    @discord.ui.button(label="📖 Ver Meu Hobby", style=discord.ButtonStyle.secondary, custom_id="painel_hobby_ver", row=0)
+    async def ver(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_hobbies()
+        dados = cfg.get(str(interaction.user.id))
+        if not dados or not isinstance(dados, dict):
+            await interaction.response.send_message("ℹ️ Você ainda não definiu um hobby! Clique em **✏️ Definir Hobby** para adicionar.", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title=f"🎮 Hobby de {interaction.user.display_name}",
+            description=f"**Hobby/Interesses:** {dados.get('texto', 'Nenhum')}\n\n*Atualizado em: {dados.get('data', 'Desconhecido')}*",
+            color=discord.Color.blue()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🗑️ Limpar Hobby", style=discord.ButtonStyle.danger, custom_id="painel_hobby_limpar", row=0)
+    async def limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_hobbies()
+        uid = str(interaction.user.id)
+        if uid in cfg:
+            cfg.pop(uid, None)
+            _salvar_hobbies()
+            await interaction.response.send_message("🗑️ Seu hobby foi removido com sucesso!", ephemeral=True)
+        else:
+            await interaction.response.send_message("ℹ️ Você não possui um hobby definido.", ephemeral=True)
+
+@bot.command(name="hobby")
+async def hobby_cmd(ctx, *, texto: str = ""):
+    """!hobby <texto> — Define ou exibe seus hobbies/interesses."""
+    texto = texto.strip()
+    cfg = _cfg_hobbies()
+    uid = str(ctx.author.id)
+    if not texto:
+        dados = cfg.get(uid)
+        if not dados or not isinstance(dados, dict):
+            embed = discord.Embed(
+                title="🎮 Seu Hobby / Interesses",
+                description="Você ainda não definiu seus hobbies. Use `!hobby <seus hobbies>` ou `!painel_hobby`.",
+                color=discord.Color.orange()
+            )
+            await ctx.send(embed=embed)
+            return
+        embed = discord.Embed(
+            title=f"🎮 Hobby de {ctx.author.display_name}",
+            description=f"**Hobby/Interesses:** {dados.get('texto', 'Nenhum')}\n\n*Atualizado em: {dados.get('data', 'Desconhecido')}*",
+            color=discord.Color.blue()
+        )
+        await ctx.send(embed=embed)
+        return
+    if len(texto) > 100:
+        await ctx.send("❌ O texto do hobby deve ter no máximo 100 caracteres.")
+        return
+    cfg[uid] = {
+        "texto": texto,
+        "autor": ctx.author.display_name,
+        "data": _agora_br().strftime("%d/%m/%Y %H:%M")
+    }
+    _salvar_hobbies()
+    embed = discord.Embed(
+        title="🎮 Hobby Atualizado",
+        description=f"Seu hobby foi salvo como:\n**{texto}**",
+        color=discord.Color.green()
+    )
+    await ctx.send(embed=embed)
+
+@bot.command(name="ver_hobby")
+async def ver_hobby_cmd(ctx, membro: discord.Member = None):
+    """!ver_hobby [@membro] — Consulta os hobbies de um membro."""
+    alvo = membro or ctx.author
+    cfg = _cfg_hobbies()
+    dados = cfg.get(str(alvo.id))
+    if not dados or not isinstance(dados, dict):
+        await ctx.send(f"ℹ️ **{alvo.display_name}** ainda não definiu um hobby.")
+        return
+    embed = discord.Embed(
+        title=f"🎮 Hobby de {alvo.display_name}",
+        description=f"**Hobby/Interesses:** {dados.get('texto', 'Nenhum')}\n\n*Atualizado em: {dados.get('data', 'Desconhecido')}*",
+        color=discord.Color.blue()
+    )
+    if hasattr(alvo, 'display_avatar'):
+        embed.set_thumbnail(url=alvo.display_avatar.url)
+    await ctx.send(embed=embed)
+
+@bot.command(name="limpar_hobby")
+async def limpar_hobby_cmd(ctx):
+    """!limpar_hobby — Remove seu hobby cadastrado."""
+    cfg = _cfg_hobbies()
+    uid = str(ctx.author.id)
+    if uid in cfg:
+        cfg.pop(uid, None)
+        _salvar_hobbies()
+        await ctx.send("🗑️ Seu hobby foi removido com sucesso.")
+    else:
+        await ctx.send("ℹ️ Você não tem nenhum hobby registrado.")
+
+@bot.command(name="painel_hobby")
+async def painel_hobby_cmd(ctx):
+    """!painel_hobby — Abre o painel interativo de Hobbies."""
+    embed = discord.Embed(
+        title="🎮 Painel de Hobbies & Interesses",
+        description="Configure ou visualize seus hobbies e interesses para que a comunidade te conheça melhor!\n\n"
+                    "• **✏️ Definir Hobby**: Cadastre ou atualize seus hobbies (máx 100 caracteres).\n"
+                    "• **📖 Ver Meu Hobby**: Veja qual hobby você registrou.\n"
+                    "• **🗑️ Limpar Hobby**: Remova seu hobby cadastrado.",
+        color=discord.Color.purple()
+    )
+    embed.set_footer(text="Brasil Origins • Perfil Pessoal")
+    await ctx.send(embed=embed, view=PainelHobbyView())
+
+
 
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+
+    try:
+        bot.add_view(PainelHobbyView())
+    except Exception:
+        pass
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -10693,6 +10859,8 @@ WIKI_CATEGORIAS = [
         {"nome": "backups", "uso": "!backups", "desc": "Lista os backups salvos do primeiro pro último; volta com !restaurar_backup primeiro confirmar ou falando volta pro primeiro backup", "quem": "Staff", "slash": False},
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "Conecta o bot no seu canal de voz para falar textos usando a voz configurada (!voz / !tom). Suporta os comandos '!call entrar' (entra na call), '!call falar <texto>' (fala a mensagem no áudio) e '!call sair' (desconecta da call), além de aceitar pedidos em linguagem natural (ex: 'entra na call e fala oi'). Requer estar conectado em um canal de voz.", "quem": "Todos", "slash": False},
+
+        {"nome": "hobby", "uso": "!hobby [texto] | !ver_hobby [@membro] | !limpar_hobby | !painel_hobby", "desc": "Cadastra, visualiza ou remove seus hobbies e interesses pessoais em um painel interativo por botões e modal.", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
         {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
