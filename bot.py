@@ -4290,6 +4290,8 @@ async def _responder_audio_ia(canal, pergunta, autor, guild, autor_id=None):
     """Se pediram áudio pra IA ('manda um áudio falando oi'), gera a resposta
     e manda como áudio MP3. Devolve True se mandou, False se não era pedido
     de áudio. Se sobrar um texto depois do pedido, fala esse texto direto."""
+    if not canal or not pergunta or not isinstance(pergunta, str) or not pergunta.strip():
+        return False
     texto_baixo = pergunta.lower()
     if "audio" not in texto_baixo and "áudio" not in texto_baixo:
         return False
