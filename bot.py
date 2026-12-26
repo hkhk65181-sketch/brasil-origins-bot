@@ -9871,6 +9871,35 @@ async def _loop_backups_site():
         await asyncio.sleep(15)
 
 
+@bot.command(name="resumo_seguranca")
+async def resumo_seguranca_cmd(ctx):
+    """!resumo_seguranca — exibe um resumo consolidado dos módulos de segurança e moderação."""
+    embed = discord.Embed(
+        title="🛡️ Resumo de Segurança & Moderação",
+        description="Visão geral do status de proteção, regras e filtros do servidor.",
+        color=discord.Color.blue()
+    )
+    st_antiraid = "🟢 Ativo" if config.get("antiraid") else "🔴 Desativado"
+    st_vigia = "🟢 Ativo" if config.get("vigia_ativo") else "🔴 Desativado"
+    st_xingar = str(config.get("xingar", "off")).upper()
+    tot_regras = len(lista_regras) if isinstance(lista_regras, list) else 0
+    tot_bloq = len(bloqueados) if isinstance(bloqueados, list) else 0
+    st_terror = str(config.get("terror_modo") or config.get("terror") or "off").upper()
+    st_autorole = "✅ Configurado" if config.get("autorole_id") else "❌ Não configurado"
+    st_welcome = "✅ Configurado" if config.get("welcome_canal_id") else "❌ Não configurado"
+
+    embed.add_field(name="🛡️ Anti-Raid", value=st_antiraid, inline=True)
+    embed.add_field(name="👀 Vigia", value=st_vigia, inline=True)
+    embed.add_field(name="🤬 Modo Xingar", value=st_xingar, inline=True)
+    embed.add_field(name="📜 Regras da IA", value=f"**{tot_regras}** regra(s)", inline=True)
+    embed.add_field(name="🔒 Usuários Bloqueados", value=f"**{tot_bloq}** usuário(s)", inline=True)
+    embed.add_field(name="👻 Modo Terror", value=st_terror, inline=True)
+    embed.add_field(name="🎭 Auto-Role", value=st_autorole, inline=True)
+    embed.add_field(name="👋 Boas-Vindas", value=st_welcome, inline=True)
+    embed.set_footer(text="Brasil Origins • Consulta de Leitura")
+    await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -10195,6 +10224,8 @@ WIKI_CATEGORIAS = [
         {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
         {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
+
+        {"nome": "resumo_seguranca", "uso": "!resumo_seguranca", "desc": "Exibe o resumo consolidado dos módulos de segurança e moderação", "quem": "Staff/Todo mundo", "slash": False},
         {"nome": "bloquear", "uso": "!bloquear @player", "desc": "A IA para de falar com esse player", "quem": "Staff", "slash": True},
         {"nome": "desbloquear", "uso": "!desbloquear @player", "desc": "A IA volta a falar com o player", "quem": "Staff", "slash": True},
         {"nome": "bloqueados", "uso": "!bloqueados", "desc": "Lista os players bloqueados pela IA", "quem": "Staff", "slash": True},
