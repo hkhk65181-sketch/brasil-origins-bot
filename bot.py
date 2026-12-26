@@ -15004,6 +15004,8 @@ async def executar_marcar_natural(guild, autor, pergunta, canal, mensagem=None):
     e manda a menção de verdade (membro.mention = <@id>).
     Devolve texto ou None se não for um pedido de marcar.
     """
+    if not guild or not pergunta or not isinstance(pergunta, str) or not pergunta.strip():
+        return None
     texto_baixo = pergunta.lower().strip()
     gatilhos = ("marca ", "marque ", "mencione ", "menciona ", "chama ", "chame ", "pinga ", "pingue ", "ping ", "dá um ping", "da um ping", "de um ping", "dá ping", "da ping")
     if not any(g in texto_baixo for g in gatilhos):
