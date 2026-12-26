@@ -12579,7 +12579,7 @@ WIKI_CATEGORIAS = [
 
         {"nome": "lembrete_atividade", "uso": "!lembrete_atividade on|off|canal [#canal]|horas <1-24>", "desc": "Configura o envio periódico de lembrete de atividades e comandos da comunidade sem pings. Permite ativar/desativar, definir canal e intervalo em horas (só staff).", "quem": "Staff", "slash": False},
 
-        {"nome": "resumo_aprendizados", "uso": "!resumo_aprendizados", "desc": "Consolida estatísticas gerais da base de conhecimento e fatos aprendidos pelo bot", "quem": "Todos", "slash": False},
+        {"nome": "resumo_aprendizados", "uso": "!resumo_aprendizados", "desc": "Consolida e exibe em tempo real estatísticas gerais e métricas detalhadas da base de conhecimento do bot, incluindo a contagem de fatos aprendidos com a comunidade, apelidos conhecidos e registros de usuários.", "quem": "Todos", "slash": False},
 
         {"nome": "hobby", "uso": "!hobby [texto] | !ver_hobby [@membro] | !limpar_hobby | !painel_hobby", "desc": "Gerencia seus hobbies e interesses pessoais (máx 100 chars). Permite definir (!hobby <texto>), visualizar (!ver_hobby [@membro]), remover (!limpar_hobby) ou abrir o painel interativo por botões e modal (!painel_hobby). Integra ao resumo social do servidor.", "quem": "Todos", "slash": False},
 
