@@ -10232,12 +10232,22 @@ async def comando_ultron(ctx, *, pedido: str = ""):
     await _tratar_pedido_ultron(ctx.message, (pedido or "").strip())
 
 
+async def _job_backup_status(jid, status, **extra):
+    try:
+        await asyncio.to_thread(_backup_http, "POST", "/api/backup/job-status",
+                                {"id": jid, "status": status, **extra})
+    except Exception as erro:
+        print(f"Backup site: nao mandei status {status} do job: {erro}")
+
+
 async def _executar_job_backup(job):
     """Restauracao pedida na area ADM do site (confirmada la)."""
     jid = job.get("id")
     try:
         claim = await asyncio.to_thread(_backup_http, "POST", "/api/backup/job-reivindicar", {"id": jid})
-    except Exception:
+    except Exception as erro:
+        # Antes era silencio: job ficava processando e bloqueava tudo.
+        print(f"Backup site: nao reivindiquei o job de restauracao: {erro}")
         return
     try:
         meta = claim.get("backup") or {}
@@ -10260,23 +10270,46 @@ async def _executar_job_backup(job):
             raise RuntimeError("backup invalido")
         if str((dados.get("servidor") or {}).get("id") or "") != str(guild.id):
             raise RuntimeError("backup de outro servidor")
-        resultado = await _restaurar_backup_dados(guild, dados, meta.get("nome") or "selecionado")
-        await asyncio.to_thread(_backup_http, "POST", "/api/backup/job-status",
-                                {"id": jid, "status": "concluido", "resultado": resultado[:500]})
+        await _job_backup_status(jid, "processando", etapa="restaurando no servidor", progresso=10)
+        ultimo_sinal = [0.0]
+        async def _progresso(etapa, feitos, total):
+            agora = asyncio.get_running_loop().time()
+            if agora - ultimo_sinal[0] < 10 and feitos < total:
+                return
+            ultimo_sinal[0] = agora
+            pct = 10 + int(85 * feitos / max(1, total))
+            await _job_backup_status(jid, "processando", etapa=etapa, progresso=pct)
+        resultado = await _restaurar_backup_dados(
+            guild, dados, meta.get("nome") or "selecionado", progresso=_progresso)
+        await _job_backup_status(jid, "concluido", resultado=resultado[:500], progresso=100)
     except Exception as erro:
-        try:
-            await asyncio.to_thread(_backup_http, "POST", "/api/backup/job-status",
-                                    {"id": jid, "status": "erro", "erro": str(erro)[:500]})
-        except Exception:
-            pass
+        print(f"Backup site: restauracao falhou: {erro}")
+        await _job_backup_status(jid, "erro", erro=str(erro)[:500])
 
 
 async def _loop_backups_site():
     if not ULTRON_SECRET:
         return
     rodando = set()
+    ultima_estrutura = 0.0
     while True:
         try:
+            agora_loop = asyncio.get_running_loop().time()
+            if agora_loop - ultima_estrutura > 300:
+                ultima_estrutura = agora_loop
+                for guild in list(bot.guilds):
+                    try:
+                        await asyncio.to_thread(_backup_http, "POST",
+                            "/api/backup/estrutura-atual", {
+                                "servidorId": str(guild.id), "servidorNome": guild.name,
+                                "categorias": [c.name for c in guild.categories],
+                                "canais": [{"id": str(c.id), "nome": c.name, "tipo": str(c.type),
+                                            "categoria": c.category.name if getattr(c, "category", None) else None}
+                                           for c in guild.channels],
+                                "cargos": [{"id": str(c.id), "nome": c.name, "cor": c.color.value}
+                                           for c in guild.roles]})
+                    except Exception as erro:
+                        print(f"Backup site: nao mandei estrutura atual: {erro}")
             dados = await asyncio.to_thread(_backup_http, "GET", "/api/backup/jobs")
             for job in dados.get("jobs") or []:
                 if job.get("id") and job["id"] not in rodando:
@@ -14720,17 +14753,29 @@ async def _restaurar_backup(guild, qual="ultimo"):
     return await _restaurar_backup_dados(guild, dados, dados.get("nome") or f"{numero} de {total}")
 
 
-async def _restaurar_backup_dados(guild, dados, rotulo="selecionado"):
+async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=None):
     """Volta chats e cargos pro backup. Recria o que falta e restaura
     nome/tópico/slowmode/categoria e cargos. Nunca apaga nada."""
     criados = {"categorias": 0, "cargos": 0, "canais": 0}
+    _total_itens = max(1, len(dados.get("categorias", [])) + len(dados.get("cargos", []))
+                       + 2 * len(dados.get("canais", [])))
+    _feitos = [0]
+    async def _sinal(etapa):
+        _feitos[0] += 1
+        if progresso is not None:
+            try:
+                await progresso(etapa, _feitos[0], _total_itens)
+            except Exception:
+                pass
     categorias = {c.name: c for c in guild.categories}
     for nome in dados.get("categorias", []):
+        await _sinal("categorias")
         if nome not in categorias:
             categorias[nome] = await guild.create_category(nome, reason="Restaurar backup")
             criados["categorias"] += 1
     cargos = {c.name: c for c in guild.roles}
     for item in dados.get("cargos", []):
+        await _sinal("cargos que faltam")
         nome = item.get("nome")
         if not nome or nome == "@everyone" or nome in cargos or item.get("gerenciado") or guild.get_role(item.get("id")) is not None:
             continue
@@ -14745,6 +14790,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado"):
             print(f"Restaurar cargo {nome}: {erro}")
     existentes = {(str(c.type), c.name) for c in guild.channels}
     for item in dados.get("canais", []):
+        await _sinal("canais que faltam")
         nome, tipo = item.get("nome"), item.get("tipo")
         if not nome or (tipo, nome) in existentes or tipo == "category" or guild.get_channel(item.get("id")) is not None:
             continue
@@ -14764,6 +14810,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado"):
     # Restaura chats existentes pelo ID (nome, tópico, slowmode, categoria).
     chats_voltados = 0
     for item in dados.get("canais", []):
+        await _sinal("voltando nomes dos chats")
         canal_b = guild.get_channel(item.get("id"))
         if canal_b is None or not item.get("nome"):
             continue
@@ -14788,6 +14835,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado"):
     # Restaura cargos existentes pelo ID (abaixo do cargo do bot).
     cargos_voltados = 0
     for item in dados.get("cargos", []):
+        await _sinal("voltando cargos")
         cargo_b = guild.get_role(item.get("id"))
         if cargo_b is None or cargo_b.is_default() or cargo_b.managed or not cargo_b < guild.me.top_role:
             continue
