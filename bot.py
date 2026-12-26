@@ -4340,8 +4340,8 @@ async def _responder_audio_ia(canal, pergunta, autor, guild, autor_id=None):
         texto_falar = resto
     else:
         texto_falar = await responder_com_ia(canal.id, pergunta, autor, guild, autor_id)
-        if not texto_falar:
-            return False
+    if not texto_falar or not str(texto_falar).strip():
+        return False
     return await _enviar_audio(canal.send, texto_falar)
 
 
