@@ -3050,6 +3050,29 @@ def _texto_tutorial_login():
     )
 
 
+
+def _texto_ip_servidor():
+    return (
+        f"🎮 **IP e Conexão — Brasil Origins**\n"
+        f"📌 **IP:** `{SERVIDOR_IP}`\n"
+        f"🔌 **Porta (Bedrock):** `{SERVIDOR_PORTA}`\n"
+        f"🌐 **Site Oficial:** {SITE}\n"
+        "Entra com teu nick do Minecraft e confirma o código no site! 🙂"
+    )
+
+
+def _pediu_ip_servidor(texto):
+    """Pedido falando normal do IP e porta do servidor, antes da IA."""
+    t = _normalizar_texto(texto or "")
+    if not t or t.startswith("!"):
+        return False
+    if re.search(r"\b(qual|passa|manda|sabe|ver|diz|qual e|qual eh)\b[^.!?]{0,20}\b(ip|porta|ip do server|ip do servidor)\b", t):
+        return True
+    if re.search(r"\b(ip|porta)\b[^.!?]{0,15}\b(do server|do servidor|pra entrar|para entrar|do minecraft|da origins)\b", t):
+        return True
+    return False
+
+
 def _pediu_tutorial_login(texto):
     """Pedido falando normal do tutorial de login, sem precisar de comando."""
     t = _normalizar_texto(texto or "")
@@ -15555,6 +15578,11 @@ async def on_message(message):
             await message.channel.send(f"🏷️ Seu título atual é: **« {t_user} »**")
         else:
             await message.channel.send("🏷️ Você ainda não tem um título! Use `!titulo <texto>` para definir um.")
+        return
+
+
+    if _pediu_ip_servidor(message.content):
+        await message.channel.send(_texto_ip_servidor())
         return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
