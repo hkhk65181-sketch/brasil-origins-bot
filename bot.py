@@ -11946,6 +11946,171 @@ async def lembrete_atividade_cmd(ctx, acao: str = "", *, param: str = ""):
         await ctx.send(embed=embed)
 
 
+
+# --- Sistema de Status e Humor dos Players (!humor, !ver_humor, !limpar_humor, !painel_humor) ---
+def _cfg_humores():
+    cfg = config.get("humores_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["humores_players"] = cfg
+    return cfg
+
+
+def _salvar_humores():
+    config["humores_players"] = _cfg_humores()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+class DefinirHumorModal(discord.ui.Modal, title="Definir Humor / Estado Pessoal"):
+    humor_input = discord.ui.TextInput(
+        label="Seu humor ou estado atual",
+        placeholder="Ex: Animado pra jogar Minecraft, Focado na mineração, Só de boa...",
+        max_length=60,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        texto = self.humor_input.value.strip()
+        if not texto:
+            await interaction.response.send_message("❌ O humor não pode ser vazio.", ephemeral=True)
+            return
+        cfg = _cfg_humores()
+        cfg[str(interaction.user.id)] = {
+            "humor": texto,
+            "atualizado_em": time.time()
+        }
+        _salvar_humores()
+        embed = discord.Embed(
+            title="😊 Humor Atualizado!",
+            description=f"Seu humor foi definido como: **{texto}**",
+            color=discord.Color.green()
+        )
+        embed.set_footer(text="Brasil Origins • Status Pessoal")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class PainelHumorView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="😊 Definir Humor", style=discord.ButtonStyle.primary, custom_id="painel_humor_definir")
+    async def definir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(DefinirHumorModal())
+
+    @discord.ui.button(label="🔍 Ver Meu Humor", style=discord.ButtonStyle.secondary, custom_id="painel_humor_ver")
+    async def ver(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_humores()
+        dados = cfg.get(str(interaction.user.id))
+        if not dados or not dados.get("humor"):
+            await interaction.response.send_message("Você ainda não definiu seu humor. Clique em **Definir Humor**!", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title=f"😊 Humor de {interaction.user.display_name}",
+            description=f"**Status Atual:** {dados.get('humor')}",
+            color=discord.Color.purple()
+        )
+        embed.set_footer(text="Brasil Origins • Status Pessoal")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🗑️ Limpar Humor", style=discord.ButtonStyle.danger, custom_id="painel_humor_limpar")
+    async def limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_humores()
+        uid = str(interaction.user.id)
+        if uid in cfg:
+            del cfg[uid]
+            _salvar_humores()
+            await interaction.response.send_message("🗑️ Seu humor foi removido com sucesso!", ephemeral=True)
+        else:
+            await interaction.response.send_message("Você não tem nenhum humor definido no momento.", ephemeral=True)
+
+
+@bot.command(name="humor")
+async def humor_cmd(ctx, *, texto: str = ""):
+    """!humor <texto> — Define seu humor ou estado atual no servidor."""
+    texto = texto.strip()
+    if not texto:
+        embed = discord.Embed(
+            title="😊 Como usar o comando !humor",
+            description=(
+                "Use `!humor <seu estado>` para definir como você está hoje!\n\n"
+                "**Exemplos:**\n"
+                "`!humor Animado pra jogar Minecraft!`\n"
+                "`!humor Focado na mineração ⛏️`\n"
+                "`!humor De boa ouvindo música 🎧`\n\n"
+                "Para abrir o painel com botões, use `!painel_humor`."
+            ),
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text="Brasil Origins • Status Pessoal")
+        await ctx.send(embed=embed)
+        return
+    if len(texto) > 60:
+        texto = texto[:60]
+    cfg = _cfg_humores()
+    cfg[str(ctx.author.id)] = {
+        "humor": texto,
+        "atualizado_em": time.time()
+    }
+    _salvar_humores()
+    embed = discord.Embed(
+        title="😊 Humor Definido!",
+        description=f"Seu humor foi salvo como: **{texto}**",
+        color=discord.Color.green()
+    )
+    embed.set_footer(text="Brasil Origins • Status Pessoal")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="ver_humor")
+async def ver_humor_cmd(ctx, membro: discord.Member = None):
+    """!ver_humor [@membro] — Exibe o humor/estado de um membro ou o seu."""
+    target = membro or ctx.author
+    cfg = _cfg_humores()
+    dados = cfg.get(str(target.id))
+    if not dados or not dados.get("humor"):
+        msg = "Você não definiu seu humor ainda. Use `!humor <texto>` ou `!painel_humor`!" if target == ctx.author else f"{target.display_name} não definiu seu humor ainda."
+        await ctx.send(msg)
+        return
+    embed = discord.Embed(
+        title=f"😊 Humor de {target.display_name}",
+        description=f"**Status Atual:** {dados.get('humor')}",
+        color=discord.Color.purple()
+    )
+    embed.set_thumbnail(url=target.display_avatar.url if getattr(target, "display_avatar", None) else ctx.author.default_avatar.url)
+    embed.set_footer(text="Brasil Origins • Status Pessoal")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="limpar_humor")
+async def limpar_humor_cmd(ctx):
+    """!limpar_humor — Remove seu humor/estado atual."""
+    cfg = _cfg_humores()
+    uid = str(ctx.author.id)
+    if uid in cfg:
+        del cfg[uid]
+        _salvar_humores()
+        await ctx.send("🗑️ Seu humor foi removido com sucesso!")
+    else:
+        await ctx.send("Você não tem nenhum humor definido no momento.")
+
+
+@bot.command(name="painel_humor")
+async def painel_humor_cmd(ctx):
+    """!painel_humor — Abre o painel interativo por botões para gerenciar seu humor."""
+    embed = discord.Embed(
+        title="😊 Painel de Humor & Status Pessoal",
+        description=(
+            "Defina ou visualize o seu humor/estado atual no servidor.\n\n"
+            "• **Definir Humor**: Abre um formulário para digitar seu status.\n"
+            "• **Ver Meu Humor**: Exibe seu status cadastrado.\n"
+            "• **Limpar Humor**: Remove seu status cadastrado."
+        ),
+        color=discord.Color.purple()
+    )
+    embed.set_footer(text="Brasil Origins • Status Pessoal")
+    await ctx.send(embed=embed, view=PainelHumorView())
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -11953,6 +12118,12 @@ async def on_ready():
     if not getattr(bot, "_loop_lembrete_atividade_iniciado", False):
         bot._loop_lembrete_atividade_iniciado = True
         bot.loop.create_task(_loop_lembrete_atividade())
+
+
+    try:
+        bot.add_view(PainelHumorView())
+    except Exception:
+        pass
 
     try:
         bot.add_view(PainelHobbyView())
@@ -12415,6 +12586,8 @@ WIKI_CATEGORIAS = [
         {"nome": "meta", "uso": "!meta [texto] | !metas [@membro] | !concluir_meta <num> | !limpar_metas | !painel_metas | !resumo_metas", "desc": "Gerencia suas metas e objetivos pessoais no servidor (máx 5 metas, 100 chars cada). Permite adicionar (!meta <texto>), listar (!metas), marcar como concluída (!concluir_meta <num>), limpar (!limpar_metas), ver o resumo geral de metas (!resumo_metas) ou usar o painel interativo por botões e modal (!painel_metas).", "quem": "Todos", "slash": False},
 
         {"nome": "anotar", "uso": "!anotar <texto> | !anotacoes [@membro] | !limpar_anotacoes [num] | !painel_anotacoes", "desc": "Gerencia suas anotações e lembretes pessoais no servidor (máx 5 anotações, 120 chars cada). Permite criar (!anotar <texto>), listar (!anotacoes), remover (!limpar_anotacoes) ou usar o painel interativo por botões e modal (!painel_anotacoes).", "quem": "Todos", "slash": False},
+
+        {"nome": "humor", "uso": "!humor <texto> | !ver_humor [@membro] | !limpar_humor | !painel_humor", "desc": "Gerencia seu humor e estado pessoal de exibição no servidor (máx 60 caracteres). Permite definir (!humor <texto>), visualizar (!ver_humor [@membro]), remover (!limpar_humor) ou abrir o painel interativo por botões e modal (!painel_humor).", "quem": "Todos", "slash": False},
 
         {"nome": "titulo", "uso": "!titulo <texto> | !ver_titulo [@membro] | !limpar_titulo | !painel_titulo", "desc": "Gerencia seu título personalizado de exibição no servidor (máx 40 caracteres). Permite definir (!titulo <texto>), visualizar (!ver_titulo [@membro]), remover (!limpar_titulo) ou abrir o painel interativo por botões e modal (!painel_titulo). Exibido nos dados do jogador e resumo social.", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
@@ -17791,6 +17964,14 @@ async def on_message(message):
                 ctx_fake = await bot.get_context(message)
                 await ctx_fake.invoke(cmd_anotacoes)
                 return
+
+
+            if any(p in texto_baixo for p in ("meu humor", "ver meu humor", "mostrar meu humor", "meu estado", "ver meu estado")):
+                cmd_humor = bot.get_command("ver_humor")
+                if cmd_humor:
+                    ctx_fake = await bot.get_context(message)
+                    await ctx_fake.invoke(cmd_humor)
+                    return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
