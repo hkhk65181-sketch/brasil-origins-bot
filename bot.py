@@ -12117,6 +12117,262 @@ async def painel_humor_cmd(ctx):
     await ctx.send(embed=embed, view=PainelHumorView())
 
 
+# --- Sistema de Lista de Desejos dos Players (!desejo, !desejos, !limpar_desejos, !painel_desejos) ---
+def _cfg_desejos():
+    cfg = config.get("desejos_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["desejos_players"] = cfg
+    return cfg
+
+
+def _salvar_desejos():
+    config["desejos_players"] = _cfg_desejos()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+class AdicionarDesejoModal(discord.ui.Modal, title="➕ Adicionar Desejo"):
+    desejo_texto = discord.ui.TextInput(
+        label="Qual é o seu desejo no servidor?",
+        style=discord.TextStyle.paragraph,
+        placeholder="Ex: Ter uma vila no survival, conseguir o cargo VIP...",
+        max_length=100,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        uid = str(interaction.user.id)
+        texto = self.desejo_texto.value.strip()
+        if not texto:
+            await interaction.response.send_message("❌ O desejo não pode estar vazio.", ephemeral=True)
+            return
+
+        cfg = _cfg_desejos()
+        lista = cfg.get(uid, [])
+        if not isinstance(lista, list):
+            lista = []
+
+        if len(lista) >= 5:
+            await interaction.response.send_message("❌ Você já atingiu o limite de 5 desejos. Use a lixeira para remover algum antes.", ephemeral=True)
+            return
+
+        lista.append({
+            "texto": texto,
+            "quando": datetime.now().strftime("%d/%m/%Y %H:%M")
+        })
+        cfg[uid] = lista
+        _salvar_desejos()
+
+        embed = discord.Embed(
+            title="✨ Desejo Registrado!",
+            description=f"Seu desejo foi salvo na sua lista pessoal:\n\n> _{texto}_",
+            color=discord.Color.magenta()
+        )
+        embed.set_footer(text=f"Total: {len(lista)}/5 desejos")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class RemoverDesejoModal(discord.ui.Modal, title="🗑️ Remover Desejo"):
+    numero = discord.ui.TextInput(
+        label="Número do desejo a remover (ex: 1)",
+        placeholder="1",
+        max_length=5,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        uid = str(interaction.user.id)
+        cfg = _cfg_desejos()
+        lista = cfg.get(uid, [])
+        if not isinstance(lista, list) or not lista:
+            await interaction.response.send_message("❌ Você não tem nenhum desejo registrado para remover.", ephemeral=True)
+            return
+
+        try:
+            num = int(self.numero.value.strip())
+        except ValueError:
+            await interaction.response.send_message("❌ Por favor, informe um número válido.", ephemeral=True)
+            return
+
+        if num < 1 or num > len(lista):
+            await interaction.response.send_message(f"❌ Número inválido. Escolha entre 1 e {len(lista)}.", ephemeral=True)
+            return
+
+        removido = lista.pop(num - 1)
+        cfg[uid] = lista
+        _salvar_desejos()
+
+        embed = discord.Embed(
+            title="🗑️ Desejo Removido",
+            description=f"Removido da sua lista de desejos:\n\n> _{removido.get('texto', '')}_",
+            color=discord.Color.gold()
+        )
+        embed.set_footer(text=f"Restantes: {len(lista)}/5 desejos")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class PainelDesejosView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📜 Meus Desejos", style=discord.ButtonStyle.primary, custom_id="painel_desejos_ver", row=0)
+    async def ver_desejos(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = str(interaction.user.id)
+        cfg = _cfg_desejos()
+        lista = cfg.get(uid, [])
+        if not isinstance(lista, list) or not lista:
+            embed = discord.Embed(
+                title="✨ Seus Desejos",
+                description="Você ainda não registrou nenhum desejo! Clique em **➕ Adicionar Desejo** para registrar.",
+                color=discord.Color.magenta()
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        linhas = [f"**#{i+1}** {d.get('texto', '')} _({d.get('quando', '')})_" for i, d in enumerate(lista)]
+        embed = discord.Embed(
+            title=f"✨ Lista de Desejos de {interaction.user.display_name}",
+            description="\n".join(linhas),
+            color=discord.Color.magenta()
+        )
+        embed.set_footer(text=f"Total: {len(lista)}/5 desejos • Brasil Origins")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="➕ Adicionar Desejo", style=discord.ButtonStyle.success, custom_id="painel_desejos_add", row=0)
+    async def adicionar_desejo(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarDesejoModal())
+
+    @discord.ui.button(label="🗑️ Remover Desejo", style=discord.ButtonStyle.danger, custom_id="painel_desejos_del", row=0)
+    async def remover_desejo(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(RemoverDesejoModal())
+
+
+@bot.command(name="desejo")
+async def desejo_cmd(ctx, *, texto: str = ""):
+    """!desejo <texto> — Registra um novo desejo pessoal (máx 5 por player, 100 chars cada)."""
+    texto = texto.strip()
+    if not texto:
+        embed = discord.Embed(
+            title="✨ Como Usar O Comando !desejo",
+            description="Use este comando para salvar um desejo pessoal no servidor!\n\n**Exemplo:**\n`!desejo Comprar a raça Herobrine`",
+            color=discord.Color.magenta()
+        )
+        embed.set_footer(text="Abra o painel interativo com !painel_desejos")
+        await ctx.send(embed=embed)
+        return
+
+    if len(texto) > 100:
+        await ctx.send("❌ Seu desejo é muito longo! O limite é 100 caracteres por desejo.")
+        return
+
+    uid = str(ctx.author.id)
+    cfg = _cfg_desejos()
+    lista = cfg.get(uid, [])
+    if not isinstance(lista, list):
+        lista = []
+
+    if len(lista) >= 5:
+        await ctx.send("❌ Você já atingiu o limite máximo de 5 desejos! Use `!limpar_desejos` ou `!painel_desejos` para remover um antigo.")
+        return
+
+    lista.append({
+        "texto": texto,
+        "quando": datetime.now().strftime("%d/%m/%Y %H:%M")
+    })
+    cfg[uid] = lista
+    _salvar_desejos()
+
+    embed = discord.Embed(
+        title="✨ Desejo Salvo!",
+        description=f"Anotado! Seu desejo foi adicionado com sucesso:\n\n> _{texto}_",
+        color=discord.Color.magenta()
+    )
+    embed.set_footer(text=f"{ctx.author.display_name} • Total: {len(lista)}/5 | Consulte com !desejos")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="desejos")
+async def desejos_cmd(ctx, membro: discord.Member = None):
+    """!desejos [@membro] — Lista os desejos salvos do jogador."""
+    target = membro or ctx.author
+    uid = str(target.id)
+    cfg = _cfg_desejos()
+    lista = cfg.get(uid, [])
+    if not isinstance(lista, list) or not lista:
+        msg = "Você não possui nenhum desejo cadastrado." if target.id == ctx.author.id else f"{target.display_name} não possui nenhum desejo cadastrado."
+        embed = discord.Embed(title="✨ Lista de Desejos", description=msg, color=discord.Color.magenta())
+        await ctx.send(embed=embed)
+        return
+
+    linhas = [f"**#{i+1}** {d.get('texto', '')} _({d.get('quando', '')})_" for i, d in enumerate(lista)]
+    embed = discord.Embed(
+        title=f"✨ Desejos de {target.display_name}",
+        description="\n".join(linhas),
+        color=discord.Color.magenta()
+    )
+    embed.set_footer(text=f"Total: {len(lista)}/5 desejos • Brasil Origins")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="limpar_desejos")
+async def limpar_desejos_cmd(ctx, num: int = None):
+    """!limpar_desejos [num] — Remove um desejo pelo número ou limpa toda a lista."""
+    uid = str(ctx.author.id)
+    cfg = _cfg_desejos()
+    lista = cfg.get(uid, [])
+    if not isinstance(lista, list) or not lista:
+        await ctx.send("❌ Você não possui nenhum desejo para remover.")
+        return
+
+    if num is None:
+        cfg[uid] = []
+        _salvar_desejos()
+        embed = discord.Embed(title="🗑️ Desejos Limpos", description="Todos os seus desejos foram removidos com sucesso!", color=discord.Color.gold())
+        await ctx.send(embed=embed)
+        return
+
+    if num < 1 or num > len(lista):
+        await ctx.send(f"❌ Número inválido. Escolha um número de 1 a {len(lista)}.")
+        return
+
+    removido = lista.pop(num - 1)
+    cfg[uid] = lista
+    _salvar_desejos()
+    embed = discord.Embed(
+        title="🗑️ Desejo Removido",
+        description=f"O desejo #{num} foi removido com sucesso:\n\n> _{removido.get('texto', '')}_",
+        color=discord.Color.gold()
+    )
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="painel_desejos")
+async def painel_desejos_cmd(ctx):
+    """!painel_desejos — Abre o painel interativo persistente com botões para a Lista de Desejos."""
+    uid = str(ctx.author.id)
+    cfg = _cfg_desejos()
+    lista = cfg.get(uid, [])
+    total = len(lista) if isinstance(lista, list) else 0
+
+    embed = discord.Embed(
+        title="✨ Painel da Lista de Desejos",
+        description=(
+            "Gerencie seus desejos e metas de conquistas no servidor!\n\n"
+            "• **📜 Meus Desejos**: Exibe seus desejos cadastrados.\n"
+            "• **➕ Adicionar Desejo**: Abre um formulário para adicionar um novo desejo.\n"
+            "• **🗑️ Remover Desejo**: Remove um desejo da sua lista pelo número."
+        ),
+        color=discord.Color.magenta()
+    )
+    embed.add_field(
+        name="📊 Seus Dados",
+        value=f"• **Desejos Cadastrados:** `{total}` / 5\n• **Comandos Prefixados:** `!desejo`, `!desejos`, `!limpar_desejos`",
+        inline=False
+    )
+    embed.set_footer(text="Brasil Origins • Lista de Desejos")
+    await ctx.send(embed=embed, view=PainelDesejosView())
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -12124,6 +12380,11 @@ async def on_ready():
     if not getattr(bot, "_loop_lembrete_atividade_iniciado", False):
         bot._loop_lembrete_atividade_iniciado = True
         bot.loop.create_task(_loop_lembrete_atividade())
+
+    try:
+        bot.add_view(PainelDesejosView())
+    except Exception as _e_desejos:
+        print(f"Erro ao registrar PainelDesejosView: {_e_desejos}")
 
 
     try:
