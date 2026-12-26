@@ -17972,6 +17972,20 @@ async def on_message(message):
             return
 
 
+    # Atalho em linguagem natural para !resumo_memoria antes da IA
+    frases_resumo_memoria = (
+        "resumo das memorias", "resumo de memorias", "ver resumo das memorias",
+        "ver resumo de memorias", "status das memorias", "status de memorias",
+        "estatisticas das memorias", "estatisticas de memorias"
+    )
+    if any(f in message.content.lower() for f in frases_resumo_memoria):
+        cmd_resumo_mem = bot.get_command("resumo_memoria")
+        if cmd_resumo_mem:
+            ctx_fake = await bot.get_context(message)
+            await ctx_fake.invoke(cmd_resumo_mem)
+            return
+
+
         if any(p in texto_baixo for p in ("minhas anotacoes", "ver minhas anotacoes", "minhas notas", "ver minhas notas")):
             cmd_anotacoes = bot.get_command("anotacoes")
             if cmd_anotacoes:
