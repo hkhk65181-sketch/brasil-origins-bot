@@ -11093,6 +11093,103 @@ async def compactar_regras_cmd(ctx):
     await ctx.send(f"🧹 Compactação concluída! Regras ativas: **{depois}** (removidas/duplicadas: **{removidos}**). ✅")
 
 
+# --- Painel Interativo de Bio Personalizada dos Players (!painel_bio, PainelBioView) ---
+def _cfg_bio_players():
+    cfg = config.get("bios_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["bios_players"] = cfg
+    return cfg
+
+
+def _salvar_bios_players():
+    config["bios_players"] = _cfg_bio_players()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+
+class DefinirBioModal(discord.ui.Modal, title="📝 Definir Bio Personalizada"):
+    texto_bio = discord.ui.TextInput(
+        label="Sua bio (máx 200 caracteres)",
+        style=discord.TextStyle.paragraph,
+        placeholder="Escreva algo sobre você...",
+        required=True,
+        max_length=200
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        bio = self.texto_bio.value.strip()
+        if not bio:
+            await interaction.response.send_message("❌ A bio não pode ser vazia.", ephemeral=True)
+            return
+        bios = _cfg_bio_players()
+        bios[str(interaction.user.id)] = bio
+        _salvar_bios_players()
+        embed = discord.Embed(
+            title="✅ Bio Atualizada",
+            description=f"Sua bio foi definida para:\n_{bio}_",
+            color=discord.Color.green()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+class PainelBioView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📝 Definir/Editar Bio", style=discord.ButtonStyle.primary, custom_id="painel_bio_definir")
+    async def definir_bio_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(DefinirBioModal())
+
+    @discord.ui.button(label="👁️ Ver Minha Bio", style=discord.ButtonStyle.secondary, custom_id="painel_bio_ver")
+    async def ver_bio_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        bios = _cfg_bio_players()
+        bio = bios.get(str(interaction.user.id))
+        if bio:
+            embed = discord.Embed(
+                title=f"📝 Bio de {interaction.user.display_name}",
+                description=f"_{bio}_",
+                color=discord.Color.blue()
+            )
+        else:
+            embed = discord.Embed(
+                title="ℹ️ Nenhuma Bio Definida",
+                description="Você ainda não definiu uma bio. Clique em **📝 Definir/Editar Bio** para criar uma!",
+                color=discord.Color.orange()
+            )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🧹 Limpar Bio", style=discord.ButtonStyle.danger, custom_id="painel_bio_limpar")
+    async def limpar_bio_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        bios = _cfg_bio_players()
+        uid = str(interaction.user.id)
+        if uid in bios:
+            del bios[uid]
+            _salvar_bios_players()
+            embed = discord.Embed(
+                title="🧹 Bio Removida",
+                description="Sua bio foi removida com sucesso.",
+                color=discord.Color.red()
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message("ℹ️ Você não possui nenhuma bio salva.", ephemeral=True)
+
+
+@bot.command(name="painel_bio")
+async def painel_bio_cmd(ctx):
+    """!painel_bio — abre o painel interativo por botões para gerenciar sua bio personalizada."""
+    embed = discord.Embed(
+        title="📝 Painel de Bio Personalizada",
+        description="Gerencie a apresentação da sua bio do perfil usando os botões abaixo:\n\n"
+                    "• **📝 Definir/Editar Bio**: Abre um formulário para definir sua mensagem.\n"
+                    "• **👁️ Ver Minha Bio**: Exibe sua bio cadastrada.\n"
+                    "• **🧹 Limpar Bio**: Apaga sua bio salva.\n",
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text="Brasil Origins • Bio dos Players (máx 200 caracteres)")
+    await ctx.send(embed=embed, view=PainelBioView())
+
+
 
 @bot.event
 async def on_ready():
@@ -11128,6 +11225,8 @@ async def on_ready():
         bot.add_view(PainelFormularioView())
 
         bot.add_view(PainelTarefasView())
+
+        bot.add_view(PainelBioView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
@@ -11539,6 +11638,8 @@ WIKI_CATEGORIAS = [
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
 
         {"nome": "tarefas", "uso": "!tarefas | !tarefa <texto> | !concluir_tarefa <número> | !limpar_tarefas | !painel_tarefas", "desc": "Sistema de Tarefas Pessoais dos membros: gerencie até 5 tarefas ativas com persistência em dados. Permite adicionar, concluir por número ou limpar a lista. Possui painel interativo por botões e modais (!painel_tarefas) e atalhos determinísticos em linguagem natural ('minhas tarefas', 'ver minhas tarefas')", "quem": "Todo mundo", "slash": False},
+
+        {"nome": "painel_bio", "uso": "!painel_bio", "desc": "Painel interativo por botões para gerenciar sua bio personalizada (definir, visualizar e limpar). Também acessível por linguagem natural ('painel de bio', 'ver painel de bio')", "quem": "Todo mundo", "slash": False},
         {"nome": "resumo_economia", "uso": "!resumo_economia (aliases: !resumo_eco, !estatisticas_economia)", "desc": "Consolida e exibe estatísticas em tempo real sobre a economia do servidor (total em circulação, cofre, saldo médio, transações efetuadas e compras da loja). Também acessível em linguagem natural ('resumo da economia', 'status da economia')", "quem": "Todo mundo", "slash": False},
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
@@ -19148,6 +19249,14 @@ async def on_message(message):
         ctx = await bot.get_context(message)
         await tarefas_cmd(ctx)
         return
+
+
+    if texto_baixo in ("painel de bio", "ver painel de bio", "mostrar painel de bio", "painel bio", "abrir painel de bio"):
+        ctx = await bot.get_context(message)
+        cmd_pb = bot.get_command("painel_bio")
+        if cmd_pb:
+            await ctx.invoke(cmd_pb)
+            return
 
 
     if texto_baixo in ("resumo da economia", "ver resumo da economia", "mostrar resumo da economia", "estatisticas da economia", "status da economia"):
