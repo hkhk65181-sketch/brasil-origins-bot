@@ -11036,6 +11036,64 @@ async def painel_tarefas_cmd(ctx):
 
 
 
+# --- Sistema de Resumo e Compactação de Regras da IA (!resumo_regras, !compactar_regras) ---
+def _compactar_regras_sistema():
+    """Sanitiza, remove duplicatas e aplica teto de segurança na lista de regras."""
+    global lista_regras
+    vistos = set()
+    novas_regras = []
+    for r in lista_regras:
+        if not isinstance(r, dict) or not isinstance(r.get("texto"), str):
+            continue
+        txt = r["texto"].strip()
+        if not txt:
+            continue
+        norm = _normalizar_texto(txt)
+        if norm not in vistos:
+            vistos.add(norm)
+            novas_regras.append(r)
+    if len(novas_regras) > 30:
+        novas_regras = novas_regras[-30:]
+    lista_regras[:] = novas_regras
+    salvar_json(ARQUIVO_REGRAS, lista_regras)
+    return len(novas_regras)
+
+
+@bot.command(name="resumo_regras", aliases=["resumo_proibicoes", "estatisticas_regras", "regras_stats"])
+async def resumo_regras_cmd(ctx):
+    """!resumo_regras — exibe o resumo e estatísticas das regras ativas do bot."""
+    total = len(lista_regras)
+    if total == 0:
+        await ctx.send("📋 Nenhuma regra ou proibição cadastrada no momento.")
+        return
+    
+    total_chars = sum(len(r.get("texto", "")) for r in lista_regras if isinstance(r, dict))
+    ultima_regra = lista_regras[-1].get("texto", "—") if isinstance(lista_regras[-1], dict) else "—"
+    autor_ultima = lista_regras[-1].get("autor", "Desconhecido") if isinstance(lista_regras[-1], dict) else "Desconhecido"
+    
+    embed = discord.Embed(
+        title="📋 Resumo das Regras da IA",
+        description="Estatísticas gerais das proibições e regras ativas que a IA deve respeitar.",
+        color=discord.Color.gold()
+    )
+    embed.add_field(name="🔢 Total de Regras", value=f"**{total}** (Teto máx: 30)", inline=True)
+    embed.add_field(name="📏 Caracteres Totais", value=f"**{total_chars}** chars", inline=True)
+    embed.add_field(name="🆕 Última Regra Adicionada", value=f"_{ultima_regra}_\n👤 Criada por: **{autor_ultima}**", inline=False)
+    embed.set_footer(text="Brasil Origins — Sistema de Regras & Compactação | Usa !compactar_regras para otimizar")
+    await ctx.send(embed=embed)
+
+
+@bot.command(name="compactar_regras")
+@commands.has_permissions(manage_guild=True)
+async def compactar_regras_cmd(ctx):
+    """!compactar_regras — remove duplicatas e aplica teto de segurança nas regras (staff)."""
+    antes = len(lista_regras)
+    depois = _compactar_regras_sistema()
+    removidos = antes - depois
+    await ctx.send(f"🧹 Compactação concluída! Regras ativas: **{depois}** (removidas/duplicadas: **{removidos}**). ✅")
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -11378,6 +11436,8 @@ WIKI_CATEGORIAS = [
         {"nome": "confirmar_frase", "uso": "!confirmar_frase <id>", "desc": "Ativa frase ensinada", "quem": "Só dono", "slash": False},
         {"nome": "frases_aprendidas", "uso": "!frases_aprendidas", "desc": "Lista frases aprendidas", "quem": "Staff", "slash": False},
         {"nome": "proibir", "uso": "!proibir <coisa>", "desc": "Salva uma regra do que a IA NÃO pode fazer", "quem": "Staff", "slash": True},
+
+        {"nome": "resumo_regras", "uso": "!resumo_regras (aliases: !resumo_proibicoes, !compactar_regras)", "desc": "Consolida estatísticas das regras/proibições ativas da IA em tempo real com suporte a compactação e teto de segurança (máx 30). Atalho em linguagem natural ('resumo das regras')", "quem": "Todo mundo/staff", "slash": False},
         {"nome": "regras_bot", "uso": "!regras_bot", "desc": "Lista as regras da IA", "quem": "Todo mundo", "slash": True},
         {"nome": "esquecer_regra", "uso": "!esquecer_regra <número>", "desc": "Apaga uma regra da IA pelo número", "quem": "Staff", "slash": True},
         {"nome": "bloquear", "uso": "!bloquear @player", "desc": "A IA para de falar com esse player", "quem": "Staff", "slash": True},
@@ -19103,6 +19163,14 @@ async def on_message(message):
         cmd_ap = bot.get_command("resumo_aprendizados")
         if cmd_ap:
             await ctx.invoke(cmd_ap)
+            return
+
+
+    if texto_baixo in ("resumo das regras", "ver resumo das regras", "mostrar resumo das regras", "status das regras", "resumo das proibicoes", "ver resumo das proibicoes", "estatisticas das regras"):
+        ctx = await bot.get_context(message)
+        cmd_rr = bot.get_command("resumo_regras")
+        if cmd_rr:
+            await ctx.invoke(cmd_rr)
             return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
