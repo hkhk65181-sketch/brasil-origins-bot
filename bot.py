@@ -14661,6 +14661,9 @@ def _painel_sync_payload(guild, sorteios_resumo, comandos, staff_role_ids):
             "staff": cargo.id in staff_role_ids,
             "sensitive": bool(_cargo_sensivel(cargo)
                               or getattr(cargo, "managed", False)),
+            "managed": bool(getattr(cargo, "managed", False)),
+            "permissions": str(getattr(getattr(cargo, "permissions", None),
+                                       "value", 0) or 0),
         })
     cargos.sort(key=lambda c: -c["position"])
     membros = []
@@ -14676,6 +14679,7 @@ def _painel_sync_payload(guild, sorteios_resumo, comandos, staff_role_ids):
             "nick": getattr(membro, "nick", None),
             "role_ids": [str(r) for r in role_ids],
             "staff": staff,
+            "bot": bool(getattr(membro, "bot", False)),
         })
     membros.sort(key=lambda m: (not m["staff"],
                                 _normalizar_texto(m["nick"] or m["name"])))
@@ -15223,6 +15227,167 @@ async def _painel_job_role_undo(payload):
     return detalhe, None
 
 
+def _painel_validar_role_mass(payload):
+    """Payload role_mass/role_mass_undo -> dict normalizado, ou ValueError."""
+    payload = payload if isinstance(payload, dict) else {}
+    cargo_id = _painel_id_int(payload.get("role_id")
+                              or payload.get("cargo_id"))
+    if not cargo_id:
+        raise ValueError("role_id invalido")
+    brutos = payload.get("member_ids") or payload.get("membro_ids") or []
+    if not isinstance(brutos, list) or not brutos:
+        raise ValueError("member_ids vazio")
+    if len(brutos) > 2000:
+        raise ValueError("member_ids acima de 2000")
+    ids = []
+    for valor in brutos:
+        pid = _painel_id_int(valor)
+        if not pid:
+            raise ValueError("member_id invalido na lista")
+        if pid not in ids:
+            ids.append(pid)
+    return {"role_id": cargo_id, "member_ids": ids,
+            "requested_by": payload.get("requested_by"),
+            "reason": re.sub(r"\s+", " ", str(
+                payload.get("reason") or payload.get("motivo") or "")
+            ).strip()[:200]}
+
+
+def _painel_massa_resultado(resultado, extra_falhas_ids=None):
+    """Resultado do runner -> formato do Worker (contas + ids, tudo str)."""
+    falhas_ids = list(extra_falhas_ids or [])
+    return {
+        "feitos": resultado.get("feitos", 0),
+        "ja_estavam": resultado.get("ja_estavam", 0),
+        "falhas": len(resultado.get("falhas") or []) + len(falhas_ids),
+        "faltavam": resultado.get("faltavam", 0),
+        "total": resultado.get("total", 0) + len(falhas_ids),
+        "cancelado": bool(resultado.get("cancelado")),
+        "feitos_ids": [str(i) for i in resultado.get("feitos_ids") or []],
+        "ja_ids": [str(i) for i in resultado.get("ja_ids") or []],
+        "falhas_ids": [str(i) for i in falhas_ids],
+        "faltam_ids": [str(i) for i in resultado.get("faltam_ids") or []],
+    }
+
+
+async def _painel_job_role_mass(payload, job_id=None, desfazer=False):
+    """Dar (ou desfazer: tirar) cargo comum em massa pelo painel.
+
+    Recheque completo no bot: Supervisor+ (ou Lotus9233), cargo
+    sensivel/staff/escalacao/gerenciado NUNCA em massa, bots fora,
+    ninguem igual/maior que o ator nem o proprio ator (esses contam
+    como falha, nao param o resto). Cancelavel no meio pela flag do
+    Worker (poll a cada 2s -> _cancelar_acao_cargo) com progresso
+    parcial reportado; retry/desfazer usam os ids do resultado."""
+    dados = _painel_validar_role_mass(payload)
+    guild = _painel_guild()
+    _painel_exigir_supervisor_mais(
+        guild, dados["requested_by"], oque="cargo em massa")
+    cargo = guild.get_role(dados["role_id"])
+    if cargo is None:
+        raise ValueError("cargo nao encontrado")
+    perms = getattr(cargo, "permissions", None)
+    escalacao = bool(perms and (getattr(perms, "administrator", False)
+                                or getattr(perms, "manage_roles", False)))
+    if _cargo_sensivel(cargo) or _painel_rank_cargo(cargo.name) \
+            or escalacao or getattr(cargo, "managed", False) \
+            or (getattr(cargo, "is_default", None) and cargo.is_default()):
+        raise ValueError(
+            f"cargo sensivel/staff nao vai em massa: {cargo.name} "
+            "so um por um (trava anti-acidente)")
+    _painel_trava_cargo(guild, cargo, dados["requested_by"])
+    nick, ator_id = _painel_pedido_info(dados["requested_by"])
+    autor = _painel_membro_pedido(guild, dados["requested_by"]) or guild.me
+    total_adm = nick.lower() == "lotus9233"
+    alvos, barrados_ids = [], []
+    for pid in dados["member_ids"]:
+        membro = guild.get_member(pid)
+        if membro is None or getattr(membro, "bot", False):
+            barrados_ids.append(pid)
+            continue
+        if not total_adm:
+            if ator_id and membro.id == ator_id:
+                barrados_ids.append(pid)
+                continue
+            if autor is not None and autor is not guild.me \
+                    and not pode_agir_sobre(autor, membro):
+                barrados_ids.append(pid)
+                continue
+        alvos.append(membro)
+    acao = "tirar_cargo" if desfazer else "dar_cargo"
+    motivo = (f"Painel do site (massa{' desfazer' if desfazer else ''}): "
+              f"{dados['reason'] or 'sem motivo'} (pedido por "
+              f"{_painel_pedido_rotulo(dados['requested_by'])})")[:500]
+
+    async def _rodar():
+        for _tentativa in range(7):
+            resultado = await _executar_mudanca_cargo(
+                guild, autor, cargo, acao, alvos,
+                registrar_ultima=not desfazer, motivo=motivo)
+            if not resultado.get("ocupado"):
+                return resultado
+            await asyncio.sleep(5)
+        raise RuntimeError("ja tem uma acao de cargo rodando; tenta de "
+                           "novo em instantes")
+
+    tarefa = asyncio.create_task(_rodar())
+    while not tarefa.done():
+        await asyncio.sleep(2)
+        if tarefa.done():
+            break
+        # Progresso parcial + flag de cancelamento do Worker.
+        rodando = _acoes_cargo_rodando.get(guild.id)
+        if job_id is not None and rodando is not None:
+            parcial = _painel_massa_resultado({
+                "feitos": len(rodando.get("feitos_ids") or []),
+                "ja_estavam": rodando.get("ja_estavam", 0),
+                "falhas": rodando.get("falhas") or [],
+                "faltavam": max(0, rodando.get("pendentes", 0)
+                                - rodando.get("tentados", 0)),
+                "total": rodando.get("total", 0),
+                "feitos_ids": rodando.get("feitos_ids") or [],
+                "ja_ids": [],
+                "faltam_ids": [pid for pid in dados["member_ids"]
+                               if pid not in set(
+                                   rodando.get("feitos_ids") or [])
+                               and pid not in barrados_ids],
+            }, barrados_ids)
+            await _painel_job_status(
+                job_id, "processando",
+                detail=(f"massa: {parcial['feitos']} de "
+                        f"{len(dados['member_ids'])} no cargo "
+                        f"{cargo.name}"),
+                resultado=parcial)
+        if job_id is not None:
+            try:
+                dados_job = await asyncio.to_thread(
+                    _backup_http, "GET",
+                    f"/api/bot/painel/job?id={job_id}")
+            except Exception:
+                dados_job = None
+            if isinstance(dados_job, dict) \
+                    and dados_job.get("cancel_requested"):
+                _cancelar_acao_cargo(guild)
+    resultado = await tarefa
+    # Falhas do runner nao tem id separado: quem nao mudou, nao ja
+    # estava e nao faltou = falhou (pra retry pegar so esses).
+    resolvidos = (set(resultado.get("feitos_ids") or [])
+                  | set(resultado.get("ja_ids") or [])
+                  | set(resultado.get("faltam_ids") or []))
+    falhas_ids = [m.id for m in alvos if m.id not in resolvidos]
+    resultado_final = _painel_massa_resultado(
+        resultado, barrados_ids + falhas_ids)
+    verbo = "tirei" if desfazer else "dei"
+    detalhe = (f"massa: {verbo} o cargo {cargo.name} em "
+               f"{resultado_final['feitos']} pessoa(s); "
+               f"{resultado_final['ja_estavam']} ja estavam assim, "
+               f"{resultado_final['falhas']} falharam/barradas, "
+               f"{resultado_final['faltavam']} faltavam")
+    if resultado_final["cancelado"]:
+        detalhe += " (cancelado no meio)"
+    return detalhe, None, resultado_final
+
+
 async def _painel_executar_job(job):
     """Despacha 1 job do painel. Devolve (detail, giveaway|None)."""
     kind = str((job or {}).get("kind") or "").strip()
@@ -15237,6 +15402,11 @@ async def _painel_executar_job(job):
         return await _painel_job_role_change(payload)
     if kind == "role_undo":
         return await _painel_job_role_undo(payload)
+    if kind == "role_mass":
+        return await _painel_job_role_mass(payload, job_id=(job or {}).get("id"))
+    if kind == "role_mass_undo":
+        return await _painel_job_role_mass(
+            payload, job_id=(job or {}).get("id"), desfazer=True)
     raise ValueError(f"kind de job desconhecido: {kind or '(vazio)'}")
 
 
@@ -15258,7 +15428,7 @@ def _painel_extrair_job(dados):
 
 
 async def _painel_job_status(jid, status, detail=None, error=None,
-                             giveaway=None):
+                             giveaway=None, resultado=None):
     corpo = {"id": str(jid), "status": status}
     if detail:
         corpo["detail"] = str(detail)[:500]
@@ -15266,6 +15436,8 @@ async def _painel_job_status(jid, status, detail=None, error=None,
         corpo["error"] = str(error)[:500]
     if giveaway is not None:
         corpo["giveaway"] = giveaway
+    if resultado is not None:
+        corpo["resultado"] = resultado
     try:
         await asyncio.to_thread(_backup_http, "POST",
                                 "/api/bot/painel/job-status", corpo)
@@ -15338,7 +15510,9 @@ async def _loop_painel_site():
 
                 batida = asyncio.create_task(_heartbeat())
                 try:
-                    detail, giveaway = await _painel_executar_job(job)
+                    saida = await _painel_executar_job(job)
+                    detail, giveaway = saida[0], saida[1]
+                    resultado_job = saida[2] if len(saida) > 2 else None
                 except Exception as erro:
                     terminou.set()
                     batida.cancel()
@@ -15346,9 +15520,12 @@ async def _loop_painel_site():
                 else:
                     terminou.set()
                     batida.cancel()
-                    await _painel_job_status(jid, "concluido",
-                                             detail=detail,
-                                             giveaway=giveaway)
+                    cancelado = bool(resultado_job
+                                     and resultado_job.get("cancelado"))
+                    await _painel_job_status(
+                        jid, "cancelado" if cancelado else "concluido",
+                        detail=detail, giveaway=giveaway,
+                        resultado=resultado_job)
                 # Painel ve o resultado na hora, sem esperar o sync de 5min.
                 ultimo_sync = asyncio.get_running_loop().time()
                 try:
