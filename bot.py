@@ -11292,7 +11292,7 @@ def texto_ajuda():
         "`!daily` — bônus diário | `!saldo` — seu saldo | `!ranking` — top 10\n"
         "`!transferir @user <qtd>` — transfere moedas | `!transacoes` — histórico\n"
         "`!job` — trabalhos | `!trabalhar` — trabalha e ganha | `!minerar` — acha minérios\n"
-        "`!caixa` — caixa misteriosa (100 🪙) | `!comprar cafe|energetico|ver` — loja\n"
+        "`!caixa` — caixa misteriosa (100 🪙) | `!comprar cafe|energetico|ver` — loja | `!resumo_economia` — estatísticas da economia (ou 'resumo da economia')\n"
         "`!mines <aposta> <1-9>` — aposta, se não for a bomba dobra\n"
         "\n**🎮 Diversão:**\n"
         "`!abracar @user` `!beijar @user` `!cafune @user` `!cocegas @user` `!soco @user` `!tapa @user`\n"
@@ -11478,7 +11478,8 @@ WIKI_CATEGORIAS = [
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
 
-        {"nome": "tarefas", "uso": "!tarefas | !tarefa <texto> | !concluir_tarefa <n> | !limpar_tarefas | !painel_tarefas", "desc": "Sistema de tarefas pessoais: adicione até 5 tarefas, marque como concluídas ou gerencie pelo painel interativo", "quem": "Todo mundo", "slash": False},
+        {"nome": "tarefas", "uso": "!tarefas | !tarefa <texto> | !concluir_tarefa <número> | !limpar_tarefas | !painel_tarefas", "desc": "Sistema de Tarefas Pessoais dos membros: gerencie até 5 tarefas ativas com persistência em dados. Permite adicionar, concluir por número ou limpar a lista. Possui painel interativo por botões e modais (!painel_tarefas) e atalhos determinísticos em linguagem natural ('minhas tarefas', 'ver minhas tarefas')", "quem": "Todo mundo", "slash": False},
+        {"nome": "resumo_economia", "uso": "!resumo_economia (aliases: !resumo_eco, !estatisticas_economia)", "desc": "Consolida e exibe estatísticas em tempo real sobre a economia do servidor (total em circulação, cofre, saldo médio, transações efetuadas e compras da loja). Também acessível em linguagem natural ('resumo da economia', 'status da economia')", "quem": "Todo mundo", "slash": False},
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
         {"nome": "sorteio", "uso": "!sorteio server|fora <minutos|termina às HH:MM> <prêmio>", "desc": "Sorteio com reação 🎉: server analisa o prêmio do Minecraft (raça Herobrine, item, VIP, cargo, coins) e entrega ou põe na fila com comando pro console; fora é prêmio externo com entrega manual; sem tipo pergunta nos botões; dá pra escolher a hora que termina no horário de Brasília (termina às 20:00 / termina amanhã 07:00 / termina 26/12 20:00 / terminar dia27 12:30; sem dia, se a hora já passou hoje vai pra amanhã); cargos que pode/não pode e só cargo acima de outro na hierarquia (ex: só cargo acima membros); falando normal só chamando o bot/Ultron (Ultron faz sorteio raça Herobrine terminar dia27 12:30 só cargo acima membros), raça conhecida já é server; persistente (sobrevive a restart)", "quem": "Staff", "slash": True},
