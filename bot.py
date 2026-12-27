@@ -16846,10 +16846,36 @@ async def proibir_cmd(ctx, *, texto: str = ""):
 async def regras_cmd(ctx):
     """!regras_bot — lista as proibições salvas."""
     if not lista_regras:
-        await ctx.send("Não tem nenhuma regra salva. Usa `!proibir <coisa>` para criar uma.")
+        embed = discord.Embed(
+            title="🚫 Regras de Operação da IA",
+            description="Nenhuma proibição salva no momento.\n\nUsa `!proibir <coisa>` para adicionar uma regra de conduta para a IA.",
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text="Brasil Origins — Diretrizes da IA")
+        await ctx.send(embed=embed)
         return
-    linhas = [f"**{i + 1}.** {r.get('texto', '')} (por {r.get('autor', '?')})" for i, r in enumerate(lista_regras)]
-    await _enviar_em_partes(ctx.send, "🚫 **Regras — coisas que eu NÃO posso fazer**\n" + "\n".join(linhas))
+
+    embed = discord.Embed(
+        title="🚫 Regras e Proibições Ativas da IA",
+        description="Diretrizes de conduta que a IA deve seguir rigorosamente:",
+        color=discord.Color.red()
+    )
+    linhas = [f"**{i + 1}.** {r.get('texto', '').strip()} _(por {r.get('autor', '?')})_" for i, r in enumerate(lista_regras)]
+    conteudo = "\n".join(linhas)
+    if len(conteudo) > 1000:
+        chunk = ""
+        count = 0
+        for line in linhas:
+            if len(chunk) + len(line) + 1 > 1000:
+                break
+            chunk += line + "\n"
+            count += 1
+        embed.add_field(name=f"📌 Regras ({count}/{len(lista_regras)})", value=chunk, inline=False)
+        embed.set_footer(text=f"Exibindo {count} de {len(lista_regras)} regras | Brasil Origins")
+    else:
+        embed.add_field(name=f"📌 Regras Ativas ({len(lista_regras)})", value=conteudo, inline=False)
+        embed.set_footer(text="Brasil Origins — Diretrizes da IA")
+    await ctx.send(embed=embed)
 
 
 @bot.command(name="esquecer_regra")
