@@ -15204,6 +15204,10 @@ def _painel_sync_payload(guild, sorteios_resumo, comandos, staff_role_ids):
             "managed": bool(getattr(cargo, "managed", False)),
             "permissions": str(getattr(getattr(cargo, "permissions", None),
                                        "value", 0) or 0),
+            "hoist": bool(getattr(cargo, "hoist", False)),
+            "mentionable": bool(getattr(cargo, "mentionable", False)),
+            "emoji": (str(getattr(cargo, "unicode_emoji", "") or "") or None),
+            "icon": (str(getattr(getattr(cargo, "icon", None), "url", "") or "") or None),
         })
     cargos.sort(key=lambda c: -c["position"])
     membros = []
@@ -15985,7 +15989,7 @@ async def _painel_job_status(jid, status, detail=None, error=None,
         print(f"Painel site: nao mandei status {status} do job: {erro}")
 
 
-async def _painel_sincronizar():
+async def _painel_sincronizar(motivo="periodico"):
     """Sync completo pro Worker (estrutura/membros/sorteios/comandos)."""
     guild = bot.get_guild(GUILD_OFICIAL_ID)
     if guild is None:
@@ -16004,9 +16008,85 @@ async def _painel_sincronizar():
     payload = _painel_sync_payload(
         guild, _painel_sorteios_resumo(guild), comandos,
         _painel_cargos_staff_ids(guild))
+    payload["motivo"] = str(motivo)[:80]
     await asyncio.to_thread(_backup_http, "POST", "/api/bot/painel/sync",
                             payload)
     return True
+
+
+_painel_sync_task = None
+_painel_sync_motivos = set()
+
+
+def _painel_sync_agendar(motivo="evento"):
+    """Sync imediato com debounce curto (2s): rajada vira 1 sync.
+    Retry limitado; falha fica pro sync periodico de reconciliacao."""
+    global _painel_sync_task
+    _painel_sync_motivos.add(str(motivo)[:40])
+    if _painel_sync_task is not None and not _painel_sync_task.done():
+        return _painel_sync_task
+
+    async def _rodar():
+        global _painel_sync_task
+        try:
+            await asyncio.sleep(2)
+            for tentativa in range(3):
+                motivos = ",".join(sorted(_painel_sync_motivos))
+                _painel_sync_motivos.clear()
+                try:
+                    if await _painel_sincronizar(motivo=motivos):
+                        print(f"Painel site: sync imediato ({motivos}).")
+                        return
+                except Exception as erro:
+                    print(f"Painel site: sync imediato falhou ({tentativa + 1}/3): {erro}")
+                if tentativa < 2:
+                    await asyncio.sleep(3 * (tentativa + 1))
+            print("Painel site: sync imediato desistiu; periodico reconcilia.")
+        finally:
+            _painel_sync_task = None
+            if _painel_sync_motivos:
+                _painel_sync_agendar("pendente")
+
+    _painel_sync_task = asyncio.create_task(_rodar())
+    return _painel_sync_task
+
+
+def _painel_cargo_mudou(antes, depois):
+    campos = ("name", "color", "position", "permissions", "hoist",
+              "mentionable", "unicode_emoji", "icon", "managed")
+    return any(getattr(antes, c, None) != getattr(depois, c, None) for c in campos)
+
+
+@bot.event
+async def on_guild_role_create(cargo):
+    if cargo.guild.id == GUILD_OFICIAL_ID:
+        _painel_sync_agendar("cargo_criado")
+
+
+@bot.event
+async def on_guild_role_delete(cargo):
+    if cargo.guild.id == GUILD_OFICIAL_ID:
+        _painel_sync_agendar("cargo_apagado")
+
+
+@bot.event
+async def on_guild_role_update(antes, depois):
+    if depois.guild.id == GUILD_OFICIAL_ID and _painel_cargo_mudou(antes, depois):
+        _painel_sync_agendar("cargo_alterado")
+
+
+@bot.event
+async def on_member_update(antes, depois):
+    if depois.guild.id != GUILD_OFICIAL_ID:
+        return
+    if {c.id for c in antes.roles} != {c.id for c in depois.roles} or antes.nick != depois.nick:
+        _painel_sync_agendar("membro_cargos")
+
+
+@bot.event
+async def on_member_remove(membro):
+    if membro.guild.id == GUILD_OFICIAL_ID:
+        _painel_sync_agendar("membro_saiu")
 
 
 async def _loop_painel_site():
