@@ -10735,7 +10735,8 @@ async def _executar_job_backup(job):
         await _job_backup_status(jid, "processando", etapa="restaurando no servidor", progresso=10)
         resultado = await _restaurar_backup_dados(
             guild, dados, meta.get("nome") or "selecionado", progresso=_progresso,
-            parte=parte, itens=job.get("itens"), atribuicoes=bool(job.get("atribuicoes")))
+            parte=parte, itens=job.get("itens"), atribuicoes=bool(job.get("atribuicoes")),
+            conflito=job.get("conflito") or "manter")
         await _job_backup_status(jid, "concluido", resultado=resultado[:500], progresso=100)
     except _BackupCancelado as erro:
         await _job_backup_status(jid, "cancelado", resultado=str(erro)[:500])
@@ -16830,6 +16831,8 @@ async def _dados_backup(guild, autor_nome, limite_msgs=100, escopo="completo",
             "categoria_id": canal.category_id if getattr(canal, "category_id", None) else None,
             "topico": getattr(canal, "topic", None),
             "slowmode": getattr(canal, "slowmode_delay", 0),
+            "bitrate": getattr(canal, "bitrate", None),
+            "limite_usuarios": getattr(canal, "user_limit", None),
             "nsfw": bool(getattr(canal, "nsfw", False)),
             "permissoes": _overwrites_json(canal),
             "mensagens": [],
@@ -16852,6 +16855,7 @@ async def _dados_backup(guild, autor_nome, limite_msgs=100, escopo="completo",
     cargos = [{
         "id": c.id, "nome": c.name, "cor": c.color.value, "posicao": c.position,
         "separado": c.hoist, "mencionavel": c.mentionable,
+        "emoji": str(c.unicode_emoji) if getattr(c, "unicode_emoji", None) else None,
         "permissoes": c.permissions.value, "gerenciado": c.managed,
         "membros": len(c.members),
     } for c in sorted(guild.roles, key=lambda c: c.position)] if quer_cargos else []
@@ -17028,7 +17032,8 @@ async def _restaurar_backup(guild, qual="ultimo", parte="tudo", atribuicoes=Fals
 
 
 async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=None,
-                                  parte="tudo", itens=None, atribuicoes=False):
+                                  parte="tudo", itens=None, atribuicoes=False,
+                                  conflito="manter"):
     """Mescla o backup no servidor: recria o que falta e volta
     nome/tópico/slowmode/categoria/permissões de chat e cargo. NUNCA apaga
     nada (o que existe hoje e não está no backup fica). parte: tudo, cargos
@@ -17064,15 +17069,33 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 raise
             except Exception:
                 pass
+    cargos_por_id = {}
+    cargos_criados_ids = set()
+    def _overwrites_restaurar(item):
+        ow = {}
+        for o in item.get("permissoes") or []:
+            alvo = (cargos_por_id.get(str(o.get("id"))) or guild.get_role(o.get("id"))) if o.get("tipo") == "cargo" else guild.get_member(o.get("id"))
+            if alvo is not None:
+                ow[alvo] = discord.PermissionOverwrite.from_pair(
+                    discord.Permissions(o.get("permitir") or 0), discord.Permissions(o.get("negar") or 0))
+        return ow
     categorias = {c.name: c for c in guild.categories}
-    # Categorias: recria as que faltam (dependência dos canais).
+    cats_detalhe = {str(c.get("nome")): c for c in dados.get("categorias_detalhe") or []}
+    categorias_novas = []
+    def _fechado():
+        return {guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True,
+                                                     manage_channels=True)}
+    # Categorias nascem fechadas; aplica posicao/overwrites, confere e libera.
     for nome in lista_cats:
         await _sinal("categorias")
         if nome not in categorias:
-            categorias[nome] = await guild.create_category(nome, reason="Restaurar backup")
+            det = cats_detalhe.get(nome) or {}
+            nova = await guild.create_category(nome, overwrites=_fechado(), reason="Restaurar backup (fechada)")
+            categorias[nome] = nova
             criados["categorias"] += 1
+            categorias_novas.append((nome, nova, det))  # libera depois dos cargos
     # Cargos que faltam (gerenciado não recria; acima do bot o Discord barra).
-    cargos_por_id = {}
     nomes_cargos = {c.name for c in guild.roles}
     for item in lista_cargos:
         await _sinal("cargos que faltam")
@@ -17096,11 +17119,33 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 permissions=discord.Permissions(item.get("permissoes") or 0),
                 reason="Restaurar backup")
             cargos_por_id[str(item.get("id"))] = novo
+            cargos_criados_ids.add(str(item.get("id")))
             nomes_cargos.add(nome)
             criados["cargos"] += 1
         except Exception as erro:
             pulados.append(f"cargo {nome} ({erro})")
-    # Canais que faltam, com permissões (overwrite) de cargo que existe.
+    # Posicao dos cargos recriados (e existentes so se conflito=atualizar).
+    try:
+        posicoes = {}
+        teto = max(1, guild.me.top_role.position - 1)
+        for item in sorted(lista_cargos, key=lambda c: c.get("posicao") or 0):
+            cargo = cargos_por_id.get(str(item.get("id"))) or guild.get_role(item.get("id"))
+            if cargo and not cargo.is_default() and not cargo.managed and cargo < guild.me.top_role:
+                if conflito == "atualizar" or str(item.get("id")) in cargos_criados_ids:
+                    posicoes[cargo] = max(1, min(teto, int(item.get("posicao") or cargo.position)))
+        if posicoes:
+            await guild.edit_role_positions(positions=posicoes, reason="Restaurar backup (posicao)")
+    except Exception as erro:
+        pulados.append(f"posicao dos cargos ({erro})")
+    for nome, nova, det in categorias_novas:
+        try:
+            await nova.edit(position=det.get("posicao") or nova.position,
+                            overwrites=_overwrites_restaurar(det) if det else {},
+                            reason="Restaurar backup (configurar e liberar)")
+            if nova.name != nome: raise RuntimeError("nome nao conferiu")
+        except Exception as erro:
+            pulados.append(f"categoria {nome} ficou fechada ({erro})")
+    # Canais que faltam: nascem fechados, configura, confere e libera.
     def _overwrites_restaurar(item):
         ow = {}
         for o in item.get("permissoes") or []:
@@ -17127,13 +17172,22 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
         try:
             ow = _overwrites_restaurar(item)
             if tipo == "text":
-                await guild.create_text_channel(nome, category=categoria, topic=item.get("topico"),
-                                                slowmode_delay=item.get("slowmode") or 0,
-                                                nsfw=bool(item.get("nsfw")), overwrites=ow,
-                                                reason="Restaurar backup")
+                novo = await guild.create_text_channel(nome, category=categoria, overwrites=_fechado(),
+                                                       reason="Restaurar backup (fechado)")
+                await novo.edit(topic=item.get("topico"), slowmode_delay=item.get("slowmode") or 0,
+                                nsfw=bool(item.get("nsfw")), position=item.get("posicao") or novo.position,
+                                overwrites=ow, reason="Restaurar backup (configurar e liberar)")
+                if novo.name != nome or (novo.topic or None) != (item.get("topico") or None):
+                    raise RuntimeError("configuracao nao conferiu; ficou fechado")
             elif tipo == "voice":
-                await guild.create_voice_channel(nome, category=categoria, overwrites=ow,
-                                                 reason="Restaurar backup")
+                novo = await guild.create_voice_channel(nome, category=categoria, overwrites=_fechado(),
+                                                        reason="Restaurar backup (fechado)")
+                kwargs = {"position": item.get("posicao") or novo.position, "overwrites": ow}
+                if item.get("bitrate"): kwargs["bitrate"] = item["bitrate"]
+                if item.get("limite_usuarios") is not None: kwargs["user_limit"] = item["limite_usuarios"]
+                await novo.edit(**kwargs, reason="Restaurar backup (configurar e liberar)")
+                if novo.name != nome:
+                    raise RuntimeError("configuracao nao conferiu; ficou fechado")
             else:
                 pulados.append(f"canal {nome} (tipo {tipo} não recria)")
                 continue
@@ -17143,7 +17197,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             pulados.append(f"canal {nome} ({erro})")
     # Chats existentes pelo ID (nome, tópico, slowmode, categoria, overwrites).
     chats_voltados = 0
-    for item in lista_canais:
+    for item in lista_canais if conflito == "atualizar" else []:
         await _sinal("voltando nomes dos chats")
         canal_b = guild.get_channel(item.get("id"))
         if canal_b is None or not item.get("nome"):
@@ -17171,7 +17225,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 pulados.append(f"chat {item.get('nome')} ({erro})")
     # Cargos existentes pelo ID (abaixo do cargo do bot).
     cargos_voltados = 0
-    for item in lista_cargos:
+    for item in lista_cargos if conflito == "atualizar" else []:
         await _sinal("voltando cargos")
         cargo_b = guild.get_role(item.get("id")) or cargos_por_id.get(str(item.get("id")))
         if cargo_b is None or cargo_b.is_default() or cargo_b.managed or not cargo_b < guild.me.top_role:
