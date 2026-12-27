@@ -19071,6 +19071,14 @@ async def on_message(message):
             await ctx.invoke(cmd_eco)
             return
 
+
+    if texto_baixo in ("resumo dos aprendizados", "ver resumo dos aprendizados", "mostrar resumo dos aprendizados", "estatisticas dos aprendizados", "status dos aprendizados", "resumo de aprendizado", "ver resumo de aprendizado"):
+        ctx = await bot.get_context(message)
+        cmd_ap = bot.get_command("resumo_aprendizados")
+        if cmd_ap:
+            await ctx.invoke(cmd_ap)
+            return
+
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
     # Fala com o bot: mencionou ele, respondeu uma mensagem dele, ou é comando.
