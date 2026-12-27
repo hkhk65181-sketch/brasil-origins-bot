@@ -14790,6 +14790,35 @@ def _painel_membro_pedido(guild, requested_by):
     return guild.get_member(pid) if pid else None
 
 
+def _painel_rank_cargo(nome):
+    """Rank tier do painel: Dono/Co-dono 6, senao escada 1-5 (0 fora)."""
+    if _cargo_dono_fora_promocao(nome):
+        return 6
+    return _nivel_do_nome_cargo(nome)
+
+
+def _painel_rank_membro(guild, membro):
+    if membro is None:
+        return 0
+    if membro.id == getattr(guild, "owner_id", None) or membro.id == \
+            globals().get("DONO_PESSOAL_ID", 813942802341560332):
+        return 6
+    return max([_painel_rank_cargo(getattr(c, "name", ""))
+                for c in getattr(membro, "roles", []) or []] or [0])
+
+
+def _painel_exigir_supervisor_mais(guild, requested_by, oque="criar sorteio"):
+    """Trava fixa: giveaway criar/encerrar so Supervisor+ (Mod nunca,
+    nem com toggle salvo no site). Lotus9233 (ADM total site) passa."""
+    nick, _id = _painel_pedido_info(requested_by)
+    if nick.lower() == "lotus9233":
+        return
+    autor = _painel_membro_pedido(guild, requested_by)
+    if _painel_rank_membro(guild, autor) < 3:
+        raise ValueError(f"{oque} pelo painel e so Supervisor pra cima "
+                         "(Mod so propoe, Suporte so ve)")
+
+
 def _painel_pode_cargo_sensivel(guild, requested_by):
     """Quem pode pedir cargo staff/sensivel pelo painel: a conta ADM
     total do site (nick Lotus9233 — o Worker ja autenticou a sessao e
@@ -14802,10 +14831,12 @@ def _painel_pode_cargo_sensivel(guild, requested_by):
     return bool(autor is not None and _eh_dono_ou_adm_cargo(autor, guild))
 
 
-def _painel_trava_cargo(guild, cargo, requested_by):
-    """Recheque no bot da trava do Worker: cargo padrao/gerenciado ou
-    acima/igual ao cargo do bot nunca mexe; cargo staff/sensivel so se
-    quem pediu no painel for dono/Administrador no Discord."""
+def _painel_trava_cargo(guild, cargo, requested_by, membro=None):
+    """Recheque no bot da trava do Worker: padrao/gerenciado ou
+    acima/igual ao bot nunca; ninguem cargo igual/maior que o seu, nem
+    o proprio, nem em si mesmo; Supervisor so ate Mod; cargo
+    Dono/escalacao (Administrator/ManageRoles) so Lotus9233/dono guild.
+    Staff abaixo do ator pode (Gerente->Supervisor, Supervisor->Mod)."""
     if cargo is None:
         raise ValueError("cargo nao encontrado")
     if (getattr(cargo, "is_default", None) and cargo.is_default()) \
@@ -14816,16 +14847,47 @@ def _painel_trava_cargo(guild, cargo, requested_by):
     if meu is not None and not cargo < meu.top_role:
         raise ValueError(f"cargo {cargo.name} esta acima/igual ao cargo "
                          "do bot — sobe o cargo do bot primeiro")
-    if _cargo_sensivel(cargo) \
-            and not _painel_pode_cargo_sensivel(guild, requested_by):
-        raise ValueError(f"cargo {cargo.name} e staff/sensivel: pelo "
-                         "painel so a conta ADM do site (Lotus9233) ou "
-                         "dono/Administrador no Discord pede")
+    nick, pid = _painel_pedido_info(requested_by)
+    if nick.lower() == "lotus9233":
+        return
+    autor = _painel_membro_pedido(guild, requested_by)
+    if autor is None:
+        raise ValueError("quem pediu no painel nao esta vinculado ao "
+                         "Discord; sem conferir hierarquia nao mexo em cargo")
+    if membro is not None and membro.id == autor.id:
+        raise ValueError("voce nao pode alterar o proprio cargo pelo painel")
+    if cargo in (getattr(autor, "roles", []) or []):
+        raise ValueError(f"voce nao pode dar/tirar o cargo {cargo.name} "
+                         "porque voce mesmo tem esse cargo")
+    topo = getattr(autor, "top_role", None)
+    if topo is not None and not cargo < topo:
+        raise ValueError(f"cargo {cargo.name} esta no seu nivel ou acima "
+                         "na hierarquia")
+    rank_autor = _painel_rank_membro(guild, autor)
+    rank_alvo = _painel_rank_cargo(cargo.name)
+    if rank_alvo and rank_alvo >= rank_autor:
+        raise ValueError(f"cargo {cargo.name} esta no seu nivel ou acima "
+                         "na hierarquia da staff")
+    if 0 < rank_autor <= 3 and rank_alvo > 2:
+        raise ValueError("Supervisor so mexe em cargo ate Mod")
+    perms = getattr(cargo, "permissions", None)
+    escalacao = bool(perms and (getattr(perms, "administrator", False)
+                                or getattr(perms, "manage_roles", False)))
+    dono_guild = autor.id == getattr(guild, "owner_id", None)
+    if (rank_alvo == 6 or escalacao) and not dono_guild:
+        raise ValueError(f"cargo {cargo.name} e sensivel (dono/permissao "
+                         "forte): pelo painel so a conta ADM do site "
+                         "(Lotus9233) ou o dono do servidor pede")
+    if _cargo_sensivel(cargo) and not (rank_alvo and rank_alvo < rank_autor) \
+            and not dono_guild:
+        raise ValueError(f"cargo {cargo.name} e staff/sensivel: so quem "
+                         "esta acima dele na hierarquia mexe pelo painel")
 
 
 async def _painel_job_giveaway_create(payload):
     dados = _painel_validar_criar_sorteio(payload)
     guild = _painel_guild()
+    _painel_exigir_supervisor_mais(guild, dados["requested_by"])
     canal = guild.get_channel(dados["canal_id"])
     tipo_canal = getattr(getattr(canal, "type", None), "name", None) \
         or str(getattr(canal, "type", "") or "")
@@ -14897,6 +14959,9 @@ async def _painel_job_giveaway_action(payload):
             "encerrar": "skip"}.get(acao, acao)
     requested_by = payload.get("requested_by")
     _nick, por_id = _painel_pedido_info(requested_by)
+    if acao in ("skip", "cancel", "reroll", "approve", "reject"):
+        _painel_exigir_supervisor_mais(
+            guild, requested_by, "mexer em sorteio")
     if acao == "approve":
         aninhado = {}
         for chave in ("giveaway", "proposal", "proposta", "payload"):
@@ -15067,7 +15132,7 @@ async def _painel_job_role_change(payload):
     if membro is None:
         raise ValueError("membro nao encontrado no servidor")
     cargo = guild.get_role(dados["role_id"])
-    _painel_trava_cargo(guild, cargo, dados["requested_by"])
+    _painel_trava_cargo(guild, cargo, dados["requested_by"], membro=membro)
     autor = _painel_membro_pedido(guild, dados["requested_by"]) or guild.me
     motivo = (f"Painel do site: {dados['reason'] or 'sem motivo'} "
               f"(pedido por {_painel_pedido_rotulo(dados['requested_by'])})"
