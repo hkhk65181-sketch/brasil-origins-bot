@@ -11204,6 +11204,8 @@ WIKI_CATEGORIAS = [
         {"nome": "caixa", "uso": "!caixa", "desc": "Abre uma caixa misteriosa (100 🪙)", "quem": "Todo mundo", "slash": True},
         {"nome": "comprar", "uso": "!comprar cafe|energetico|ver", "desc": "Compra na loja ou vê seu inventário", "quem": "Todo mundo", "slash": True},
         {"nome": "mines", "uso": "!mines <aposta> <1-9>", "desc": "Aposta em minas: se não for a bomba, dobra", "quem": "Todo mundo", "slash": True},
+
+        {"nome": "resumo_economia", "uso": "!resumo_economia", "desc": "Exibe o resumo estatístico em tempo real da economia do servidor", "quem": "Todo mundo", "slash": False},
     ]),
     ("diversao", "🎲 Diversão", [
         {"nome": "abracar", "uso": "!abracar @user", "desc": "Abraça alguém", "quem": "Todo mundo", "slash": True},
@@ -12126,6 +12128,56 @@ async def caixa_cmd(ctx):
     premio = random.choice([0, 50, 100, 150, 200, 300, 500])
     _dar_moedas(ctx.author.id, -100 + premio, "caixa misteriosa")
     await ctx.send(f"🎁 Você abriu a caixa e ganhou **{premio} Origins Coins**! Saldo: {dados['saldo']}")
+
+
+
+@bot.command(name="resumo_economia", aliases=["resumo_eco", "estatisticas_economia", "eco_stats"])
+async def resumo_economia_cmd(ctx):
+    """!resumo_economia — exibe estatísticas gerais da economia do servidor."""
+    if not isinstance(economia, dict) or not economia:
+        await ctx.send("Nenhum dado de economia encontrado ainda 🙂")
+        return
+    
+    total_contas = 0
+    total_coins = 0
+    maior_saldo = 0
+    com_streak = 0
+    jobs_count = {}
+
+    for uid, dados in economia.items():
+        if not isinstance(dados, dict):
+            continue
+        total_contas += 1
+        saldo = dados.get("saldo", 0)
+        if isinstance(saldo, (int, float)) and not isinstance(saldo, bool):
+            val = max(0, int(saldo))
+            total_coins += val
+            if val > maior_saldo:
+                maior_saldo = val
+        if dados.get("streak", 0) > 0:
+            com_streak += 1
+        job = dados.get("job")
+        if job and isinstance(job, str):
+            jobs_count[job] = jobs_count.get(job, 0) + 1
+
+    media = int(total_coins / total_contas) if total_contas > 0 else 0
+    top_job = max(jobs_count.items(), key=lambda x: x[1])[0] if jobs_count else "Nenhum"
+    top_job_qtd = jobs_count.get(top_job, 0) if top_job != "Nenhum" else 0
+
+    embed = discord.Embed(
+        title="📊 Resumo Geral da Economia",
+        description="Consolidação em tempo real dos dados econômicos do servidor.",
+        color=discord.Color.gold()
+    )
+    embed.add_field(name="🪙 Coins em Circulação", value=f"**{total_coins:,}** 🪙".replace(",", "."), inline=True)
+    embed.add_field(name="👥 Contas Registradas", value=f"**{total_contas}** jogadores", inline=True)
+    embed.add_field(name="📈 Média por Conta", value=f"**{media:,}** 🪙".replace(",", "."), inline=True)
+    embed.add_field(name="💼 Emprego Mais Comum", value=f"**{top_job}** ({top_job_qtd} trabalhadores)", inline=True)
+    embed.add_field(name="🔥 Streaks Diários Ativos", value=f"**{com_streak}** jogadores", inline=True)
+    embed.add_field(name="🏆 Maior Saldo Pessoal", value=f"**{maior_saldo:,}** 🪙".replace(",", "."), inline=True)
+    embed.set_footer(text="Brasil Origins • Sistema de Economia")
+
+    await ctx.send(embed=embed)
 
 
 @bot.command(name="comprar")
