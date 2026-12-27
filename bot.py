@@ -11191,6 +11191,39 @@ async def painel_bio_cmd(ctx):
 
 
 
+@bot.command(name="resumo_tarefas", aliases=["resumo_tarefa", "estatisticas_tarefas", "tarefas_stats"])
+async def resumo_tarefas_cmd(ctx):
+    """!resumo_tarefas — exibe estatísticas gerais do sistema de tarefas pessoais."""
+    cfg = _cfg_tarefas_players()
+    registros = cfg.get("registros", {})
+    total_tarefas = 0
+    players_com_tarefas = 0
+    max_tarefas = 0
+
+    for pid, lista in registros.items():
+        if isinstance(lista, list) and len(lista) > 0:
+            qtd = len(lista)
+            total_tarefas += qtd
+            players_com_tarefas += 1
+            if qtd > max_tarefas:
+                max_tarefas = qtd
+
+    media = (total_tarefas / players_com_tarefas) if players_com_tarefas > 0 else 0.0
+
+    embed = discord.Embed(
+        title="📊 Resumo Geral de Tarefas Pessoais",
+        description="Estatísticas consolidadas do sistema de tarefas dos membros:",
+        color=discord.Color.blue()
+    )
+    embed.add_field(name="👥 Membros com Tarefas", value=f"**{players_com_tarefas}** membro(s)", inline=True)
+    embed.add_field(name="📌 Total de Tarefas Ativas", value=f"**{total_tarefas}** tarefa(s)", inline=True)
+    embed.add_field(name="📈 Média por Membro", value=f"**{media:.1f}** tarefa(s)", inline=True)
+    embed.add_field(name="🏆 Máximo por Membro", value=f"**{max_tarefas}** / 5 tarefa(s)", inline=True)
+    embed.set_footer(text="Brasil Origins • Use !painel_tarefas ou !tarefas para gerenciar suas tarefas.")
+
+    await ctx.send(embed=embed)
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -19280,6 +19313,14 @@ async def on_message(message):
         cmd_rr = bot.get_command("resumo_regras")
         if cmd_rr:
             await ctx.invoke(cmd_rr)
+            return
+
+
+    if texto_baixo in ("resumo das tarefas", "ver resumo das tarefas", "mostrar resumo das tarefas", "estatisticas das tarefas", "status das tarefas", "resumo de tarefas", "ver resumo de tarefas"):
+        ctx = await bot.get_context(message)
+        cmd_rt = bot.get_command("resumo_tarefas")
+        if cmd_rt:
+            await ctx.invoke(cmd_rt)
             return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
