@@ -10846,6 +10846,196 @@ async def _loop_backups_site():
         await asyncio.sleep(15)
 
 
+# --- Sistema de Tarefas Pessoais dos Players (!tarefas, !tarefa, !painel_tarefas) ---
+def _cfg_tarefas_players():
+    cfg = config.get("tarefas_players")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        config["tarefas_players"] = cfg
+    return cfg
+
+def _salvar_tarefas_players():
+    config["tarefas_players"] = _cfg_tarefas_players()
+    salvar_json(ARQUIVO_CONFIG, config)
+
+class AdicionarTarefaModal(discord.ui.Modal, title="📌 Adicionar Tarefa"):
+    tarefa_txt = discord.ui.TextInput(
+        label="Descrição da tarefa",
+        style=discord.TextStyle.short,
+        placeholder="Ex: Minerar 64 diamantes no servidor",
+        max_length=100,
+        required=True
+    )
+    async def on_submit(self, interaction: discord.Interaction):
+        cfg = _cfg_tarefas_players()
+        uid = str(interaction.user.id)
+        lista = cfg.get(uid, [])
+        if not isinstance(lista, list):
+            lista = []
+        if len(lista) >= 5:
+            await interaction.response.send_message("❌ Você já atingiu o limite de 5 tarefas. Conclua ou limpe tarefas antigas!", ephemeral=True)
+            return
+        texto = self.tarefa_txt.value.strip()
+        if texto:
+            lista.append({"texto": texto, "concluida": False})
+            cfg[uid] = lista
+            _salvar_tarefas_players()
+            await interaction.response.send_message(f"✅ Tarefa adicionada: **{texto}**!", ephemeral=True)
+        else:
+            await interaction.response.send_message("❌ Texto inválido.", ephemeral=True)
+
+class ConcluirTarefaModal(discord.ui.Modal, title="✅ Concluir Tarefa"):
+    num_txt = discord.ui.TextInput(
+        label="Número da tarefa (1 a 5)",
+        style=discord.TextStyle.short,
+        placeholder="Ex: 1",
+        max_length=2,
+        required=True
+    )
+    async def on_submit(self, interaction: discord.Interaction):
+        cfg = _cfg_tarefas_players()
+        uid = str(interaction.user.id)
+        lista = cfg.get(uid, [])
+        if not isinstance(lista, list) or not lista:
+            await interaction.response.send_message("❌ Você não tem nenhuma tarefa pendente.", ephemeral=True)
+            return
+        try:
+            idx = int(self.num_txt.value.strip()) - 1
+            if 0 <= idx < len(lista):
+                item = lista[idx]
+                item["concluida"] = True
+                _salvar_tarefas_players()
+                await interaction.response.send_message(f"🎉 Tarefa #{idx+1} marcada como concluída: **{item['texto']}**!", ephemeral=True)
+            else:
+                await interaction.response.send_message(f"❌ Número inválido. Escolha de 1 a {len(lista)}.", ephemeral=True)
+        except ValueError:
+            await interaction.response.send_message("❌ Digite um número válido.", ephemeral=True)
+
+class PainelTarefasView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📌 Nova Tarefa", style=discord.ButtonStyle.primary, custom_id="painel_tarefas_add")
+    async def btn_add(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdicionarTarefaModal())
+
+    @discord.ui.button(label="✅ Concluir", style=discord.ButtonStyle.success, custom_id="painel_tarefas_concluir")
+    async def btn_concluir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ConcluirTarefaModal())
+
+    @discord.ui.button(label="📋 Ver Tarefas", style=discord.ButtonStyle.secondary, custom_id="painel_tarefas_ver")
+    async def btn_ver(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_tarefas_players()
+        uid = str(interaction.user.id)
+        lista = cfg.get(uid, [])
+        if not isinstance(lista, list) or not lista:
+            await interaction.response.send_message("📋 Você não possui nenhuma tarefa salva no momento.", ephemeral=True)
+            return
+        linhas = []
+        for i, item in enumerate(lista, 1):
+            st = "✅" if item.get("concluida") else "⏳"
+            linhas.append(f"{st} **#{i}**: {item.get('texto', '')}")
+        embed = discord.Embed(title=f"📋 Lista de Tarefas — {interaction.user.display_name}", description="\n".join(linhas), color=discord.Color.blue())
+        embed.set_footer(text="Limite de 5 tarefas por jogador.")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="🧹 Limpar Tudo", style=discord.ButtonStyle.danger, custom_id="painel_tarefas_limpar")
+    async def btn_limpar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = _cfg_tarefas_players()
+        uid = str(interaction.user.id)
+        if uid in cfg:
+            cfg[uid] = []
+            _salvar_tarefas_players()
+            await interaction.response.send_message("🧹 Suas tarefas foram limpas com sucesso!", ephemeral=True)
+        else:
+            await interaction.response.send_message("Você não tem tarefas para limpar.", ephemeral=True)
+
+@bot.command(name="tarefas")
+async def tarefas_cmd(ctx):
+    """!tarefas — lista suas tarefas pessoais."""
+    cfg = _cfg_tarefas_players()
+    uid = str(ctx.author.id)
+    lista = cfg.get(uid, [])
+    if not isinstance(lista, list) or not lista:
+        await ctx.send(f"📋 {ctx.author.mention}, você não tem nenhuma tarefa na sua lista. Use `!tarefa <texto>` para adicionar ou `!painel_tarefas`!")
+        return
+    linhas = []
+    for i, item in enumerate(lista, 1):
+        st = "✅" if item.get("concluida") else "⏳"
+        linhas.append(f"{st} **#{i}**: {item.get('texto', '')}")
+    embed = discord.Embed(title=f"📋 Tarefas Pessoais — {ctx.author.display_name}", description="\n".join(linhas), color=discord.Color.blue())
+    embed.set_footer(text="Use !concluir_tarefa <num>, !limpar_tarefas ou !painel_tarefas")
+    await ctx.send(embed=embed)
+
+@bot.command(name="tarefa")
+async def tarefa_cmd(ctx, *, texto: str = ""):
+    """!tarefa <texto> — adiciona uma nova tarefa pessoal."""
+    texto = texto.strip()
+    if not texto:
+        await ctx.send("📌 Uso: `!tarefa <descrição da tarefa>` — ex: `!tarefa minerar 64 diamantes`")
+        return
+    cfg = _cfg_tarefas_players()
+    uid = str(ctx.author.id)
+    lista = cfg.get(uid, [])
+    if not isinstance(lista, list):
+        lista = []
+    if len(lista) >= 5:
+        await ctx.send("❌ Você atingiu o limite de 5 tarefas. Use `!concluir_tarefa <num>` ou `!limpar_tarefas` antes!")
+        return
+    lista.append({"texto": texto, "concluida": False})
+    cfg[uid] = lista
+    _salvar_tarefas_players()
+    await ctx.send(f"📌 {ctx.author.mention}, tarefa **#{len(lista)}** registrada: **{texto}** ✅")
+
+@bot.command(name="concluir_tarefa")
+async def concluir_tarefa_cmd(ctx, num: int = 0):
+    """!concluir_tarefa <num> — marca uma tarefa como concluída."""
+    if num <= 0:
+        await ctx.send("📌 Uso: `!concluir_tarefa <número>` — ex: `!concluir_tarefa 1`")
+        return
+    cfg = _cfg_tarefas_players()
+    uid = str(ctx.author.id)
+    lista = cfg.get(uid, [])
+    if not isinstance(lista, list) or not lista:
+        await ctx.send("📋 Você não possui nenhuma tarefa pendente.")
+        return
+    if 1 <= num <= len(lista):
+        item = lista[num - 1]
+        item["concluida"] = True
+        _salvar_tarefas_players()
+        await ctx.send(f"🎉 {ctx.author.mention}, tarefa **#{num}** marcada como concluída: **{item['texto']}**!")
+    else:
+        await ctx.send(f"❌ Número inválido. Escolha de 1 a {len(lista)}.")
+
+@bot.command(name="limpar_tarefas")
+async def limpar_tarefas_cmd(ctx):
+    """!limpar_tarefas — limpa todas as suas tarefas."""
+    cfg = _cfg_tarefas_players()
+    uid = str(ctx.author.id)
+    if uid in cfg and cfg[uid]:
+        cfg[uid] = []
+        _salvar_tarefas_players()
+        await ctx.send(f"🧹 {ctx.author.mention}, todas as suas tarefas foram limpas com sucesso!")
+    else:
+        await ctx.send("📋 Você não tem tarefas para limpar.")
+
+@bot.command(name="painel_tarefas")
+async def painel_tarefas_cmd(ctx):
+    """!painel_tarefas — exibe o painel interativo de tarefas com botões."""
+    embed = discord.Embed(
+        title="📋 Painel Interativo de Tarefas",
+        description="Gerencie suas tarefas pessoais no servidor diretamente pelos botões abaixo:\n\n"
+                    "📌 **Nova Tarefa**: Adicione uma nova tarefa (máx 5)\n"
+                    "✅ **Concluir**: Marque uma tarefa como concluída\n"
+                    "📋 **Ver Tarefas**: Veja sua lista atual\n"
+                    "🧹 **Limpar Tudo**: Apague todas as suas tarefas",
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text="Brasil Origins — Sistema de Tarefas Pessoais")
+    await ctx.send(embed=embed, view=PainelTarefasView())
+
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -10878,6 +11068,8 @@ async def on_ready():
         bot.add_view(PainelSetupView())
         bot.add_view(ConfigurarTicketView())
         bot.add_view(PainelFormularioView())
+
+        bot.add_view(PainelTarefasView())
         for _fid, _reg in list(_cfg_formularios()["registros"].items()):
             if _reg.get("status") == "pendente":
                 bot.add_view(DecisaoFormularioView(_fid))
@@ -11285,6 +11477,8 @@ WIKI_CATEGORIAS = [
         {"nome": "agendamentos", "uso": "!agendamentos", "desc": "Lista os agendamentos", "quem": "Staff", "slash": True},
         {"nome": "cancelar_agendamento", "uso": "!cancelar_agendamento <número>", "desc": "Cancela um agendamento pelo número", "quem": "Staff", "slash": True},
         {"nome": "afk", "uso": "!afk [motivo]", "desc": "Marca você como AFK", "quem": "Todo mundo", "slash": True},
+
+        {"nome": "tarefas", "uso": "!tarefas | !tarefa <texto> | !concluir_tarefa <n> | !limpar_tarefas | !painel_tarefas", "desc": "Sistema de tarefas pessoais: adicione até 5 tarefas, marque como concluídas ou gerencie pelo painel interativo", "quem": "Todo mundo", "slash": False},
         {"nome": "lembrete", "uso": "!lembrete <min> <texto>", "desc": "O bot te lembra de algo em alguns minutos", "quem": "Todo mundo", "slash": True},
         {"nome": "usarbot", "uso": "!usarbot <comando>", "desc": "Manda um comando de outro bot no chat", "quem": "Só o dono", "slash": False},
         {"nome": "sorteio", "uso": "!sorteio server|fora <minutos|termina às HH:MM> <prêmio>", "desc": "Sorteio com reação 🎉: server analisa o prêmio do Minecraft (raça Herobrine, item, VIP, cargo, coins) e entrega ou põe na fila com comando pro console; fora é prêmio externo com entrega manual; sem tipo pergunta nos botões; dá pra escolher a hora que termina no horário de Brasília (termina às 20:00 / termina amanhã 07:00 / termina 26/12 20:00 / terminar dia27 12:30; sem dia, se a hora já passou hoje vai pra amanhã); cargos que pode/não pode e só cargo acima de outro na hierarquia (ex: só cargo acima membros); falando normal só chamando o bot/Ultron (Ultron faz sorteio raça Herobrine terminar dia27 12:30 só cargo acima membros), raça conhecida já é server; persistente (sobrevive a restart)", "quem": "Staff", "slash": True},
@@ -18861,6 +19055,12 @@ async def on_message(message):
     await dar_xp(message.author)
 
     texto_baixo = message.content.strip().lower()
+
+
+    if texto_baixo in ("minhas tarefas", "ver minhas tarefas", "mostrar minhas tarefas", "minha lista de tarefas", "minhas tarefas pessoais"):
+        ctx = await bot.get_context(message)
+        await tarefas_cmd(ctx)
+        return
 
     # "Não faça X" / "nunca mais faça X" vira REGRA salva e vale sempre.
     # Só vale quando marcarem o bot ou quando a frase for uma ordem para ele.
