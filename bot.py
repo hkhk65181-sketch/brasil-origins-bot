@@ -698,6 +698,8 @@ def pode_administrar(member, acao):
     perms = member.guild_permissions
     if perms.administrator:
         return True
+    if acao == "apagar_canais_massa":
+        return member.id == globals().get("DONO_PESSOAL_ID", 813942802341560332)
     if acao == "tema_natalino":
         # Renomeia TODOS os chats: só dono/Administrador (já liberados
         # acima). Gerenciar Canais sozinho não basta.
@@ -869,6 +871,13 @@ _CORES_CARGO = (r"vermelh[oa]|azul(?:\s+claro|\s+escuro)?|verde(?:\s+claro|\s+es
                 r"amarel[oa]|rox[oa]|rosa(?:\s+claro|\s+escuro|\s+choque)?|laranja|"
                 r"pret[oa]|branc[oa]|cinza|dourad[oa]|marrom|bege|turquesa|ciano|"
                 r"magenta|violeta|lil[aá]s|#[0-9a-fA-F]{6}")
+
+
+class _MassaMatch:
+    def __init__(self, g1, g2):
+        self._g = (None, g1, g2)
+    def group(self, i=0):
+        return self._g[i]
 
 
 def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
@@ -1079,19 +1088,65 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     # novos ja nas categorias, sem renomear/mover os existentes — por
     # isso nao pede "confirma" (a trava e pra apagar/organizar o que ja
     # existe; criar nao apaga nada).
-    m = re.search(r"\b(?:cria|criar|crie|faz|fazer)\s+(?:o\s+)?(\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)\b(.*)$", texto, re.I)
-    if m and re.search(r"organiz|bonit|categoria|cada\s+parte|separad|arrumad", _normalizar_texto(m.group(2))):
-        qtd = int(m.group(1)) if m.group(1).isdigit() else 500
+    _norm_cria = _normalizar_texto(texto)
+    if re.search(r"\b(?:cria|criar|crie|faz|fazer)\b.*\b(?:maximos?|todos|chats?|canais)\b", _norm_cria) and re.search(
+            r"^(?:ultron\s+)?(?:nao|nunca|quem|como|por ?que|porque|quando)\b|"
+            r"\b(?:citei|mencionei|falei de|ele falou|ela falou|nao era pra|sem querer)\b", _norm_cria):
+        return {"acao": "nenhuma", "nome": ""}
+    m = re.search(
+        r"\b(?:cria|criar|crie|faz|fazer|gera|gerar)\s+(?:o\s+|a\s+)?"
+        r"(\d+|maximos?|máximos?|todos|tudo)\s*(?:poss[ií]vel\s+)?"
+        r"(?:de\s+)?(?:chats?|canais)?\b(.*)$", texto, re.I)
+    if not m:
+        _m2 = re.search(
+            r"\b(?:cria|criar|crie|faz|fazer|gera|gerar)\s+(?:os\s+)?"
+            r"(?:chats?|canais)\s+(?:no\s+|ao\s+|o\s+)?"
+            r"(maximos?|máximos?|todos)\b(.*)$", texto, re.I)
+        if _m2:
+            m = _MassaMatch(_m2.group(1), _m2.group(2))
+    if m and re.search(r"organiz|bonit|categoria|cada\s+parte|separad|arrumad",
+                       _normalizar_texto(m.group(2) or "")):
+        qtd = int(m.group(1)) if str(m.group(1)).isdigit() else 500
         return {"acao": "criar_canais_organizado", "quantidade": qtd, "nome": ""}
     if re.search(r"(customiza|organiza).*(chat|canal)|categoria pra cada", texto, re.I):
         return {"acao": "organizar_chats", "nome": ""}
-    m = re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+?))?(?:\s+confirm\w*)?$", texto, re.I)
+    # Frase real 2026-12-27: "Ultron apaga todos chats só deixa esse
+    # confirmar" — antes só casava "menos esse" e caía na IA.
+    _norm_massa = _normalizar_texto(texto)
+    if re.search(r"\b(?:apaga|apagar|exclui|excluir|deleta|deletar)\b.*\b(?:todos|chats?|canais)\b", _norm_massa) and re.search(
+            r"^(?:ultron\s+)?(?:nao|nunca|quem|como|por ?que|porque|quando)\b|"
+            r"\b(?:citei|mencionei|falei de|falaram de|ele falou|ela falou|"
+            r"nao era pra|sem querer|como faz|como apaga)\b", _norm_massa):
+        return {"acao": "nenhuma", "nome": ""}
+    _verbos_apagar = r"(?:apaga|apagar|exclui|excluir|deleta|deletar|remove|remover|tira|tirar)"
+    _confirm_fim = r"(?:\s+(?:confirm\w*|agora|ai|aí|por favor|pfv))*$"
+    m = re.search(
+        r"\b" + _verbos_apagar + r"\s+(?:todos\s+(?:os\s+)?|tudo\s+)?"
+        r"(\d+)?\s*(?:chats?|canais)?\s*"
+        r"(?:s[oó]\s+(?:deixa|mant[eé]m|fica)|deixa\s+s[oó]|menos|exceto|fora)\s+"
+        r"(?:o\s+|a\s+)?(?:chat\s+|canal\s+)?(.+?)" + _confirm_fim,
+        texto, re.I)
+    if m and ("todos" in _norm_massa or "tudo" in _norm_massa
+              or "chat" in _norm_massa or "canal" in _norm_massa):
+        return {"acao": "apagar_canais_massa",
+                "quantidade": int(m.group(1) or 0),
+                "nome": limpa(m.group(2) or ""), "so_esse": True}
+    m = re.search(
+        r"\b(?:s[oó]\s+deixa|deixa\s+s[oó])\s+(?:o\s+|a\s+)?"
+        r"(?:chat\s+|canal\s+)?(esse|este|aqui|esse aqui|esse chat|esse canal|\S+)"
+        r"\s*,?\s*(?:e\s+)?" + _verbos_apagar +
+        r"\s+(?:todos\s+(?:os\s+)?)?(?:chats?|canais)" + _confirm_fim,
+        texto, re.I)
+    if m:
+        return {"acao": "apagar_canais_massa", "quantidade": 0,
+                "nome": limpa(m.group(1)), "so_esse": True}
+    m = re.search(r"\b" + _verbos_apagar + r"\s+(?:todos\s+(?:os\s+)?)?(\d+)?\s*(?:chats?|canais)(?:\s+menos\s+(?:o\s+)?(?:chat\s+)?(.+?))?" + _confirm_fim, texto, re.I)
     if m:
         return {"acao": "apagar_canais_massa", "quantidade": int(m.group(1) or 0), "nome": limpa(m.group(2) or "")}
-    m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+?)(?:\s+confirm\w*)?$", texto, re.I)
+    m = re.search(r"\bdeixa\s+s[oó]\s+(?:o\s+)?(?:chat|canal)\s+(.+?)" + _confirm_fim, texto, re.I)
     if m:
-        return {"acao": "apagar_canais_massa", "quantidade": 0, "nome": limpa(m.group(1))}
-    m = re.search(r"\b(?:cria|criar|crie|faz|fazer)\s+(?:o\s+)?(\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)(?:\s+(?:chamados?|de nome)\s+(\S+))?(?:\s+(?:ai|aí|por favor|pfv|pra mim))?$", texto, re.I)
+        return {"acao": "apagar_canais_massa", "quantidade": 0, "nome": limpa(m.group(1)), "so_esse": True}
+    m = re.search(r"\b(?:cria|criar|crie|faz|fazer|gera|gerar)\s+(?:o\s+|a\s+)?(\d+|maximos?|máximos?|todos|tudo)\s*(?:poss[ií]vel\s+)?(?:de\s+)?(?:chats?|canais)?(?:\s+(?:chamados?|de nome)\s+(\S+))?(?:\s+(?:ai|aí|por favor|pfv|pra mim|confirm\w*))*$", texto, re.I)
     if m:
         # "máximos/todos" = encher até o teto do Discord (500); o executor
         # já corta pro espaço livre. int("máximos") derrubava o bot.
@@ -2536,7 +2591,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             qual = m_num.group(1)
         return await _restaurar_backup(guild, qual)
     eh_criacao_massa = bool(re.search(
-        r"\b(?:cria|criar|crie|faz|fazer)\s+(?:o\s+)?(?:\d+|maximos?|máximos?|todos)\s+(?:de\s+)?(?:chats?|canais)\b",
+        r"\b(?:cria|criar|crie|faz|fazer|gera|gerar)\b.*\b(?:maximos?|máximos?|todos|chats?|canais)\b",
         texto_baixo))
     quer_todos = (not eh_criacao_massa and "todos" in texto_baixo and any(p in texto_baixo for p in ("chat", "canal", "canais"))
                   and any(p in texto_baixo for p in ("nome", "bonito", "bonitos", "refaz", "renomeia", "muda", "arruma", "organiza", "embelez")))
@@ -2556,7 +2611,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         return await _embelezar_todos_canais(guild, autor, estilo)
     if not any(p in texto_baixo for p in PALAVRAS_ADMIN):
         return None
-    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick", "servidor", "server", "canais", "chats", "inspir", "estrutura", "foto")):
+    if not any(p in texto_baixo for p in ("canal", "cargo", "chat", "nome", "categoria", "tópico", "topico", "slowmode", "modo lento", "nick", "servidor", "server", "canais", "chats", "inspir", "estrutura", "foto", "maximo", "máximo", "organizado", "organizados")):
         return None
     pedido = _interpretar_pedido_admin_local(pergunta, canal_atual)
     _veio_local = pedido is not None
@@ -2569,15 +2624,22 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             and not _tem_verbo_cargo(pergunta):
         return None
     if not pode_administrar(autor, acao):
+        if acao == "apagar_canais_massa":
+            return "Apagar chats em massa é só dono/Administrador 🙂 Não apaguei nada."
         return ("Você não tem permissão para isso 🙂 Só quem tem cargo de "
                 "Administrador (ou Gerenciar Servidor/Canais/Cargos) pode pedir "
                 "para eu mexer em canais e cargos. Quem tem Gerenciar Canais mexe em canal; quem tem Gerenciar Cargos mexe em cargo.")
     # Apagar/organizar em massa nao tem volta: exige "confirma" no fim da frase.
-    if acao in ("apagar_canais_massa", "organizar_chats", "copiar_servidor") and "confirm" not in texto_baixo:
-        if acao == "apagar_canais_massa":
-            return ("⚠️ Isso apaga chats de verdade e não tem volta. "
-                    "Se é isso mesmo, manda a mesma frase com **confirma** no fim. "
-                    "Ex: `apaga todos os chats menos o geral confirma`")
+    _confirmou_fim = bool(re.search(
+        r"\bconfirm(?:a|ar)\b(?:\s+(?:ai|aí|agora|por favor|pfv))*[.!?]*$",
+        _normalizar_texto(pergunta))) and not re.search(
+        r"\b(?:sem|nao|nunca)\s+confirm", _normalizar_texto(pergunta))
+    if acao == "apagar_canais_massa" and not _confirmou_fim:
+        return ("⚠️ Isso apaga chats de verdade e não tem volta. "
+                "Se é isso mesmo, manda a mesma frase com **confirma** ou "
+                "**confirmar** no fim. "
+                "Ex: `Ultron apaga todos chats só deixa esse confirmar`")
+    if acao in ("organizar_chats", "copiar_servidor") and "confirm" not in texto_baixo:
         return ("⚠️ Isso renomeia e move TODOS os chats pras categorias. "
                 "Se é isso mesmo, manda a mesma frase com **confirma** no fim.")
     nome = (pedido.get("nome") or "").strip()
@@ -2989,45 +3051,111 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         if acao == "apagar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
             manter = None
-            if nome and _normalizar_texto(nome) in ("esse", "esse chat", "esse canal", "aqui", "esse aqui"):
+            if nome and _normalizar_texto(nome) in ("esse", "esse chat", "esse canal", "aqui", "esse aqui", "este", "este chat", "este canal"):
                 manter = canal_atual
                 nome = ""
             if nome:
                 manter = canal_do_pedido()
                 if manter is None:
                     chave = _chave_nome_discord(nome)
-                    cands = [c for c in guild.text_channels if chave and chave in _chave_nome_discord(c.name)]
+                    cands = [c for c in guild.channels if chave and chave in _chave_nome_discord(c.name)]
                     manter = cands[0] if len(cands) == 1 else None
                 if manter is None:
                     return f"Não achei o chat {nome} pra deixar. Não apaguei nada."
-            protegidos = {CANAL_MEMORIA_NOME, "backup-do-bot"}
-            alvos = [c for c in guild.channels if c.name not in protegidos and (manter is None or c.id != manter.id) and not c.name.startswith("ticket-")]
+            if pedido.get("so_esse") and manter is None:
+                return "Não achei o chat pra deixar. Não apaguei nada."
+            meu = getattr(guild, "me", None)
+            perms_bot = getattr(meu, "guild_permissions", None)
+            if perms_bot is not None and not (getattr(perms_bot, "administrator", False)
+                                              or getattr(perms_bot, "manage_channels", False)):
+                return ("⚠️ Não apaguei nada: nesse servidor eu não tenho "
+                        "**Administrador** nem **Gerenciar canais**. Liga um dos "
+                        "dois no meu cargo e manda a mesma frase de novo.")
+            eh_bosmp = guild.id == globals().get("GUILD_OFICIAL_ID", 1532107539280564335)
+            proteger = eh_bosmp or not pedido.get("so_esse")
+            def _protegido(c):
+                if not proteger:
+                    return False
+                chave = _chave_nome_discord(c.name)
+                return (chave in ("memoria-do-bot", "backup-do-bot")
+                        or chave.endswith("-memoria-do-bot")
+                        or chave.endswith("-backup-do-bot")
+                        or chave.startswith("ticket-")
+                        or c.name.startswith("🎫"))
+            mantidos = [c for c in guild.channels
+                        if (manter is not None and c.id == manter.id) or _protegido(c)]
+            alvos = [c for c in guild.channels if c not in mantidos]
+            alvos.sort(key=lambda c: (isinstance(c, discord.CategoryChannel),
+                                      getattr(c, "position", 0), c.id))
             if qtd:
                 alvos = alvos[:qtd]
             if not alvos:
                 return "Não tem chat pra apagar."
             async def _apagar_massa():
-                feitos = 0
+                feitos = falhas = 0
                 for c in alvos:
                     try:
                         await c.delete(reason=f"Apagar em massa pedido por {autor}")
                         feitos += 1
                     except Exception:
-                        pass
+                        falhas += 1
                     if feitos and feitos % 25 == 0 and canal_atual is not None and canal_atual.id != c.id:
                         try: await canal_atual.send(f"Apagando chats... {feitos}/{len(alvos)} ⏳")
                         except Exception: pass
                 if canal_atual is not None and canal_atual not in alvos:
-                    try: await canal_atual.send(f"✅ Apaguei {feitos} chat(s)." + (f" Deixei o {manter.mention}." if manter else ""))
+                    try:
+                        msg = f"✅ Apaguei {feitos} chat(s)/categoria(s)."
+                        if falhas:
+                            msg += f" {falhas} falharam (permissão do bot ou limite do Discord)."
+                        if manter:
+                            msg += f" Deixei o {manter.mention}."
+                        extras = [c.name for c in mantidos
+                                  if manter is None or c.id != manter.id]
+                        if extras:
+                            msg += " Protegidos que ficaram: " + ", ".join(
+                                f"#{n}" for n in extras[:10]) + "."
+                        await canal_atual.send(msg)
                     except Exception: pass
             _registrar_acao(guild.id, _apagar_massa())
-            return f"Apagando {len(alvos)} chat(s)..." + (f" Vou deixar o {manter.mention}." if manter else "") + " ⏳"
+            msg = f"Apagando {len(alvos)} chat(s)/categoria(s)..."
+            if manter:
+                msg += f" Vou deixar o {manter.mention}."
+            extras = [c.name for c in mantidos if manter is None or c.id != manter.id]
+            if extras:
+                msg += " Protegidos ficam: " + ", ".join(f"#{n}" for n in extras[:10]) + "."
+            return msg + " ⏳ (fala 'para' pra cancelar)"
+        async def _criar_canal_retry(fabrica):
+            ultimo = None
+            for tentativa in range(4):
+                try:
+                    return await fabrica()
+                except Exception as erro:
+                    ultimo = erro
+                    if isinstance(erro, discord.Forbidden):
+                        raise
+                    status = getattr(erro, "status", None)
+                    if status not in (429, 500, 502, 503, 504) and tentativa >= 1:
+                        raise
+                    espera = min(float(getattr(erro, "retry_after", 0) or 0) or (2 ** tentativa), 15)
+                    await asyncio.sleep(espera)
+            raise ultimo
+        def _bot_sem_gerenciar_canais():
+            meu = getattr(guild, "me", None)
+            perms = getattr(meu, "guild_permissions", None)
+            return perms is not None and not (
+                getattr(perms, "administrator", False)
+                or getattr(perms, "manage_channels", False))
         if acao == "criar_canais_organizado":
             # "cria maximos de chats e deixa tudo organizado e bonito com
             # cada parte diferente": cria chats NOVOS ja dentro de
             # categorias diferentes, nome bonito com emoji. Nao apaga nem
             # renomeia o que ja existe, entao nao pede "confirma".
             qtd = int(pedido.get("quantidade") or 0)
+            if _bot_sem_gerenciar_canais():
+                return ("⚠️ Não criei nada: nesse servidor eu não tenho "
+                        "**Administrador** nem **Gerenciar canais**. Liga um dos "
+                        "dois no meu cargo (Configurações do servidor > Cargos > "
+                        "Brasil Origins) e manda a mesma frase de novo.")
             livres = 500 - len(guild.channels)
             if livres <= 0:
                 return f"O Discord limita o servidor a 500 canais no total e esse já tem {len(guild.channels)}. Não dá pra criar mais sem apagar."
@@ -3070,8 +3198,14 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                                 if len(guild.channels) >= 500:
                                     break
                                 try:
-                                    cat = await guild.create_category(nome_cat, reason=f"Chats organizados pedidos por {autor}")
+                                    cat = await _criar_canal_retry(
+                                        lambda nc=nome_cat: guild.create_category(
+                                            nc, reason=f"Chats organizados pedidos por {autor}"))
                                     existentes.add(nome_cat)
+                                except discord.Forbidden:
+                                    falhas_seguidas = 99
+                                    cat = None
+                                    break
                                 except Exception:
                                     cat = None
                                     break
@@ -3095,10 +3229,16 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                         n += 1
                     contador_base[base] = n
                     try:
-                        await guild.create_text_channel(nome_c[:100], category=cat, reason=f"Chats organizados pedidos por {autor}")
+                        await _criar_canal_retry(
+                            lambda nc=nome_c, ct=cat: guild.create_text_channel(
+                                nc[:100], category=ct,
+                                reason=f"Chats organizados pedidos por {autor}"))
                         existentes.add(nome_c)
                         feitos += 1
                         falhas_seguidas = 0
+                    except discord.Forbidden:
+                        falhas_seguidas = 99
+                        break
                     except Exception:
                         falhas_seguidas += 1
                         if falhas_seguidas >= 5:
@@ -3110,8 +3250,10 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     partes = [f"✅ Criei {feitos} chat(s) organizados e bonitos, cada parte numa categoria diferente (anúncios, comunidade, jogos, mídia, suporte, economia, Brasil Origins, clãs, bots e calls)."]
                     if qtd > feitos:
                         partes.append(f"Você pediu {qtd}, mas o Discord limita o servidor a 500 canais no total contando categorias (esse ficou com {len(guild.channels)}).")
-                    if falhas_seguidas >= 5:
-                        partes.append("Parei porque o Discord começou a recusar (permissão do bot ou limite de criação). Confere se meu cargo tem Administrador/Gerenciar canais.")
+                    if falhas_seguidas >= 99:
+                        partes.append("Parei: o Discord recusou por permissão — meu cargo precisa de Administrador ou Gerenciar canais nesse servidor.")
+                    elif falhas_seguidas >= 5:
+                        partes.append("Parei porque o Discord começou a recusar mesmo com retry (limite de criação/rate limit). Espera um pouco e manda de novo que continuo de onde parou.")
                     partes.append("Não apaguei nem renomeei nenhum chat que já existia.")
                     try: await canal_atual.send(" ".join(partes))
                     except Exception: pass
@@ -3123,6 +3265,10 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         if acao == "criar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
             base = (nome or "chat").lower().replace(" ", "-")[:80]
+            if _bot_sem_gerenciar_canais():
+                return ("⚠️ Não criei nada: nesse servidor eu não tenho "
+                        "**Administrador** nem **Gerenciar canais**. Liga um dos "
+                        "dois no meu cargo e manda a mesma frase de novo.")
             limite = 500 - len(guild.channels)
             criar = min(qtd, max(limite, 0))
             if criar <= 0:
@@ -3136,7 +3282,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     if nome_c in existentes:
                         continue
                     try:
-                        await guild.create_text_channel(nome_c, reason=f"Criação em massa pedida por {autor}")
+                        await _criar_canal_retry(
+                            lambda nc=nome_c: guild.create_text_channel(
+                                nc, reason=f"Criação em massa pedida por {autor}"))
                         feitos += 1
                     except Exception:
                         break
