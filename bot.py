@@ -720,17 +720,77 @@ def _chave_nome_discord(nome):
     return re.sub(r"[^a-z0-9]+", "-", _normalizar_texto(nome or "")).strip("-")
 
 
-def _achar_canal(guild, nome):
+def _tipo_canal(canal):
+    """Tipo normalizado (vale p/ discord.py e stubs de teste)."""
+    tipo = str(getattr(canal, "type", "") or "").lower()
+    if tipo in ("text", "voice", "category", "forum", "stage", "news"):
+        return tipo
+    nome_classe = type(canal).__name__.lower()
+    for chave in ("category", "voice", "stage", "forum", "text"):
+        if chave in nome_classe:
+            return chave
+    return tipo or "text"
+
+
+def _chave_canal_idempotente(nome, tipo, categoria_nome=None):
+    return (_chave_nome_discord(nome), tipo or "text",
+            _chave_nome_discord(categoria_nome or ""))
+
+
+def _achar_canal_exato(guild, nome, tipo=None, categoria=None):
+    """Nome+tipo+categoria exatos; duplicado existente reaproveita o 1º
+    (retornar None com 2+ fazia criar o 3º, 4º... em rerun)."""
     chave = _chave_nome_discord((nome or "").strip().lstrip("#"))
-    achados = [c for c in guild.text_channels + guild.voice_channels
-               if _chave_nome_discord(c.name) == chave]
-    return achados[0] if len(achados) == 1 else None
+    cat_chave = (_chave_nome_discord(categoria.name)
+                 if categoria is not None else None)
+    achados = []
+    for c in getattr(guild, "channels", []) or []:
+        if _tipo_canal(c) == "category":
+            continue
+        if _chave_nome_discord(c.name) != chave:
+            continue
+        if tipo and _tipo_canal(c) != tipo:
+            continue
+        if cat_chave is not None:
+            cat_c = getattr(c, "category", None)
+            if _chave_nome_discord(getattr(cat_c, "name", "") or "") != cat_chave:
+                continue
+        achados.append(c)
+    achados.sort(key=lambda c: (getattr(c, "position", 0) or 0,
+                                getattr(c, "id", 0) or 0))
+    return achados[0] if achados else None
+
+
+def _achar_canal(guild, nome):
+    return _achar_canal_exato(guild, nome)
 
 
 def _achar_categoria(guild, nome):
     chave = _chave_nome_discord(nome)
     achados = [c for c in guild.categories if _chave_nome_discord(c.name) == chave]
-    return achados[0] if len(achados) == 1 else None
+    achados.sort(key=lambda c: (getattr(c, "position", 0) or 0,
+                                getattr(c, "id", 0) or 0))
+    return achados[0] if achados else None
+
+
+def _achar_cargo_copia(guild, nome):
+    """Dedupe de cópia: 1º cargo com nome normalizado igual (duplicado
+    existente não gera outro). Não usar pra dar cargo: lá ambiguidade
+    continua bloqueando via _achar_cargo/_resolver_cargo_estrito."""
+    chave = _chave_nome_discord(nome)
+    achados = [c for c in getattr(guild, "roles", []) or []
+               if chave and _chave_nome_discord(c.name) == chave]
+    achados.sort(key=lambda c: (getattr(c, "position", 0) or 0,
+                                getattr(c, "id", 0) or 0))
+    return achados[0] if achados else None
+
+
+def _nome_parece_voz(nome):
+    bruto = str(nome or "")
+    if any(e in bruto for e in ("🔊", "🎙️", "🎧", "📞", "🔈")):
+        return True
+    chave = _chave_nome_discord(bruto)
+    return bool(re.search(r"(^|-)(voz|call|calls|lobby|audio|palco)(-|$)", chave))
 
 
 def _achar_cargo(guild, nome):
@@ -2033,52 +2093,45 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
         canais = [(emoji, base, bool(dados.get("voz"))) for emoji, base in dados["canais"]]
         plano.append((tema, nome_cat, canais))
     total_chats = sum(len(c) for _t, _n, c in plano)
-    if quantidade and quantidade > total_chats:
-        # Pediu mais chats: repete os temas com variantes numeradas.
-        rodada = 2
-        while total_chats < quantidade and rodada <= 20:
-            for tema, nome_cat, canais in list(plano):
-                if total_chats >= quantidade:
-                    break
-                plano.append((tema, f"{nome_cat} {rodada}",
-                              [(e, f"{b}-{rodada}", v) for e, b, v in canais]))
-                total_chats += len(canais)
-            rodada += 1
+    # Pediu mais: NÃO repete tema/base em ciclo (anuncios-2, -3... e
+    # categoria repetida). Extras entram depois com nome sequencial
+    # único chat-001/call-001 nas mesmas categorias (máx. 50 cada).
     if quantidade:
-        total_chats = min(total_chats, quantidade)
+        total_chats = quantidade
     chaves_referencia = {_chave_nome_discord(n) for n in (nomes_referencia or []) if n}
     async def _inspirar():
         feitos_cat = feitos_chats = feitos_cargos = pulados = falhas = 0
-        existentes = {_chave_nome_discord(c.name) for c in guild.channels}
+        existentes = {_chave_canal_idempotente(
+            c.name, _tipo_canal(c),
+            getattr(getattr(c, "category", None), "name", None))
+            for c in guild.channels if _tipo_canal(c) != "category"}
+        categorias_prontas = []
         try:
             for tema, nome_cat, canais in plano:
-                if feitos_chats >= total_chats or len(guild.channels) >= 500:
+                if len(guild.channels) >= 500:
                     break
                 cat = _achar_categoria(guild, nome_cat)
                 if cat is None:
                     try:
                         cat = await guild.create_category(nome_cat[:100], reason=f"Estrutura inspirada pedida por {autor}")
                         feitos_cat += 1
-                        existentes.add(_chave_nome_discord(nome_cat))
                     except Exception:
                         falhas += 1
                         continue
+                categorias_prontas.append((tema, cat, bool(canais and canais[0][2])))
                 for emoji, base, eh_voz in canais:
                     if feitos_chats >= total_chats or len(guild.channels) >= 500:
                         break
                     if len(getattr(cat, "channels", []) or []) >= 50:
                         break
                     nome_c = f"{emoji}┃{base}"
-                    # Ja existe aqui: pula (idempotente, nao duplica).
-                    if _chave_nome_discord(nome_c) in existentes:
-                        pulados += 1
-                        continue
-                    # Nunca nome exato da referencia: varia o nome.
-                    tentativas = 0
-                    while _chave_nome_discord(nome_c) in chaves_referencia and tentativas < 5:
-                        tentativas += 1
-                        nome_c = f"{emoji}┃{base}-{'hub' if tentativas == 1 else tentativas}"
-                    if _chave_nome_discord(nome_c) in existentes:
+                    tipo_c = "voice" if eh_voz else "text"
+                    # Nunca nome exato da referencia: varia 1 vez.
+                    if _chave_nome_discord(nome_c) in chaves_referencia:
+                        nome_c = f"{emoji}┃{base}-hub"
+                    chave_c = _chave_canal_idempotente(nome_c, tipo_c, cat.name)
+                    # Nome+tipo+categoria já existe: pula (rerun idempotente).
+                    if chave_c in existentes:
                         pulados += 1
                         continue
                     try:
@@ -2086,18 +2139,52 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
                             await guild.create_voice_channel(nome_c[:100], category=cat, reason=f"Estrutura inspirada pedida por {autor}")
                         else:
                             await guild.create_text_channel(nome_c[:100], category=cat, reason=f"Estrutura inspirada pedida por {autor}")
-                        existentes.add(_chave_nome_discord(nome_c))
+                        existentes.add(chave_c)
                         feitos_chats += 1
                     except Exception:
                         falhas += 1
                     if feitos_chats and feitos_chats % 10 == 0 and canal_atual is not None:
                         try: await canal_atual.send(f"Criando estrutura inspirada... {feitos_chats}/{total_chats} chats ⏳")
                         except Exception: pass
+            # Extras até a quantidade: sequencial único, sem ciclar bases.
+            seq_extra = 0
+            idx_cat = 0
+            while feitos_chats < total_chats and len(guild.channels) < 500 and categorias_prontas:
+                tema, cat, eh_voz = categorias_prontas[idx_cat % len(categorias_prontas)]
+                idx_cat += 1
+                if idx_cat > total_chats * 3 + 500:
+                    break
+                if len(getattr(cat, "channels", []) or []) >= 50:
+                    if all(len(getattr(c, "channels", []) or []) >= 50
+                           for _t, c, _v in categorias_prontas):
+                        break
+                    continue
+                seq_extra += 1
+                nome_c = (f"🔊┃call-{seq_extra:03d}" if eh_voz
+                          else f"💬┃chat-{seq_extra:03d}")
+                tipo_c = "voice" if eh_voz else "text"
+                chave_c = _chave_canal_idempotente(nome_c, tipo_c, cat.name)
+                if chave_c in existentes or _chave_nome_discord(nome_c) in chaves_referencia:
+                    pulados += 1
+                    continue
+                try:
+                    if eh_voz:
+                        await guild.create_voice_channel(nome_c, category=cat, reason=f"Estrutura inspirada pedida por {autor}")
+                    else:
+                        await guild.create_text_channel(nome_c, category=cat, reason=f"Estrutura inspirada pedida por {autor}")
+                    existentes.add(chave_c)
+                    feitos_chats += 1
+                except Exception:
+                    falhas += 1
+                    break
+            cargos_vistos = set()
             for tema in temas:
                 for nome_cargo, cor in _TEMAS_INSPIRACAO[tema]["cargos"]:
-                    if _achar_cargo(guild, nome_cargo):
+                    chave_cargo = _chave_nome_discord(nome_cargo)
+                    if chave_cargo in cargos_vistos or _achar_cargo_copia(guild, nome_cargo):
                         pulados += 1
                         continue
+                    cargos_vistos.add(chave_cargo)
                     try:
                         await guild.create_role(name=nome_cargo[:100], colour=discord.Colour(cor),
                                                 hoist=True, mentionable=True,
@@ -2939,9 +3026,17 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             # (ex.: teste com 480 chats criados) a copia criava so os cargos,
             # pulava categorias/chats em silencio e anunciava sucesso.
             faltam_cat = [c for c in origem.categories if not _achar_categoria(guild, c.name)]
-            faltam_canais = [c for c in origem.channels
-                             if not isinstance(c, discord.CategoryChannel)
-                             and not _achar_canal(guild, c.name)]
+            faltam_canais = []
+            for c in origem.channels:
+                if isinstance(c, discord.CategoryChannel):
+                    continue
+                cat_destino = (_achar_categoria(guild, c.category.name)
+                               if getattr(c, "category", None) else None)
+                if getattr(c, "category", None) and cat_destino is None:
+                    faltam_canais.append(c)
+                elif not _achar_canal_exato(guild, c.name, _tipo_canal(c),
+                                            cat_destino):
+                    faltam_canais.append(c)
             livres = 500 - len(guild.channels)
             precisa = len(faltam_cat) + len(faltam_canais)
             if precisa > livres:
@@ -2964,34 +3059,53 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             async def _copiar():
                 feitos_cargos = feitos_canais = falhas = 0
                 mapa_cargos = {}
+                cargos_por_nome = {}
                 for cargo in sorted(origem.roles, key=lambda r: r.position):
                     if cargo.is_default() or cargo.managed:
                         continue
-                    existente = _achar_cargo(guild, cargo.name)
+                    chave_cargo = _chave_nome_discord(cargo.name)
+                    existente = (cargos_por_nome.get(chave_cargo)
+                                 or _achar_cargo_copia(guild, cargo.name))
                     if existente:
                         mapa_cargos[cargo.id] = existente
+                        cargos_por_nome[chave_cargo] = existente
                         continue
                     try:
                         novo = await guild.create_role(name=cargo.name, colour=cargo.colour, hoist=cargo.hoist, mentionable=cargo.mentionable, permissions=cargo.permissions, reason=f"Cópia de {origem.name} pedida por {autor}")
-                        mapa_cargos[cargo.id] = novo; feitos_cargos += 1
+                        mapa_cargos[cargo.id] = novo
+                        cargos_por_nome[chave_cargo] = novo
+                        feitos_cargos += 1
                     except Exception: falhas += 1
                 mapa_cat = {}
+                cats_por_nome = {}
                 for cat in origem.categories:
-                    existente = _achar_categoria(guild, cat.name)
+                    chave_cat = _chave_nome_discord(cat.name)
+                    existente = cats_por_nome.get(chave_cat) or _achar_categoria(guild, cat.name)
                     if existente:
-                        mapa_cat[cat.id] = existente; continue
+                        mapa_cat[cat.id] = existente
+                        cats_por_nome[chave_cat] = existente
+                        continue
                     if len(guild.channels) >= 500: break
                     try:
                         mapa_cat[cat.id] = await guild.create_category(cat.name, overwrites=_overwrites(cat, mapa_cargos), reason=f"Cópia pedida por {autor}")
+                        cats_por_nome[chave_cat] = mapa_cat[cat.id]
                     except Exception: falhas += 1
+                canais_vistos = set()
                 for canal in origem.channels:
                     if isinstance(canal, discord.CategoryChannel):
                         continue
-                    if _achar_canal(guild, canal.name):
+                    cat = mapa_cat.get(canal.category_id) if canal.category_id else None
+                    chave_canal = _chave_canal_idempotente(
+                        canal.name, _tipo_canal(canal),
+                        cat.name if cat is not None else None)
+                    if chave_canal in canais_vistos:
+                        continue
+                    canais_vistos.add(chave_canal)
+                    if _achar_canal_exato(guild, canal.name,
+                                          _tipo_canal(canal), cat):
                         continue
                     if len(guild.channels) >= 500:
                         break
-                    cat = mapa_cat.get(canal.category_id) if canal.category_id else None
                     try:
                         ow = _overwrites(canal, mapa_cargos)
                         if isinstance(canal, discord.VoiceChannel):
@@ -3023,28 +3137,62 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                       ("📷┃MÍDIA", ["📷┃mídia","🎨┃artes","🎥┃vídeos","😂┃memes","🎵┃música"]),
                       ("☎️┃SUPORTE", ["☎️┃atendimento","🎫┃tickets","❓┃dúvidas","📋┃regras","🛡️┃staff"])]
             async def _organizar():
+                # Organizar NÃO renomeia em ciclo (anúncios, anúncios-2...
+                # repetindo base): mantém nome de cada canal, só move pra
+                # categoria do tema; voz vai pra CALLS como voz. Nome
+                # duplicado de verdade ganha sufixo sequencial único 1 vez.
                 feitos = 0
-                canais = [c for c in guild.text_channels if c.name not in {CANAL_MEMORIA_NOME,"backup-do-bot"}]
-                idx = 0
-                for nome_cat, nomes in secoes:
+                canais = [c for c in guild.channels
+                          if _tipo_canal(c) != "category"
+                          and c.name not in {CANAL_MEMORIA_NOME, "backup-do-bot"}]
+                cats = {}
+                for nome_cat, _nomes in secoes + [("🎙️┃CALLS", [])]:
                     cat = _achar_categoria(guild, nome_cat)
-                    if cat is None:
+                    if cat is None and len(guild.channels) < 500:
                         try: cat = await guild.create_category(nome_cat, reason=f"Organizar pedido por {autor}")
                         except Exception: cat = None
-                    for base_nome in nomes:
-                        for num in range(1, 21):
-                            if idx >= len(canais): break
-                            canal = canais[idx]; idx += 1
-                            novo = base_nome if num == 1 else f"{base_nome}-{num}"
-                            try:
-                                await canal.edit(name=novo[:100], category=cat, reason=f"Organizar pedido por {autor}")
-                                feitos += 1
-                            except Exception: pass
-                            if feitos and feitos % 25 == 0 and canal_atual is not None:
-                                try: await canal_atual.send(f"Organizando chats... {feitos}/{len(canais)} ⏳")
-                                except Exception: pass
+                    cats[nome_cat] = cat
+                vistos = set()
+                seq_dup = 0
+                for canal in canais:
+                    chave = _chave_nome_discord(canal.name)
+                    novo_nome = canal.name
+                    if chave in vistos:
+                        while True:
+                            seq_dup += 1
+                            candidato = f"{canal.name}-{seq_dup}"[:100]
+                            if _chave_nome_discord(candidato) not in vistos:
+                                novo_nome = candidato
+                                break
+                    vistos.add(_chave_nome_discord(novo_nome))
+                    if _tipo_canal(canal) in ("voice", "stage"):
+                        cat = cats.get("🎙️┃CALLS")
+                    else:
+                        cat = cats.get("💬┃COMUNIDADE")
+                        for nome_cat, nomes in secoes:
+                            bases = {_chave_nome_discord(n) for n in nomes}
+                            if chave in bases or any(
+                                    chave.startswith(b + "-") for b in bases):
+                                cat = cats.get(nome_cat)
+                                break
+                    if cat is not None and len(getattr(cat, "channels", []) or []) >= 50 \
+                            and getattr(canal, "category", None) is not cat:
+                        cat = getattr(canal, "category", None)
+                    try:
+                        mudancas = {}
+                        if novo_nome != canal.name:
+                            mudancas["name"] = novo_nome
+                        if cat is not None and getattr(canal, "category", None) is not cat:
+                            mudancas["category"] = cat
+                        if mudancas:
+                            await canal.edit(**mudancas, reason=f"Organizar pedido por {autor}")
+                        feitos += 1
+                    except Exception: pass
+                    if feitos and feitos % 25 == 0 and canal_atual is not None:
+                        try: await canal_atual.send(f"Organizando chats... {feitos}/{len(canais)} ⏳")
+                        except Exception: pass
                 if canal_atual is not None:
-                    try: await canal_atual.send(f"✅ Organizei {feitos} chat(s) em categorias: anúncios, comunidade, jogos, mídia e suporte.")
+                    try: await canal_atual.send(f"✅ Organizei {feitos} chat(s) em categorias (anúncios, comunidade, jogos, mídia, suporte e calls), sem renomear em ciclo e sem virar voz em texto.")
                     except Exception: pass
             _registrar_acao(guild.id, _organizar())
             return "Organizando todos os chats em categorias (anúncios, comunidade, jogos, mídia, suporte)... pode demorar ⏳"
@@ -3173,67 +3321,78 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 ("🎙️┃CALLS", [("🔊", "voz-geral"), ("🎧", "música-call"), ("🎮", "jogo-call"), ("🌙", "madrugada"), ("🎉", "festa")]),
             ]
             async def _criar_organizado():
-                feitos = 0
+                # Idempotente e sem ciclo de bases: 1ª passada cria os 5
+                # nomes de cada seção 1 vez; pra encher até 500 usa
+                # sequencial único chat-001/call-002... (nunca
+                # anuncios-7..10 repetindo). Categoria é única por seção
+                # (10 seções x 49 = 490 + 10 categorias = 500), sem
+                # variante "ANÚNCIOS 2". CALLS nasce voz de verdade.
+                feitos = pulados = 0
                 falhas_seguidas = 0
-                existentes = {c.name for c in guild.channels}
-                contador_base = {}
-                categorias = {}  # (secao, variante) -> categoria com vaga
-                rodada = 0
-                while feitos < criar_alvo and len(guild.channels) < 500:
-                    nome_cat_base, bases = secoes[rodada % len(secoes)]
-                    emoji, base = bases[(rodada // len(secoes)) % len(bases)]
-                    rodada += 1
-                    if rodada > criar_alvo * 4 + 500:
+                existentes = {_chave_canal_idempotente(
+                    c.name, _tipo_canal(c),
+                    getattr(getattr(c, "category", None), "name", None))
+                    for c in guild.channels if _tipo_canal(c) != "category"}
+                categorias = {}
+                for nome_cat, _bases in secoes:
+                    if len(guild.channels) >= 500:
                         break
-                    # Categoria da secao com vaga (Discord: max 50 chats
-                    # por categoria; encheu, abre a variante "2", "3"...).
-                    cat = None
-                    variante = 1
-                    while variante <= 20:
-                        nome_cat = nome_cat_base if variante == 1 else f"{nome_cat_base} {variante}"
-                        cat = categorias.get((nome_cat_base, variante))
-                        if cat is None:
-                            cat = _achar_categoria(guild, nome_cat)
-                            if cat is None:
-                                if len(guild.channels) >= 500:
-                                    break
-                                try:
-                                    cat = await _criar_canal_retry(
-                                        lambda nc=nome_cat: guild.create_category(
-                                            nc, reason=f"Chats organizados pedidos por {autor}"))
-                                    existentes.add(nome_cat)
-                                except discord.Forbidden:
-                                    falhas_seguidas = 99
-                                    cat = None
-                                    break
-                                except Exception:
-                                    cat = None
-                                    break
-                            categorias[(nome_cat_base, variante)] = cat
-                        if len(getattr(cat, "channels", []) or []) < 50:
+                    cat = _achar_categoria(guild, nome_cat)
+                    if cat is None:
+                        try:
+                            cat = await _criar_canal_retry(
+                                lambda nc=nome_cat: guild.create_category(
+                                    nc, reason=f"Chats organizados pedidos por {autor}"))
+                        except discord.Forbidden:
+                            falhas_seguidas = 99
                             break
-                        variante += 1
-                        cat = None
-                    if cat is None or len(guild.channels) >= 500:
-                        if len(guild.channels) >= 500:
-                            break
-                        falhas_seguidas += 1
-                        if falhas_seguidas >= 5:
+                        except Exception:
+                            falhas_seguidas += 1
+                            continue
+                    categorias[nome_cat] = cat
+                seq_extra = 0
+                rodada = 0
+                while feitos < criar_alvo and len(guild.channels) < 500 and categorias:
+                    if falhas_seguidas >= 5:
+                        break
+                    nome_cat, bases = secoes[rodada % len(secoes)]
+                    visita = rodada // len(secoes)
+                    rodada += 1
+                    if rodada > criar_alvo * 4 + 1000:
+                        break
+                    cat = categorias.get(nome_cat)
+                    if cat is None:
+                        continue
+                    if len(getattr(cat, "channels", []) or []) >= 50:
+                        if all(len(getattr(c, "channels", []) or []) >= 50
+                               for c in categorias.values()):
                             break
                         continue
-                    n = contador_base.get(base, 0) + 1
-                    while True:
-                        nome_c = f"{emoji}┃{base}" if n == 1 else f"{emoji}┃{base}-{n}"
-                        if nome_c not in existentes:
-                            break
-                        n += 1
-                    contador_base[base] = n
+                    eh_voz = nome_cat.startswith("🎙️")
+                    if visita < len(bases):
+                        emoji, base = bases[visita]
+                        nome_c = f"{emoji}┃{base}"
+                    else:
+                        seq_extra += 1
+                        nome_c = (f"🔊┃call-{seq_extra:03d}" if eh_voz
+                                  else f"💬┃chat-{seq_extra:03d}")
+                    tipo_c = "voice" if eh_voz else "text"
+                    chave_c = _chave_canal_idempotente(nome_c, tipo_c, cat.name)
+                    if chave_c in existentes:
+                        pulados += 1
+                        continue
                     try:
-                        await _criar_canal_retry(
-                            lambda nc=nome_c, ct=cat: guild.create_text_channel(
-                                nc[:100], category=ct,
-                                reason=f"Chats organizados pedidos por {autor}"))
-                        existentes.add(nome_c)
+                        if eh_voz:
+                            await _criar_canal_retry(
+                                lambda nc=nome_c, ct=cat: guild.create_voice_channel(
+                                    nc[:100], category=ct,
+                                    reason=f"Chats organizados pedidos por {autor}"))
+                        else:
+                            await _criar_canal_retry(
+                                lambda nc=nome_c, ct=cat: guild.create_text_channel(
+                                    nc[:100], category=ct,
+                                    reason=f"Chats organizados pedidos por {autor}"))
+                        existentes.add(chave_c)
                         feitos += 1
                         falhas_seguidas = 0
                     except discord.Forbidden:
@@ -3241,19 +3400,19 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                         break
                     except Exception:
                         falhas_seguidas += 1
-                        if falhas_seguidas >= 5:
-                            break
                     if feitos and feitos % 25 == 0 and canal_atual is not None:
                         try: await canal_atual.send(f"Criando chats organizados... {feitos}/{criar_alvo} ⏳")
                         except Exception: pass
                 if canal_atual is not None:
-                    partes = [f"✅ Criei {feitos} chat(s) organizados e bonitos, cada parte numa categoria diferente (anúncios, comunidade, jogos, mídia, suporte, economia, Brasil Origins, clãs, bots e calls)."]
-                    if qtd > feitos:
+                    partes = [f"✅ Criei {feitos} chat(s) organizados, cada parte numa categoria diferente (anúncios, comunidade, jogos, mídia, suporte, economia, Brasil Origins, clãs, bots e calls de voz)."]
+                    if pulados:
+                        partes.append(f"{pulados} já existiam (mesmo nome/tipo/categoria) e pulei sem duplicar.")
+                    if qtd > feitos + pulados:
                         partes.append(f"Você pediu {qtd}, mas o Discord limita o servidor a 500 canais no total contando categorias (esse ficou com {len(guild.channels)}).")
                     if falhas_seguidas >= 99:
                         partes.append("Parei: o Discord recusou por permissão — meu cargo precisa de Administrador ou Gerenciar canais nesse servidor.")
                     elif falhas_seguidas >= 5:
-                        partes.append("Parei porque o Discord começou a recusar mesmo com retry (limite de criação/rate limit). Espera um pouco e manda de novo que continuo de onde parou.")
+                        partes.append("Parei porque o Discord começou a recusar mesmo com retry (limite de criação/rate limit). Espera um pouco e manda de novo que continuo de onde parou sem duplicar.")
                     partes.append("Não apaguei nem renomeei nenhum chat que já existia.")
                     try: await canal_atual.send(" ".join(partes))
                     except Exception: pass
@@ -3275,16 +3434,17 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 return f"O Discord limita o servidor a 500 canais no total e esse já tem {len(guild.channels)}. Não dá pra criar mais sem apagar."
             async def _massa():
                 feitos = 0
-                existentes = {c.name for c in guild.channels}
+                existentes = {_chave_nome_discord(c.name) for c in guild.channels}
                 n = 1
                 while feitos < criar:
                     nome_c = f"{base}-{n}"[:100]; n += 1
-                    if nome_c in existentes:
+                    if _chave_nome_discord(nome_c) in existentes:
                         continue
                     try:
                         await _criar_canal_retry(
                             lambda nc=nome_c: guild.create_text_channel(
                                 nc, reason=f"Criação em massa pedida por {autor}"))
+                        existentes.add(_chave_nome_discord(nome_c))
                         feitos += 1
                     except Exception:
                         break
@@ -19313,7 +19473,7 @@ async def on_message(message):
         await message.channel.send(f"Lendo {len(fotos)} foto(s) e copiando o estilo... ⏳")
         try:
             dados_fotos = [(f.content_type, await f.read()) for f in fotos[:10]]
-            prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis e nomes exatos como aparecem. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[\"nome\"]}],\"canais_sem_categoria\":[\"nome\"],\"cargos\":[\"nome\"]}. Não invente o que não aparece. Copie 100% igual: mesmos emojis, mesmos símbolos, mesma ordem, maiúsculas e espaços dos nomes.")
+            prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis e nomes exatos como aparecem. Canal com ícone de alto-falante/voz é tipo voz, nunca texto. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[{\"nome\":\"...\",\"tipo\":\"texto|voz\"}]}],\"canais_sem_categoria\":[{\"nome\":\"...\",\"tipo\":\"texto|voz\"}],\"cargos\":[\"nome\"]}. Não invente o que não aparece nem repita o mesmo canal/categoria/cargo. Copie 100% igual: mesmos emojis, mesmos símbolos, mesma ordem, maiúsculas e espaços dos nomes.")
             def _chamar_estilo(modelo):
                 return modelo.generate_content([prompt_estilo] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_estilo = await asyncio.to_thread(_gerar_com_fallback, _chamar_estilo)
@@ -19325,8 +19485,8 @@ async def on_message(message):
         apagados_100 = 0
         if "100" in message.content and "confirm" in _normalizar_texto(message.content):
             nomes_foto = {_normalizar_texto(str(c.get("nome") or "")) for c in estrutura.get("categorias", []) if isinstance(c, dict)}
-            nomes_foto |= {_normalizar_texto(str(n)) for c in estrutura.get("categorias", []) if isinstance(c, dict) for n in c.get("canais", [])}
-            nomes_foto |= {_normalizar_texto(str(n)) for n in estrutura.get("canais_sem_categoria", [])}
+            nomes_foto |= {_normalizar_texto(str(n.get("nome") if isinstance(n, dict) else n)) for c in estrutura.get("categorias", []) if isinstance(c, dict) for n in c.get("canais", [])}
+            nomes_foto |= {_normalizar_texto(str(n.get("nome") if isinstance(n, dict) else n)) for n in estrutura.get("canais_sem_categoria", [])}
             nomes_foto.discard("")
             # Trava de segurança: se a leitura da foto vier vazia/fraca, NÃO apaga nada.
             # Sem isso, nomes_foto vazio apagaria o servidor inteiro menos este chat.
@@ -19342,44 +19502,87 @@ async def on_message(message):
                         apagados_100 += 1
                     except Exception: pass
         feitos = {"categorias": 0, "canais": 0, "cargos": 0}
+        def _item_canal_foto(item):
+            if isinstance(item, dict):
+                nome_i = str(item.get("nome") or "").strip()
+                tipo_i = _normalizar_texto(str(item.get("tipo") or ""))
+                eh_voz = tipo_i in ("voz", "voice", "audio") or _nome_parece_voz(nome_i)
+            else:
+                nome_i = str(item or "").strip()
+                eh_voz = _nome_parece_voz(nome_i)
+            return nome_i, eh_voz
+        cargos_vistos = set()
         for nome_cargo in estrutura.get("cargos", [])[:50]:
-            if nome_cargo and not _achar_cargo(message.guild, str(nome_cargo)):
+            chave_cargo = _chave_nome_discord(str(nome_cargo or ""))
+            if not chave_cargo or chave_cargo in cargos_vistos:
+                continue
+            cargos_vistos.add(chave_cargo)
+            if not _achar_cargo_copia(message.guild, str(nome_cargo)):
                 try:
                     await message.guild.create_role(name=str(nome_cargo)[:100], reason=f"Estilo de foto pedido por {message.author}")
                     feitos["cargos"] += 1
                 except Exception: pass
         posicao_foto = 0
+        cats_vistas = {}
+        canais_vistos = set()
         for cat_item in estrutura.get("categorias", [])[:50]:
+            if not isinstance(cat_item, dict):
+                continue
             nome_cat = str(cat_item.get("nome") or "").strip()
             if not nome_cat:
                 continue
-            cat = _achar_categoria(message.guild, nome_cat)
+            chave_cat = _chave_nome_discord(nome_cat)
+            cat = cats_vistas.get(chave_cat) or _achar_categoria(message.guild, nome_cat)
             if cat is None and len(message.guild.channels) < 500:
                 try:
                     cat = await message.guild.create_category(nome_cat[:100], reason=f"Estilo de foto pedido por {message.author}")
                     feitos["categorias"] += 1
                 except Exception: cat = None
             if cat is not None:
+                cats_vistas[chave_cat] = cat
                 try: await cat.edit(position=posicao_foto)
                 except Exception: pass
             posicao_foto += 1
-            for nome_canal in cat_item.get("canais", [])[:50]:
-                existente = _achar_canal(message.guild, str(nome_canal)) if nome_canal else None
+            for item_canal in cat_item.get("canais", [])[:50]:
+                nome_canal, eh_voz = _item_canal_foto(item_canal)
+                if not nome_canal:
+                    continue
+                tipo_c = "voice" if eh_voz else "text"
+                chave_c = _chave_canal_idempotente(
+                    nome_canal, tipo_c, cat.name if cat is not None else None)
+                if chave_c in canais_vistos:
+                    continue
+                canais_vistos.add(chave_c)
+                existente = _achar_canal_exato(message.guild, nome_canal, tipo_c, cat)
                 if existente is not None:
                     try: await existente.edit(category=cat, position=posicao_foto)
                     except Exception: pass
-                elif nome_canal and len(message.guild.channels) < 500:
+                elif len(message.guild.channels) < 500:
                     try:
-                        novo = await message.guild.create_text_channel(str(nome_canal)[:100], category=cat, reason=f"Estilo de foto pedido por {message.author}")
+                        if eh_voz:
+                            novo = await message.guild.create_voice_channel(nome_canal[:100], category=cat, reason=f"Estilo de foto pedido por {message.author}")
+                        else:
+                            novo = await message.guild.create_text_channel(nome_canal[:100], category=cat, reason=f"Estilo de foto pedido por {message.author}")
                         feitos["canais"] += 1
                         try: await novo.edit(position=posicao_foto)
                         except Exception: pass
                     except Exception: pass
                 posicao_foto += 1
-        for nome_canal in estrutura.get("canais_sem_categoria", [])[:50]:
-            if nome_canal and not _achar_canal(message.guild, str(nome_canal)) and len(message.guild.channels) < 500:
+        for item_canal in estrutura.get("canais_sem_categoria", [])[:50]:
+            nome_canal, eh_voz = _item_canal_foto(item_canal)
+            if not nome_canal:
+                continue
+            tipo_c = "voice" if eh_voz else "text"
+            chave_c = _chave_canal_idempotente(nome_canal, tipo_c, None)
+            if chave_c in canais_vistos:
+                continue
+            canais_vistos.add(chave_c)
+            if not _achar_canal_exato(message.guild, nome_canal, tipo_c, None) and len(message.guild.channels) < 500:
                 try:
-                    await message.guild.create_text_channel(str(nome_canal)[:100], reason=f"Estilo de foto pedido por {message.author}")
+                    if eh_voz:
+                        await message.guild.create_voice_channel(nome_canal[:100], reason=f"Estilo de foto pedido por {message.author}")
+                    else:
+                        await message.guild.create_text_channel(nome_canal[:100], reason=f"Estilo de foto pedido por {message.author}")
                     feitos["canais"] += 1
                 except Exception: pass
         extra_100 = f" Apaguei {apagados_100} canal(is) fora da foto." if apagados_100 else ""
