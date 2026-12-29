@@ -21202,6 +21202,6 @@ for _nome_slash, _permissao_slash in _PERMISSOES_SLASH.items():
 
 if __name__ == "__main__":
     from blox_module import setup_blox
-     setup_blox(bot)
+      setup_blox(bot)
       bot.run(TOKEN)
   
