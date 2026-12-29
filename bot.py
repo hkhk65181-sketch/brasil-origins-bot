@@ -21200,5 +21200,7 @@ for _nome_slash, _permissao_slash in _PERMISSOES_SLASH.items():
     if _comando_slash is not None:
         _comando_slash.default_permissions = discord.Permissions(**{_permissao_slash: True})
 
+from blox_module import setup_blox
+setup_blox(bot)
 if __name__ == "__main__":
     bot.run(TOKEN)
