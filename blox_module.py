@@ -173,8 +173,7 @@ class BloxCog(commands.Cog):
         self.bot = bot
         self.base = base or BloxBase()
         self.auto_update = auto_update
-        if auto_update:
-            self.update_loop.start()
+        # loop só inicia com o bot pronto (setup_blox roda fora do event loop)
 
     def cog_unload(self):
         self.update_loop.cancel()
@@ -279,6 +278,18 @@ class BloxCog(commands.Cog):
 
 def setup_blox(bot, auto_update: bool = True) -> BloxCog:
     cog = BloxCog(bot, auto_update=auto_update)
-    # add_cog é corrotina no discord.py 2.x; agenda sem bloquear a inicialização
-    asyncio.get_event_loop().create_task(bot.add_cog(cog))
+
+    async def _setup():
+        await bot.add_cog(cog)
+        if auto_update and not cog.update_loop.is_running():
+            cog.update_loop.start()
+
+    # setup_blox é chamado antes do bot.run, fora do event loop:
+    # agenda a instalação pra quando o bot estiver pronto.
+    async def _on_ready():
+        if bot.get_cog("BloxCog") is None:
+            await _setup()
+
+    bot.add_listener(_on_ready, "on_ready")
+
     return cog
