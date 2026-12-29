@@ -262,6 +262,30 @@ class BloxCog(commands.Cog):
         await ctx.send(self.base.describe_entry(results[0]) if results
                        else "Sem códigos na base agora.")
 
+
+    async def _brother_ai(self, text):
+        import os, aiohttp
+        keys = (os.getenv("GEMINI_API_KEYS") or os.getenv("GEMINI_API_KEY") or "").replace(";", ",").split(",")
+        key = next((k.strip() for k in keys if k.strip()), "")
+        if not key:
+            return None
+        system = ("Você é o Ultron, irmão mais velho do Venom (a fruta Venom do Blox Fruits, não o da Marvel). "
+                  "Fale português do Brasil como pessoa normal, curto, cuidando e provocando de leve o irmão mais novo. "
+                  f"Seu humor agora: {self._mood}/100.")
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
+                async with session.post(
+                    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={"model": "gemini-3.5-flash-lite", "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": "Seu irmão Venom disse: " + text[:500]}]},
+                ) as resp:
+                    data = await resp.json()
+            return data["choices"][0]["message"]["content"][:1900]
+        except Exception:
+            return None
+
     _brother_cooldown = {}
     _brother_lines = [
         "Calma aí, Venom. Irmão mais novo sempre apressado kkkk",
@@ -286,8 +310,10 @@ class BloxCog(commands.Cog):
                 type(self)._mood = min(100, self._mood + 4)
             if "ultron" in low or ref_me:
                 self._brother_cooldown[message.channel.id] = now
-                line = self._brother_lines[self._brother_idx % len(self._brother_lines)]
-                type(self)._brother_idx += 1
+                line = await self._brother_ai(message.content)
+                if not line:
+                    line = self._brother_lines[self._brother_idx % len(self._brother_lines)]
+                    type(self)._brother_idx += 1
                 await message.channel.send(line)
             return
         if message.author.bot or not self.bot.user:
