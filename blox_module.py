@@ -255,8 +255,32 @@ class BloxCog(commands.Cog):
         await ctx.send(self.base.describe_entry(results[0]) if results
                        else "Sem códigos na base agora.")
 
+    _brother_cooldown = {}
+    _brother_lines = [
+        "Calma aí, Venom. Irmão mais novo sempre apressado kkkk",
+        "Boa, Venom. Aprendeu comigo, né?",
+        "Tá vendo, Venom? É assim que se faz.",
+        "Não arruma confusão, Venom. Tô de olho em você.",
+        "Orgulho do irmão mais novo. Continua assim, Venom.",
+    ]
+    _brother_idx = 0
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
+        if message.author.id == 1587318758303731842:  # Venom, irmao mais novo
+            import time as _time
+            now = _time.time()
+            if now - self._brother_cooldown.get(message.channel.id, 0) < 20:
+                return
+            low = normalize(message.content)
+            ref_me = (message.reference and isinstance(message.reference.resolved, discord.Message)
+                      and self.bot.user and message.reference.resolved.author.id == self.bot.user.id)
+            if "ultron" in low or ref_me:
+                self._brother_cooldown[message.channel.id] = now
+                line = self._brother_lines[self._brother_idx % len(self._brother_lines)]
+                type(self)._brother_idx += 1
+                await message.channel.send(line)
+            return
         if message.author.bot or not self.bot.user:
             return
         if self.bot.user not in message.mentions:
