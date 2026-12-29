@@ -234,7 +234,7 @@ class BloxCog(commands.Cog):
             f"{n}. {i['name']} — {format_value(parse_value(i['regular']))}"
             for n, i in enumerate(pool[:10], 1)))
 
-    @commands.command(name="wiki")
+    @commands.command(name="wikiblox")
     async def wiki_cmd(self, ctx, *, busca: str):
         if normalize(busca) in {"categorias", "categoria", "lista"}:
             categories = sorted({e.get("category", "") for e in self.base.entries})
