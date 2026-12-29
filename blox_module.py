@@ -87,7 +87,6 @@ class BloxBase:
             lines.append(f"Permanent: **{format_value(parse_value(item['permanent']))}**")
         if item.get("demand") is not None:
             lines.append(f"Demanda: {item['demand']}/10 • Tendência: {item.get('trend', '—')}")
-        lines.append(f"_Fonte: {self.source} • {self.updated}_")
         return "\n".join(lines)
 
     def _side_total(self, side: str):
@@ -158,8 +157,7 @@ class BloxBase:
         return [entry for _, entry in scored[:limit]]
 
     def describe_entry(self, entry) -> str:
-        text = (f"**{entry['title']}** ({entry.get('category', 'Wiki')})\n"
-                f"{entry.get('summary', '')}\nFonte: {entry.get('url', '')}")
+        text = f"**{entry['title']}** ({entry.get('category', 'Wiki')})\n" + entry.get('summary', '')
         item = self.find_item(entry["title"])
         if item and parse_value(item.get("regular")) is not None:
             text += f"\n💰 Valor atual: Regular {format_value(parse_value(item['regular']))}"
