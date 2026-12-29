@@ -221,7 +221,7 @@ class BloxCog(commands.Cog):
             lines.append("⚠️ Não reconheci: " + ", ".join(r["missing"]))
         await ctx.send("\n".join(lines))
 
-    @commands.command(name="top")
+    @commands.command(name="topvalores")
     async def top(self, ctx, categoria: str = "Frutas"):
         pool = [i for i in self.base.items
                 if normalize(i.get("category", "")) == normalize(categoria)
