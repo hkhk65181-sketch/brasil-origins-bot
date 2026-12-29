@@ -249,6 +249,13 @@ class BloxCog(commands.Cog):
             text += "\nTambém achei: " + ", ".join(r["title"] for r in results[1:])
         await ctx.send(text)
 
+    _mood = 20
+
+    @commands.command(name="emocao")
+    async def emocao(self, ctx):
+        label = "muito feliz 🤩" if self._mood > 60 else "animado 😄" if self._mood > 25 else "normal 🙂" if self._mood > -25 else "chateado 😒"
+        await ctx.send(f"Meu humor agora: **{label}** ({self._mood}/100)")
+
     @commands.command(name="codigos")
     async def codigos(self, ctx):
         results = self.base.search_wiki("codes", limit=1)
@@ -275,6 +282,8 @@ class BloxCog(commands.Cog):
             low = normalize(message.content)
             ref_me = (message.reference and isinstance(message.reference.resolved, discord.Message)
                       and self.bot.user and message.reference.resolved.author.id == self.bot.user.id)
+            if any(w in low for w in ("obrigado", "valeu", "boa", "kkk")):
+                type(self)._mood = min(100, self._mood + 4)
             if "ultron" in low or ref_me:
                 self._brother_cooldown[message.channel.id] = now
                 line = self._brother_lines[self._brother_idx % len(self._brother_lines)]
