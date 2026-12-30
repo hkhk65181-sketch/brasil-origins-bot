@@ -1983,6 +1983,251 @@ async def _restaurar_tema_natalino(guild, autor, canal_atual=None):
 
 
 
+
+# --- Estilo de chats existentes (igual cargos, 2026-12-30) ------------------
+# "Ultron refaz todos os chats nesse estilo" + foto / "inventa estilo de
+# chats dark": mesmo sistema dos cargos (previa, 1 so foto / 2 proprios /
+# 3 mistura, 5 min, confirma = opcao 1, so quem pediu confirma), mas nos
+# chats/categorias que JA existem: mantem nome base e emoji atual de cada
+# um, nao copia emoji da foto. Protegidos nunca renomeiam: memoria-do-bot,
+# backup-do-bot, ticket-* e as categorias deles. Backup de chats antes de
+# executar; se falhar, aborta sem renomear nada.
+def _emoji_atual_canal(nome):
+    """Primeiro emoji do nome (bandeira/ZWJ/VS16 inteiros), ou ''."""
+    m = re.search(
+        r"(?:[\U0001F1E6-\U0001F1FF]{2}|[\U0001F300-\U0001FAFF☀-➿]"
+        r"(?:️|[\U0001F3FB-\U0001F3FF])?"
+        r"(?:‍[\U0001F300-\U0001FAFF☀-➿](?:️|[\U0001F3FB-\U0001F3FF])?)*)",
+        nome or "")
+    return m.group(0) if m else ""
+
+
+def _base_estilo_chat(nome_atual):
+    """Nome base sem emoji/decoracao antiga: '🇧🇷┃chat-br' -> 'chat-br',
+    '📢┃ANÚNCIOS' -> 'ANÚNCIOS'."""
+    base = _base_nome_canal(nome_atual)
+    base = re.sub(r"[^A-Za-zÀ-ÿ0-9\s/-]", " ", base, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", base).strip(" -") or (nome_atual or "").strip()
+
+
+def _sanitizar_nome_chat(nome, tipo="text"):
+    """Nome que o Discord aceita. Texto: minuscula, sem espacos (vira '-'),
+    sem # @ : ; , . / \\ ? ! aspas/colchetes; separadores decorativos
+    validos (┃・·-_) e caracteres decorativos ficam. Voz/categoria aceita
+    caixa e espacos. Teto 100."""
+    nome = re.sub(r"[\x00-\x1f\x7f]", "", str(nome or ""))
+    if tipo in ("voice", "category", "stage"):
+        nome = re.sub(r"[#@]", "", nome)
+        nome = re.sub(r"\s{2,}", " ", nome).strip(" -┃|・·")
+        return nome[:100].strip()
+    nome = nome.lower().replace(" ", "-").replace("_", "-")
+    nome = re.sub(r"[#@:;,.\\/\\\\?!\"'`\[\]{}()<>*+=~^$%&]", "", nome)
+    nome = re.sub(r"-{2,}", "-", nome)
+    nome = re.sub(r"([┃|・·])-", r"\1", nome)
+    nome = re.sub(r"-([┃|・·])", r"\1", nome)
+    return nome.strip("-┃|・·")[:100].strip("-┃|・·")
+
+
+def _formatar_estilo_chat(nome_atual, modelo, tipo="text", caixa="titulo"):
+    """Aplica o modelo {emoji}/{nome} mantendo base e emoji atuais."""
+    base = _base_estilo_chat(nome_atual)
+    if tipo in ("voice", "category", "stage"):
+        base = (base.upper() if caixa == "maiuscula"
+                else base.lower() if caixa == "minuscula" else base.title())
+    else:
+        base = base.lower().replace(" ", "-")
+    resultado = str(modelo or "{emoji}┃{nome}").replace("{nome}", base)
+    resultado = resultado.replace("{emoji}", _emoji_atual_canal(nome_atual))
+    resultado = re.sub(r"\s{2,}", " ", resultado).strip()
+    return _sanitizar_nome_chat(resultado, tipo) or _sanitizar_nome_chat(
+        nome_atual, tipo)
+
+
+def _canal_protegido_estilo(canal, guild=None):
+    """memoria/backup/ticket-* e categoria que guarda um deles."""
+    chave = _chave_nome_discord(getattr(canal, "name", ""))
+    if chave in ("memoria-do-bot", "backup-do-bot") or "ticket-" in chave:
+        return True
+    if _tipo_canal(canal) == "category" and guild is not None:
+        for filho in guild.channels:
+            if getattr(filho, "category_id", None) == canal.id:
+                chave_filho = _chave_nome_discord(filho.name)
+                if chave_filho in ("memoria-do-bot", "backup-do-bot") \
+                        or "ticket-" in chave_filho:
+                    return True
+    return False
+
+
+def _alvos_estilo_chats(guild):
+    """Categorias + texto + voz (e forum/stage/news) nao protegidos, na
+    ordem visual. Threads nao entram (guild.channels nao lista)."""
+    def ordem(c):
+        categoria = getattr(c, "category", None)
+        return (0 if _tipo_canal(c) == "category" else 1,
+                getattr(categoria, "position", getattr(c, "position", 0))
+                if categoria else getattr(c, "position", 0),
+                getattr(c, "position", 0), c.id)
+    return [c for c in sorted(guild.channels, key=ordem)
+            if not _canal_protegido_estilo(c, guild)]
+
+
+def _plano_estilo_chats(guild, modelos, caixa="titulo"):
+    """[(id, nome_novo, tipo, nome_antigo)] sem nome duplicado: colisao
+    com protegido/existente/planejado ganha sufixo sequencial unico."""
+    modelos = [str(m).strip() for m in (modelos or []) if "{nome}" in str(m)]
+    if not modelos:
+        modelos = ["{emoji}┃{nome}"]
+    alvos = _alvos_estilo_chats(guild)
+    ids_alvos = {c.id for c in alvos}
+    usados = {_normalizar_texto(c.name) for c in guild.channels
+              if c.id not in ids_alvos}
+    plano = []
+    for i, canal in enumerate(alvos):
+        tipo = _tipo_canal(canal)
+        novo = _formatar_estilo_chat(
+            canal.name, modelos[i % len(modelos)], tipo, caixa)
+        if _normalizar_texto(novo) in usados:
+            n = 2
+            while True:
+                sufixo = f"-{n}" if tipo not in ("voice", "category",
+                                                  "stage") else f" {n}"
+                candidato = _sanitizar_nome_chat(
+                    novo[:100 - len(sufixo)] + sufixo, tipo)
+                if _normalizar_texto(candidato) not in usados:
+                    novo = candidato
+                    break
+                n += 1
+        usados.add(_normalizar_texto(novo))
+        plano.append((canal.id, novo, tipo, canal.name))
+    return plano
+
+
+def _pedido_estilo_chats(texto, tem_foto=False):
+    """('foto'|'inventa', tema) ou None. So pedido claro mirando nos
+    chats/canais existentes; citar/perguntar/negar/relatar nao executa,
+    e pedido de cargos continua sendo do sistema de cargos."""
+    bruto = (texto or "").strip()
+    if not bruto or bruto.startswith((">", '"', "'", "`", "“", "«")):
+        return None
+    norm = " ".join(re.sub(r"[^a-z0-9]+", " ",
+                           _normalizar_texto(bruto)).split())
+    if not re.search(r"\b(chats|canais)\b", norm):
+        return None
+    if re.search(r"\bcargos?\b", norm):
+        return None
+    if re.search(r"\b(citei|citando|citou|citar|mencionei|mencionando|"
+                 r"mencionou|falei|falou|disse|comentei|escrevi|mandei|"
+                 r"pedi|funcionou|ficou|deixou|refez|renomeou)\b", norm):
+        return None
+    if re.search(r"\b(como|porque|por que|pq|quando|onde|qual|quais|"
+                 r"quem|o que|sera que|cade)\b", norm):
+        return None
+    if "?" in bruto:
+        return None
+    if re.search(r"\b(nao|nunca|jamais|nem|sem)\b", norm) \
+            and not re.search(r"\bsem\s+foto\b", norm):
+        return None
+    if re.search(r"\b(se|caso|talvez|pensando|imaginando)\b", norm):
+        return None
+    # Inventar estilo (sem foto): "inventa estilo de chats dark",
+    # "cria um estilo novo pros canais neon".
+    m_inv = re.search(
+        r"\b(inventa|inventar|cria|criar)\b.*\bestilo\b.*\b(chats|canais)\b"
+        r"|\bestilo\b.*\b(novo|do zero)\b.*\b(chats|canais)\b", norm)
+    if m_inv and not tem_foto:
+        tema = re.sub(r".*\b(?:chats|canais)\b", "", norm).strip()
+        tema = re.sub(r"^(de|do|da|pra|pro|para|tema)\s+", "", tema).strip()
+        return ("inventa", tema or "bonito")
+    # Refazer no estilo da foto: verbo + chats/canais + estilo/foto.
+    if tem_foto and re.search(
+            r"\b(refaz|refazer|recria|recriar|renomeia|renomear|arruma|"
+            r"arrumar|muda|mudar|deixa|deixar|aplica|aplicar)\b.*"
+            r"\b(chats|canais)\b", norm) and (
+            "estilo" in norm or "foto" in norm or "todos" in norm):
+        return ("foto", "")
+    return None
+
+
+async def _executar_estilo_chats(guild, autor, canal_atual, plano, rotulo):
+    """Backup de chats ANTES (falhou = aborta, nao renomeia nada), depois
+    renomeia com progresso, retry em rate limit e 'para' cancela (tarefa
+    registrada em acoes_em_andamento). Conta feitos/falhas/pulados."""
+    nome_backup = ("Antes de refazer chats no estilo — "
+                   + _agora_br().strftime('%d/%m/%Y %H:%M'))
+    try:
+        resultado_backup = await _fazer_backup(
+            guild, getattr(autor, "display_name", str(autor)),
+            nome_backup, escopo="chats")
+    except Exception as erro:
+        resultado_backup = f"Não consegui fazer o backup agora: {erro}"
+    if str(resultado_backup).startswith("Não consegui"):
+        if canal_atual is not None:
+            await canal_atual.send(
+                "⚠️ Não refiz os chats: o backup de antes falhou, então "
+                "não mexi em nenhum chat. " + str(resultado_backup))
+        return
+    feitos, falhas, pulados = 0, [], 0
+    total = len(plano)
+    try:
+        for indice, (canal_id, novo, _tipo, _antigo) in enumerate(plano, 1):
+            canal = guild.get_channel(canal_id)
+            if canal is None or _canal_protegido_estilo(canal, guild) \
+                    or canal.name == novo:
+                pulados += 1
+                continue
+            for tentativa in range(4):
+                try:
+                    await canal.edit(
+                        name=novo,
+                        reason=f"Refazer chats no estilo ({rotulo}) "
+                               f"confirmado por {autor}")
+                    feitos += 1
+                    break
+                except discord.HTTPException as erro:
+                    if getattr(erro, "status", None) == 429 \
+                            and tentativa < 3:
+                        espera = float(getattr(erro, "retry_after", 2) or 2)
+                        await asyncio.sleep(min(espera, 30))
+                        continue
+                    falhas.append(f"#{canal.name} ({erro})")
+                    break
+                except Exception as erro:
+                    falhas.append(f"#{canal.name} ({erro})")
+                    break
+            await asyncio.sleep(0.4)
+            if canal_atual is not None and indice % 25 == 0 \
+                    and indice < total:
+                try:
+                    await canal_atual.send(
+                        f"🎨 Refazendo chats no estilo... "
+                        f"{indice}/{total} ⏳ (fala 'para' pra cancelar)")
+                except Exception:
+                    pass
+    except asyncio.CancelledError:
+        if canal_atual is not None:
+            try:
+                await canal_atual.send(
+                    f"🛑 Parei no meio: **{feitos}** chat(s) já mudaram, "
+                    f"**{pulados}** pulados, **{len(falhas)}** falharam. "
+                    f"Backup de antes: **{nome_backup}**.")
+            except Exception:
+                pass
+        return
+    if canal_atual is not None:
+        partes = [f"✅ Confirmado! Refiz **{feitos} chat(s)/categoria(s)** "
+                  f"no estilo ({rotulo})."]
+        if pulados:
+            partes.append(f"{pulados} pulado(s) (protegido, já estava "
+                          "assim ou sumiu).")
+        if falhas:
+            partes.append(f"{len(falhas)} falharam: "
+                          + ", ".join(falhas[:10]))
+        partes.append(f"Fiz backup antes (**{nome_backup}**) e não mexi "
+                      "em memoria-do-bot, backup-do-bot, tickets nem nas "
+                      "categorias deles.")
+        await canal_atual.send("\n".join(partes))
+
+
 # --- Inspirar em servidores (nao copiar) -----------------------------------
 # Catalogo de temas: cada tema tem variantes ORIGINAIS de categoria/canais/
 # cargos. A referencia (servidor onde o bot esta, ou foto) so diz QUAIS
@@ -12033,7 +12278,7 @@ WIKI_CATEGORIAS = [
         {"nome": "antiraid", "uso": "!antiraid on|off|status", "desc": "Anti-raid: entrada em massa, spam, menção em massa e convite de conta nova", "quem": "Staff", "slash": True},
         {"nome": "call", "uso": "!call entrar|falar <texto>|sair", "desc": "O bot entra na sua call e fala o texto com a voz configurada (ou pede falando: entra na call e fala oi)", "quem": "Todos", "slash": False},
         {"nome": "server", "uso": "!server", "desc": "Mostra se o servidor Minecraft está on ou off, consultando o site; o bot também avisa no chat portaria quando liga/desliga", "quem": "Todos", "slash": False},
-        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
+        {"nome": "nomes_bonitos", "uso": "!nomes_bonitos", "desc": "Renomeia todos os chats com emoji pra deixar bonito (ou pede falando: refaz o nome de todos os chats). Estilo de chats igual cargos, só dono/ADM falando: foto + 'Ultron refaz todos os chats nesse estilo' (prévia 1 só foto/2 caracteres próprios/3 mistura, 5 min, confirma=1, nome base e emoji atual mantidos, backup antes, memoria/backup/tickets fora) ou 'Ultron inventa estilo de chats dark' sem foto (prévia + confirma em 5 min). Tema natalino falando, só dono/ADM e só pedido claro com confirma: deixa os chats tema natalino confirma / tira o tema natalino confirma (emojis natalinos variados por chat, sem repetir vizinho; backup antes, volta os nomes originais; repetir o pedido limpa emoji repetido; só citar/mencionar/perguntar do tema natalino o bot fica quieto)", "quem": "Staff", "slash": True},
         {"nome": "bump", "uso": "!bump", "desc": "Explica como dar bump no DISBOARD (/bump, 1x a cada 2h)", "quem": "Todo mundo", "slash": False},
         {"nome": "bump_lembrete", "uso": "!bump_lembrete on #canal", "desc": "Avisa a cada 2h que tá na hora de dar bump", "quem": "Staff", "slash": True},
         {"nome": "agendar", "uso": "!agendar amanhã 07:00 | @Staff reunião", "desc": "Agenda mensagem ou ping de cargo para uma hora", "quem": "Staff", "slash": True},
@@ -19524,6 +19769,156 @@ async def on_message(message):
         resposta_insp = await _criar_estrutura_inspirada(
             message.guild, message.author, message.channel, temas_foto, " na foto")
         await message.channel.send(resposta_insp)
+        return
+    # Mesmo sistema dos cargos, pros CHATS existentes (2026-12-30):
+    # foto + "refaz todos os chats nesse estilo" (previa 1/2/3, 5 min) e
+    # "inventa estilo de chats dark" sem foto (previa + confirma).
+    _pendentes_chats = globals().setdefault("_refaz_chats_pendentes", {})
+    _chave_chats = (message.guild.id, message.author.id)
+    _txt_conf_chats = _normalizar_texto(message.content).strip()
+    _escolha_chats = {"confirma": "foto", "confirmar": "foto",
+                      "ultron confirma": "foto", "1": "foto",
+                      "2": "proprio", "3": "mistura", "so foto": "foto",
+                      "proprio": "proprio", "mistura": "mistura",
+                      "misturado": "mistura"}
+    _pend_cargos_q = globals().get("_refaz_pendentes", {}).get(_chave_chats)
+    _quando_cargos = (_pend_cargos_q[0] if isinstance(_pend_cargos_q, tuple)
+                      else (_pend_cargos_q or {}).get("quando", 0))
+    if _txt_conf_chats in _escolha_chats and _chave_chats in _pendentes_chats \
+            and _pendentes_chats[_chave_chats].get("quando", 0) >= _quando_cargos:
+        _pend_ch = _pendentes_chats.pop(_chave_chats)
+        if time.time() - _pend_ch.get("quando", 0) > 300:
+            await message.channel.send("⏰ Passou dos 5 minutos, a prévia venceu. Manda a foto de novo que eu refaço a prévia.")
+            return
+        _modo_ch = _escolha_chats[_txt_conf_chats]
+        if _modo_ch in ("proprio", "mistura") \
+                and _pend_ch.get("modelos_foto") is not None:
+            await message.channel.send("Inventando meus caracteres próprios... ⏳")
+            try:
+                _prompt_mix_ch = ("Crie modelos NOVOS de nomes de chats/canais de Discord com combinacoes raras de caracteres Unicode "
+                    "que existem, no mesmo clima destes modelos: " + " | ".join(_pend_ch["modelos_foto"][:5]) +
+                    ". Monte 5 modelos trocando o emoji por {emoji} e o nome por {nome}. Canal de texto do Discord e minusculo e sem espacos. Responda SO JSON: "
+                    "{\"modelos\":[\"...{emoji}...{nome}...\"]}.")
+                def _chamar_mix_ch(modelo):
+                    return modelo.generate_content(_prompt_mix_ch).text
+                _txt_mix_ch = await asyncio.to_thread(_gerar_com_fallback, _chamar_mix_ch)
+                _m_mix_ch = re.search(r"\{.*\}", _txt_mix_ch or "", re.S)
+                _modelos_prop_ch = [str(m).strip() for m in (json.loads(_m_mix_ch.group(0), strict=False) if _m_mix_ch else {}).get("modelos", []) if "{nome}" in str(m)][:10]
+            except Exception:
+                _modelos_prop_ch = []
+            if not _modelos_prop_ch:
+                await message.channel.send("Não consegui inventar agora 😕 Manda a foto de novo e escolhe 1 (só foto).")
+                return
+            _modelos_usar_ch = _modelos_prop_ch if _modo_ch == "proprio" else [
+                m for par in zip(_pend_ch["modelos_foto"], _modelos_prop_ch)
+                for m in par] or _modelos_prop_ch
+            _plano_ch = _plano_estilo_chats(
+                message.guild, _modelos_usar_ch,
+                _pend_ch.get("caixa") or "titulo")
+            _previa_ch = "\n".join(f"• {antigo} → **{novo}**"
+                                   for _id, novo, _t, antigo in _plano_ch[:10])
+            _extra_ch = (f"\n…e mais {len(_plano_ch) - 10} chat(s)."
+                         if len(_plano_ch) > 10 else "")
+            await message.channel.send(f"🎨 {'Só meus caracteres próprios' if _modo_ch == 'proprio' else 'Foto + meus caracteres misturados'} — prévia de **{len(_plano_ch)} chat(s)/categoria(s)**:\n{_previa_ch}{_extra_ch}\n\n⏰ **5 minutos**: manda **confirma** pra executar.")
+            _pendentes_chats[_chave_chats] = {
+                "quando": time.time(), "plano": _plano_ch,
+                "rotulo": "caracteres próprios" if _modo_ch == "proprio"
+                else "foto + caracteres próprios"}
+            return
+        await message.channel.send(
+            f"🎨 Refazendo **{len(_pend_ch.get('plano') or [])} "
+            "chat(s)/categoria(s)** no estilo... faço backup antes de "
+            "renomear, pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
+        _registrar_acao(message.guild.id, _executar_estilo_chats(
+            message.guild, message.author, message.channel,
+            _pend_ch.get("plano") or [], _pend_ch.get("rotulo") or "foto"))
+        return
+    _pedido_ch = _pedido_estilo_chats(message.content,
+                                      bool(message.attachments))
+    if _pedido_ch:
+        if not (message.author.id == message.guild.owner_id
+                or message.author.guild_permissions.administrator):
+            await message.channel.send("Só dono/Administrador pode refazer o estilo de todos os chats 🙂")
+            return
+        _meu_ch = getattr(message.guild, "me", None)
+        if _meu_ch is not None and not _meu_ch.guild_permissions.manage_channels:
+            await message.channel.send("⚠️ Não tenho a permissão **Gerenciar Canais**, então não consigo renomear os chats. Ativa ela no meu cargo e manda de novo.")
+            return
+        if _pedido_ch[0] == "inventa":
+            _tema_ch = _pedido_ch[1]
+            await message.channel.send(f"Inventando um estilo novo de chats ({_tema_ch})... ⏳")
+            try:
+                _prompt_inv_ch = (f"Crie um estilo NOVO e original de nomes de chats/canais de Discord, tema: {_tema_ch}. "
+                    "Use combinacoes raras de caracteres Unicode que existem (simbolos, kaomoji, letras de outros alfabetos, decoracoes), "
+                    "nada de caractere inventado fora do Unicode. Monte 5 modelos diferentes trocando o emoji do chat por {emoji} "
+                    "e o nome por {nome}, mantendo o mesmo clima entre eles. Canal de texto do Discord e minusculo e sem espacos, "
+                    "entao separador sem espaco. Tambem escolha caixa do nome (maiuscula, titulo ou minuscula, vale pra voz/categoria). "
+                    "Responda SO JSON valido: {\"modelos\":[\"...{emoji}...{nome}...\"],\"caixa\":\"titulo\"}.")
+                def _chamar_inv_ch(modelo):
+                    return modelo.generate_content(_prompt_inv_ch).text
+                _txt_inv_ch = await asyncio.to_thread(_gerar_com_fallback, _chamar_inv_ch)
+                _m_inv_ch = re.search(r"\{.*\}", _txt_inv_ch or "", re.S)
+                _estilo_inv_ch = json.loads(_m_inv_ch.group(0), strict=False) if _m_inv_ch else {}
+            except Exception as erro:
+                await message.channel.send(f"Não consegui inventar o estilo: {erro}")
+                return
+            _modelos_inv_ch = [str(m).strip() for m in _estilo_inv_ch.get("modelos", []) if "{nome}" in str(m)][:10]
+            if not _modelos_inv_ch:
+                await message.channel.send("A IA não montou modelo válido, tenta de novo 😕")
+                return
+            _caixa_inv_ch = _normalizar_texto(str(_estilo_inv_ch.get("caixa") or "titulo"))
+            _plano_inv_ch = _plano_estilo_chats(message.guild,
+                                                _modelos_inv_ch, _caixa_inv_ch)
+            if not _plano_inv_ch:
+                await message.channel.send("Não achei chat que eu possa renomear 😕")
+                return
+            _pendentes_chats[_chave_chats] = {
+                "quando": time.time(), "plano": _plano_inv_ch,
+                "rotulo": f"inventado ({_tema_ch})"}
+            _previa_inv_ch = "\n".join(f"• {antigo} → **{novo}**"
+                                       for _id, novo, _t, antigo in _plano_inv_ch[:15])
+            _extra_inv_ch = (f"\n…e mais {len(_plano_inv_ch) - 15} chat(s)."
+                             if len(_plano_inv_ch) > 15 else "")
+            await message.channel.send(
+                f"🎨 Estilo novo inventado ({_tema_ch}) — prévia de **{len(_plano_inv_ch)} chat(s)/categoria(s)** (nome base e emoji atual mantidos; memoria/backup/tickets fora):\n{_previa_inv_ch}{_extra_inv_ch}\n\n⏰ Você tem **5 minutos**: manda só **confirma** pra executar. Não gostou? Pede outro tema que eu invento outro.")
+            return
+        _fotos_ch = [a for a in message.attachments
+                     if (a.content_type or "").startswith("image/")]
+        if not _fotos_ch:
+            await message.channel.send("Manda a foto do estilo junto: 'Ultron refaz todos os chats nesse estilo' + foto 📸")
+            return
+        await message.channel.send(f"Lendo o estilo dos chats em {len(_fotos_ch)} foto(s)... ⏳")
+        try:
+            _dados_ch = [(f.content_type, await f.read()) for f in _fotos_ch[:10]]
+            _prompt_ch = ("Olhe a foto de chats/canais de um servidor Discord. Extraia o PADRAO visual COMPLETO dos nomes dos chats e categorias, incluindo QUALQUER caractere decorativo antes e depois do nome, de qualquer alfabeto ou simbolo Unicode (japones, coreano, arabe, matematico, kaomoji, setas, estrelas, linhas, etc.), copiando cada caractere exatamente como aparece, sem trocar por parecido (ex.: 'さ:', '╔═ :', 'Ə .', '. !9', '✿ ‿', '┃', '・'). Para cada padrao diferente que aparece, monte um MODELO trocando o emoji do chat por {emoji} e o nome do chat por {nome}, mantendo todos os outros caracteres exatamente como na foto. Ex.: 'さ:{emoji}Ə・{nome}・!9', '{emoji}┃{nome}'. Canal de texto do Discord e minusculo e sem espacos. Tambem extraia caixa do nome (maiuscula, titulo ou minuscula). Responda SO JSON valido: {\"modelos\":[\"...{emoji}...{nome}...\"],\"caixa\":\"maiuscula|titulo|minuscula\"}. Nao invente caractere que nao aparece.")
+            def _chamar_ch(modelo):
+                return modelo.generate_content([_prompt_ch] + [{"mime_type": ct, "data": d} for ct, d in _dados_ch]).text
+            _txt_foto_ch = await asyncio.to_thread(_gerar_com_fallback, _chamar_ch)
+            _m_foto_ch = re.search(r"\{.*\}", _txt_foto_ch or "", re.S)
+            _estilo_ch = json.loads(_m_foto_ch.group(0), strict=False) if _m_foto_ch else {}
+        except Exception as erro:
+            await message.channel.send(f"Não consegui ler a foto: {erro}")
+            return
+        _modelos_ch = [str(m).strip() for m in _estilo_ch.get("modelos", []) if "{nome}" in str(m)][:20]
+        if not _modelos_ch:
+            await message.channel.send("Não consegui ler o padrão de estilo nessa foto 😕 Manda uma foto mais nítida dos chats.")
+            return
+        _caixa_ch = _normalizar_texto(str(_estilo_ch.get("caixa") or "titulo"))
+        _plano_foto_ch = _plano_estilo_chats(message.guild, _modelos_ch,
+                                             _caixa_ch)
+        if not _plano_foto_ch:
+            await message.channel.send("Não achei chat que eu possa renomear 😕")
+            return
+        _pendentes_chats[_chave_chats] = {
+            "quando": time.time(), "plano": _plano_foto_ch,
+            "modelos_foto": _modelos_ch, "caixa": _caixa_ch,
+            "rotulo": "foto"}
+        _previa_foto_ch = "\n".join(f"• {antigo} → **{novo}**"
+                                    for _id, novo, _t, antigo in _plano_foto_ch[:15])
+        _extra_foto_ch = (f"\n…e mais {len(_plano_foto_ch) - 15} chat(s)."
+                          if len(_plano_foto_ch) > 15 else "")
+        await message.channel.send(
+            f"🎨 Prévia: vou refazer **{len(_plano_foto_ch)} chat(s)/categoria(s)** nesse estilo (nome base e emoji atual de cada um mantidos, emoji da foto não copia; memoria/backup/tickets fora):\n{_previa_foto_ch}{_extra_foto_ch}\n\nComo você quer os caracteres? Responde em **5 minutos**:\n**1** — só os que têm na foto\n**2** — só caracteres próprios meus, inventados no mesmo clima\n**3** — mistura: estilo da foto junto com os meus\n(ou manda **confirma** = opção 1)")
         return
     # "refaz todos os cargos naquele estilo da foto confirma" + foto(s):
     # le o PADRAO dos cargos da foto (emoji, separador, caixa, cores) e
