@@ -4139,6 +4139,12 @@ async def _salvar_snapshot_memoria():
             except Exception:
                 pass
         print(f"Memória persistente salva: {len(memorias)} memórias, {len(aprendizado.get('pessoas', {}))} pessoas")
+        try:
+            dados_site={"autor":"Ultron","quando":datetime.now().isoformat(),"servidor":{"id":guild.id,"nome":guild.name},"canais":[],"cargos":[],"categorias":[],"tipo":"memoria-ultron"}
+            await asyncio.to_thread(_enviar_backup_site, dados_site, conteudo.decode("utf-8"), f"🧠 Memória Ultron {datetime.now().strftime('%d/%m %H:%M')}")
+            print("Memória também salva no site (Backups ADM)")
+        except Exception as erro_site:
+            print(f"Memória no site falhou: {erro_site}")
     except Exception as erro:
         print(f"Memória persistente: não consegui salvar ({erro})")
 
@@ -11577,6 +11583,16 @@ async def resumo_tarefas_cmd(ctx):
 
 
 @bot.event
+async def _loop_otimizar_ram():
+    import gc
+    while True:
+        await asyncio.sleep(600)
+        gc.collect()
+        try:
+            import ctypes; ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception: pass
+
+
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
     print("IA:", "ligada" if ia_modelo else "desligada")
@@ -11600,6 +11616,9 @@ async def on_ready():
         bot._loop_efeito_celular_iniciado = True
         asyncio.create_task(_loop_efeito_celular())
     asyncio.create_task(_auto_ouvir_dono())
+    if not getattr(bot, "_loop_ram_iniciado", False):
+        bot._loop_ram_iniciado = True
+        asyncio.create_task(_loop_otimizar_ram())
     if not getattr(bot, "_views_persistentes_registradas", False):
         bot._views_persistentes_registradas = True
         bot.add_view(PainelTicketView())
