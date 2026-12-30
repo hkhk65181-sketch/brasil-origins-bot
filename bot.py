@@ -7636,10 +7636,38 @@ def _nota_deterministica_formulario(respostas):
     return round(min(sum(criterios.values()), 10.0), 1), criterios
 
 
+
+def _analise_formulario(respostas):
+    textos={k:str(v or "").strip() for k,v in (respostas or {}).items()}
+    abertos=[textos.get(k,"") for k in ("experiencia","tempo","por_que","situacao","ja_foi_staff")]
+    vazias=sum(1 for t in abertos if len(re.sub(r"[^a-zA-Z0-9]","",t))<3)
+    curtas=sum(1 for t in abertos if len(t)<25)
+    tudo=_normalizar_texto(" ".join(textos.values()))
+    palavroes=len(re.findall(r"\b(porra|prr|caralho|merda|foda|puta|buceta|cuzao|viado|fdp|vsf|krl)\b",tudo))
+    confessou_ia=bool(re.search(r"\b(usei|usando|feito|gerado|resposta)\b.{0,20}\b(ia|chatgpt|gemini|inteligencia artificial)\b|\bchatgpt\b",tudo))
+    sinais_ia=0
+    if confessou_ia: sinais_ia+=5
+    if any(p in tudo for p in ("como modelo de linguagem","e importante ressaltar","em resumo","alem disso","portanto","dessa forma","compreendo a importancia")): sinais_ia+=2
+    longas=[t for t in abertos if len(t)>180]
+    if len(longas)>=3 and all(t.count(".")>=2 for t in longas): sinais_ia+=1
+    if re.search(r"24\s*/\s*7|24 horas por dia|o dia todo todo dia",tudo): sinais_ia+=1
+    prob_ia=min(95, sinais_ia*18) if sinais_ia else 10
+    teto=10.0
+    if vazias>=3: teto=min(teto,2.0)
+    elif vazias>=1: teto=min(teto,4.5)
+    if curtas>=4: teto=min(teto,3.5)
+    elif curtas>=3: teto=min(teto,5.0)
+    if palavroes: teto=min(teto,4.0)
+    if confessou_ia: teto=min(teto,4.0)
+    elif prob_ia>=60: teto=min(teto,5.5)
+    return {"vazias":vazias,"curtas":curtas,"palavroes":palavroes,"confessou_ia":confessou_ia,"probabilidade_ia":prob_ia,"teto":teto}
+
 async def _avaliar_formulario(respostas):
     """Nota final: média entre rubrica determinística e Gemini (mesma
     rubrica). Se a IA falhar, vale só a determinística."""
     nota_base, criterios = _nota_deterministica_formulario(respostas)
+    analise=_analise_formulario(respostas)
+    nota_base=min(nota_base,analise["teto"])
     resumo = ""
     fortes, atencao = [], []
     nota = nota_base
@@ -7655,10 +7683,10 @@ async def _avaliar_formulario(respostas):
             "(conflito/hacker) 0-3, idade 0-1 como fator MENOR (não discrimine "
             "por idade: menor de idade com boas respostas pode tirar nota alta; "
             "idade só tira um pouco). Resposta curta/vaga perde ponto; resposta "
-            "concreta, calma, com provas e chamando superior ganha. Não invente "
+            "concreta, calma, com provas e chamando superior ganha. SEJA RIGOROSO: resposta vazia, só ponto, sim/não/sla/não sei = quase zero naquela parte; xingamento derruba a nota pra no máximo 4; disponibilidade irreal 24/7 perde ponto; texto perfeito/genérico demais pode ser IA. Estime probabilidade_ia 0-100 e sinais_ia. Não invente "
             "nada que não esteja nas respostas.\n\nRESPOSTAS:\n" + linhas +
             "\n\nResponda SÓ JSON válido: {\"nota\": 0.0, \"resumo\": \"2-3 frases\", "
-            "\"pontos_fortes\": [\"...\"], \"pontos_atencao\": [\"...\"]}")
+            "\"pontos_fortes\": [\"...\"], \"pontos_atencao\": [\"...\"], \"probabilidade_ia\": 0, \"sinais_ia\": [\"...\"]}")
         try:
             texto = await asyncio.wait_for(
                 asyncio.to_thread(_gerar_com_fallback,
@@ -7668,7 +7696,10 @@ async def _avaliar_formulario(respostas):
             dados = json.loads(m.group(0)) if m else {}
             nota_ia = float(dados.get("nota"))
             nota_ia = max(0.0, min(nota_ia, 10.0))
-            nota = round((nota_base + nota_ia) / 2, 1)
+            nota = round(min((nota_base + nota_ia) / 2, analise["teto"]), 1)
+            try: analise["probabilidade_ia"]=max(analise["probabilidade_ia"], int(float(dados.get("probabilidade_ia") or 0)))
+            except Exception: pass
+            analise["sinais_ia"]=[str(x)[:160] for x in (dados.get("sinais_ia") or [])][:4]
             resumo = str(dados.get("resumo") or "")[:800]
             fortes = [str(x)[:200] for x in (dados.get("pontos_fortes") or [])][:4]
             atencao = [str(x)[:200] for x in (dados.get("pontos_atencao") or [])][:4]
@@ -7678,7 +7709,10 @@ async def _avaliar_formulario(respostas):
     if not resumo:
         resumo = (f"Candidatura avaliada pela rubrica: nota {nota}/10. "
                   "Veja os critérios e as respostas completas abaixo.")
-    return {"nota": nota, "criterios": criterios, "resumo": resumo,
+    if analise["palavroes"]: atencao.append("Xingou no formulário — nota limitada a 4.")
+    if analise["vazias"] or analise["curtas"]>=3: atencao.append(f"{analise['vazias']} resposta(s) vazia(s) e {analise['curtas']} curta(s) — nota limitada.")
+    if analise["confessou_ia"]: atencao.append("Admitiu usar IA pra preencher — nota limitada a 4.")
+    return {"nota": min(nota,analise["teto"]), "criterios": criterios, "resumo": resumo, "analise": analise,
             "pontos_fortes": fortes, "pontos_atencao": atencao, "fonte": fonte}
 
 
@@ -7693,7 +7727,7 @@ def _embed_formulario(fid, reg):
         title=f"📋 Formulário de staff #{fid} — {rotulo}",
         description=(f"**Player:** <@{reg.get('autor_id')}> (`{reg.get('autor_nome', '?')}`)\n"
                      f"**Nota: {reg.get('nota', '?')}/10** ({reg.get('fonte_nota', 'rubrica')})\n"
-                     f"**Cargo recomendado pela nota:** {_cargo_recomendado_formulario(reg.get('nota'))} "
+                     f"**🤖 Probabilidade de IA:** {reg.get('probabilidade_ia','?')}%\n**Cargo recomendado pela nota:** {_cargo_recomendado_formulario(reg.get('nota'))} "
                      f"— decisão final dos donos\n"
                      f"{reg.get('resumo', '')}"),
         color=cor)
@@ -7872,7 +7906,7 @@ async def _finalizar_formulario(guild, canal, fid, reg):
     avaliacao = await _avaliar_formulario(reg.get("respostas") or {})
     reg.update({"nota": avaliacao["nota"], "criterios": avaliacao["criterios"],
                 "resumo": avaliacao["resumo"], "pontos_fortes": avaliacao["pontos_fortes"],
-                "pontos_atencao": avaliacao["pontos_atencao"], "fonte_nota": avaliacao["fonte"]})
+                "pontos_atencao": avaliacao["pontos_atencao"], "fonte_nota": avaliacao["fonte"], "probabilidade_ia": (avaliacao.get("analise") or {}).get("probabilidade_ia")})
     linhas = [f"Formulário de staff #{fid} — {reg.get('autor_nome')} ({reg.get('autor_id')})",
               f"Nota: {reg['nota']}/10 ({reg['fonte_nota']})",
               f"Cargo recomendado pela nota: {_cargo_recomendado_formulario(reg['nota'])} (decisão final dos donos)", ""]
