@@ -985,6 +985,11 @@ def _interpretar_pedido_admin_local(pergunta, canal_atual=None):
     m = re.search(r"\bmove(?:r)?\s+(?:o\s+)?(?:canal|chat)\s+(.+?)\s+para\s+(?:a\s+)?categoria\s+(.+)$", texto, re.I)
     if m:
         return {"acao": "mover_canal", "nome": limpa(m.group(1)), "categoria": limpa(m.group(2))}
+
+    # "deixa cargo @desabafo bonito" / "deixa bonito o cargo desabafo"
+    m = re.search(r"\b(?:deixa|faz|coloca)\s+(?:o\s+)?cargo\s+(.+?)\s+bonit[oa]$", texto, re.I) or re.search(r"\b(?:deixa|faz)\s+bonit[oa]\s+(?:o\s+)?cargo\s+(.+)$", texto, re.I)
+    if m:
+        return {"acao": "modificar_cargo", "nome": limpa(m.group(1)), "bonito": True}
     # Recolorir cargo existente: "coloca cargo furry tímido rosa",
     # "deixa o cargo furry timido na cor rosa", "coloca rosa no cargo X",
     # "muda a cor do cargo @X pra rosa", "pinta o cargo <@&id> de azul".
@@ -2904,6 +2909,11 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             if autor.id != guild.owner_id and not cargo < autor.top_role:
                 return f"Não posso mudar o cargo **{cargo.name}** porque ele é maior/igual ao seu."
             novo_nome = (pedido.get("novo_nome") or "").strip()
+            if pedido.get("bonito"):
+                base = re.sub(r"^[^a-zA-Z0-9]+", "", cargo.name).strip(" -_・┃") or cargo.name
+                emoji = "💭" if "desabafo" in _normalizar_texto(base) else "✨"
+                novo_nome = f"{emoji}・{base.title()}"
+                pedido = {**pedido, "cor": "#ff007f", "hoist": True, "mentionable": True}
             cor = cor_de_texto(str(pedido.get("cor") or ""))
             if pedido.get("cor") and not cor:
                 return f"Não conheço a cor '{pedido.get('cor')}'. Ex: rosa, roxo, azul, verde, #ff69b4."
@@ -2915,7 +2925,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             config["ultimo_cargo_id"] = cargo.id
             salvar_json(ARQUIVO_CONFIG, config)
             if cor:
-                return f"Pronto: cargo **{cargo.name}** agora tá **{pedido.get('cor')}** ✅"
+                return f"Pronto: cargo **{novo_nome or cargo.name}** bonito, cor **{pedido.get('cor')}**, separado e mencionável ✅" if pedido.get("bonito") else f"Pronto: cargo **{cargo.name}** agora tá **{pedido.get('cor')}** ✅"
             return f"Cargo modificado: **{cargo.name}** ✅"
         if acao == "apagar_cargo":
             cargo = _achar_cargo(guild, nome)
@@ -21201,6 +21211,4 @@ for _nome_slash, _permissao_slash in _PERMISSOES_SLASH.items():
         _comando_slash.default_permissions = discord.Permissions(**{_permissao_slash: True})
 
 if __name__ == "__main__":
-      from blox_module import setup_blox
-      setup_blox(bot)
-      bot.run(TOKEN)
+    bot.run(TOKEN)
