@@ -19516,7 +19516,7 @@ async def on_message(message):
                 return modelo.generate_content([prompt_temas] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_temas = await asyncio.to_thread(_gerar_com_fallback, _chamar_temas)
             m_json = re.search(r"\{.*\}", texto_temas or "", re.S)
-            dados_temas = json.loads(m_json.group(0)) if m_json else {}
+            dados_temas = json.loads(m_json.group(0), strict=False) if m_json else {}
         except Exception as erro:
             await message.channel.send(f"Não consegui ler a foto: {erro}")
             return
@@ -19534,10 +19534,53 @@ async def on_message(message):
     _pendentes_refaz = globals().setdefault("_refaz_pendentes", {})
     _chave_pendente = (message.guild.id, message.author.id)
     _txt_confirma = _normalizar_texto(message.content).strip()
-    if _txt_confirma in ("confirma", "confirmar", "ultron confirma", "ultron confirmar") and _chave_pendente in _pendentes_refaz:
-        _quando, _plano_salvo = _pendentes_refaz.pop(_chave_pendente)
+    _escolha_estilo = {"confirma": "foto", "confirmar": "foto", "ultron confirma": "foto",
+                       "1": "foto", "2": "proprio", "3": "mistura",
+                       "so foto": "foto", "só foto": "foto", "proprio": "proprio",
+                       "próprio": "proprio", "mistura": "mistura", "misturado": "mistura"}
+    if _txt_confirma in _escolha_estilo and _chave_pendente in _pendentes_refaz:
+        _pend = _pendentes_refaz.pop(_chave_pendente)
+        if isinstance(_pend, tuple):
+            _quando, _plano_salvo = _pend; _pend = {}
+        else:
+            _quando, _plano_salvo = _pend.get("quando", 0), _pend.get("plano", [])
         if time.time() - _quando > 60:
             await message.channel.send("⏰ Passou dos 60s, a prévia venceu. Manda a foto de novo que eu refaço a prévia.")
+            return
+        _modo = _escolha_estilo[_txt_confirma]
+        if _modo in ("proprio", "mistura") and _pend.get("modelos_foto") is not None:
+            await message.channel.send("Inventando meus caracteres próprios... ⏳")
+            try:
+                _prompt_mix = ("Crie modelos NOVOS de nomes de cargos de Discord com combinacoes raras de caracteres Unicode "
+                    "que existem, no mesmo clima destes modelos: " + " | ".join(_pend["modelos_foto"][:5]) +
+                    ". Monte 5 modelos trocando o emoji por {emoji} e o nome por {nome}. Responda SO JSON: "
+                    "{\"modelos\":[\"...{emoji}...{nome}...\"]}.")
+                def _chamar_mix(modelo):
+                    return modelo.generate_content(_prompt_mix).text
+                _txt_mix = await asyncio.to_thread(_gerar_com_fallback, _chamar_mix)
+                _m_mix = re.search(r"\{.*\}", _txt_mix or "", re.S)
+                _modelos_proprios = [str(m).strip() for m in (json.loads(_m_mix.group(0), strict=False) if _m_mix else {}).get("modelos", []) if "{nome}" in str(m)][:10]
+            except Exception:
+                _modelos_proprios = []
+            if not _modelos_proprios:
+                await message.channel.send("Não consegui inventar agora 😕 Manda a foto de novo e escolhe 1 (só foto).")
+                return
+            _modelos_usar = _modelos_proprios if _modo == "proprio" else [
+                m for par in zip(_pend["modelos_foto"], _modelos_proprios) for m in par] or _modelos_proprios
+            _novo_plano = []
+            for _i, (_cid, _nome_antigo, _cor_v) in enumerate(_plano_salvo):
+                _cargo_m = message.guild.get_role(_cid)
+                if _cargo_m is None:
+                    continue
+                _base_m = re.sub(r"\s+", " ", re.sub(r"[^A-Za-zÀ-ÿ0-9\s/-]", " ", _cargo_m.name)).strip(" -") or _cargo_m.name
+                _m_em = re.search(r"[\U0001F300-\U0001FAFF☀-➿]", _cargo_m.name)
+                _res_m = _modelos_usar[_i % len(_modelos_usar)].replace("{nome}", _base_m.title())
+                _res_m = re.sub(r"\s{2,}", " ", _res_m.replace("{emoji}", _m_em.group(0) if _m_em else "")).strip()[:100]
+                _novo_plano.append((_cid, _res_m, _cor_v))
+            _plano_salvo = _novo_plano
+            _previa_mix = "\n".join(f"• **{n}**" for _c, n, _v in _plano_salvo[:10])
+            await message.channel.send(f"🎨 {'Só meus caracteres próprios' if _modo == 'proprio' else 'Foto + meus caracteres misturados'} — prévia:\n{_previa_mix}\n\n⏰ **60 segundos**: manda **confirma** pra executar.")
+            _pendentes_refaz[_chave_pendente] = {"quando": time.time(), "plano": _plano_salvo}
             return
         feitos_c, falhou_c = 0, 0
         for _cargo_id, _novo_nome, _cor_valor in _plano_salvo:
@@ -19577,7 +19620,7 @@ async def on_message(message):
                 return modelo.generate_content(prompt_inventa).text
             texto_inv = await asyncio.to_thread(_gerar_com_fallback, _chamar_inventa)
             m_json = re.search(r"\{.*\}", texto_inv or "", re.S)
-            estilo_inv = json.loads(m_json.group(0)) if m_json else {}
+            estilo_inv = json.loads(m_json.group(0), strict=False) if m_json else {}
         except Exception as erro:
             await message.channel.send(f"Não consegui inventar o estilo: {erro}")
             return
@@ -19629,7 +19672,7 @@ async def on_message(message):
                 return modelo.generate_content([prompt_refaz] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_refaz = await asyncio.to_thread(_gerar_com_fallback, _chamar_refaz)
             m_json = re.search(r"\{.*\}", texto_refaz or "", re.S)
-            estilo = json.loads(m_json.group(0)) if m_json else {}
+            estilo = json.loads(m_json.group(0), strict=False) if m_json else {}
         except Exception as erro:
             await message.channel.send(f"Não consegui ler a foto: {erro}")
             return
@@ -19681,10 +19724,12 @@ async def on_message(message):
         if "confirm" not in _txt_refaz:
             previa = "\n".join(f"• {r.name} → **{novo}**" for r, novo, _c in plano[:15])
             extra = f"\n…e mais {len(plano) - 15} cargo(s)." if len(plano) > 15 else ""
-            globals().setdefault("_refaz_pendentes", {})[(message.guild.id, message.author.id)] = (
-                time.time(), [(r.id, novo, (c.value if c else None)) for r, novo, c in plano])
+            globals().setdefault("_refaz_pendentes", {})[(message.guild.id, message.author.id)] = {
+                "quando": time.time(),
+                "plano": [(r.id, novo, (c.value if c else None)) for r, novo, c in plano],
+                "modelos_foto": modelos}
             await message.channel.send(
-                f"🎨 Prévia: vou refazer **{len(plano)} cargo(s)** nesse estilo (nome base mantido, cor da foto, separado e mencionável):\n{previa}{extra}\n\n⏰ Você tem **60 segundos**: manda só **confirma** pra executar (não precisa mandar a foto de novo).")
+                f"🎨 Prévia: vou refazer **{len(plano)} cargo(s)** nesse estilo (nome base mantido, cor da foto, separado e mencionável):\n{previa}{extra}\n\nComo você quer os caracteres? Responde em **60 segundos**:\n**1** — só os que têm na foto\n**2** — só caracteres próprios meus, inventados no mesmo clima\n**3** — mistura: estilo da foto junto com os meus\n(ou manda **confirma** = opção 1)")
             return
         feitos_r, falhou_r = 0, 0
         for cargo_r, novo_nome, nova_cor in plano:
@@ -19714,7 +19759,7 @@ async def on_message(message):
                 return modelo.generate_content([prompt_estilo] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_estilo = await asyncio.to_thread(_gerar_com_fallback, _chamar_estilo)
             m_json = re.search(r"\{.*\}", texto_estilo or "", re.S)
-            estrutura = json.loads(m_json.group(0)) if m_json else {}
+            estrutura = json.loads(m_json.group(0), strict=False) if m_json else {}
         except Exception as erro:
             await message.channel.send(f"Não consegui ler a foto: {erro}")
             return
