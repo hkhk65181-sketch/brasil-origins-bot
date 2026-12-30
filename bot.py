@@ -11582,7 +11582,6 @@ async def resumo_tarefas_cmd(ctx):
     await ctx.send(embed=embed)
 
 
-@bot.event
 async def _loop_otimizar_ram():
     import gc
     while True:
@@ -11593,6 +11592,7 @@ async def _loop_otimizar_ram():
         except Exception: pass
 
 
+@bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
     print("IA:", "ligada" if ia_modelo else "desligada")
