@@ -19544,8 +19544,8 @@ async def on_message(message):
             _quando, _plano_salvo = _pend; _pend = {}
         else:
             _quando, _plano_salvo = _pend.get("quando", 0), _pend.get("plano", [])
-        if time.time() - _quando > 60:
-            await message.channel.send("⏰ Passou dos 60s, a prévia venceu. Manda a foto de novo que eu refaço a prévia.")
+        if time.time() - _quando > 300:
+            await message.channel.send("⏰ Passou dos 5 minutos, a prévia venceu. Manda a foto de novo que eu refaço a prévia.")
             return
         _modo = _escolha_estilo[_txt_confirma]
         if _modo in ("proprio", "mistura") and _pend.get("modelos_foto") is not None:
@@ -19579,7 +19579,7 @@ async def on_message(message):
                 _novo_plano.append((_cid, _res_m, _cor_v))
             _plano_salvo = _novo_plano
             _previa_mix = "\n".join(f"• **{n}**" for _c, n, _v in _plano_salvo[:10])
-            await message.channel.send(f"🎨 {'Só meus caracteres próprios' if _modo == 'proprio' else 'Foto + meus caracteres misturados'} — prévia:\n{_previa_mix}\n\n⏰ **60 segundos**: manda **confirma** pra executar.")
+            await message.channel.send(f"🎨 {'Só meus caracteres próprios' if _modo == 'proprio' else 'Foto + meus caracteres misturados'} — prévia:\n{_previa_mix}\n\n⏰ **5 minutos**: manda **confirma** pra executar.")
             _pendentes_refaz[_chave_pendente] = {"quando": time.time(), "plano": _plano_salvo}
             return
         feitos_c, falhou_c = 0, 0
@@ -19653,7 +19653,7 @@ async def on_message(message):
         previa_inv = "\n".join(f"• {r.name} → **{novo}**" for r, novo, _c in plano_inv[:15])
         extra_inv = f"\n…e mais {len(plano_inv) - 15} cargo(s)." if len(plano_inv) > 15 else ""
         await message.channel.send(
-            f"🎨 Estilo novo inventado ({tema_estilo}) — prévia de **{len(plano_inv)} cargo(s)**:\n{previa_inv}{extra_inv}\n\n⏰ Você tem **60 segundos**: manda só **confirma** pra executar. Não gostou? Pede outro tema que eu invento outro.")
+            f"🎨 Estilo novo inventado ({tema_estilo}) — prévia de **{len(plano_inv)} cargo(s)**:\n{previa_inv}{extra_inv}\n\n⏰ Você tem **5 minutos**: manda só **confirma** pra executar. Não gostou? Pede outro tema que eu invento outro.")
         return
     _txt_refaz = _normalizar_texto(message.content)
     if message.attachments and re.search(r"\b(refaz|refazer|recria|recriar|renomeia|renomear|arruma|arrumar|muda|mudar|deixa|deixar)\b.*\bcargos?\b", _txt_refaz) and ("foto" in _txt_refaz or "estilo" in _txt_refaz or "todos" in _txt_refaz):
@@ -19729,7 +19729,7 @@ async def on_message(message):
                 "plano": [(r.id, novo, (c.value if c else None)) for r, novo, c in plano],
                 "modelos_foto": modelos}
             await message.channel.send(
-                f"🎨 Prévia: vou refazer **{len(plano)} cargo(s)** nesse estilo (nome base mantido, cor da foto, separado e mencionável):\n{previa}{extra}\n\nComo você quer os caracteres? Responde em **60 segundos**:\n**1** — só os que têm na foto\n**2** — só caracteres próprios meus, inventados no mesmo clima\n**3** — mistura: estilo da foto junto com os meus\n(ou manda **confirma** = opção 1)")
+                f"🎨 Prévia: vou refazer **{len(plano)} cargo(s)** nesse estilo (nome base mantido, cor da foto, separado e mencionável):\n{previa}{extra}\n\nComo você quer os caracteres? Responde em **5 minutos**:\n**1** — só os que têm na foto\n**2** — só caracteres próprios meus, inventados no mesmo clima\n**3** — mistura: estilo da foto junto com os meus\n(ou manda **confirma** = opção 1)")
             return
         feitos_r, falhou_r = 0, 0
         for cargo_r, novo_nome, nova_cor in plano:
