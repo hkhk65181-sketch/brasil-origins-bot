@@ -19525,6 +19525,82 @@ async def on_message(message):
             message.guild, message.author, message.channel, temas_foto, " na foto")
         await message.channel.send(resposta_insp)
         return
+    # "refaz todos os cargos naquele estilo da foto confirma" + foto(s):
+    # le o PADRAO dos cargos da foto (emoji, separador, caixa, cores) e
+    # reaplica em TODOS os cargos existentes, mantendo o nome base de cada um.
+    # Sem "confirma" no fim: so mostra previa de como ficaria.
+    _txt_refaz = _normalizar_texto(message.content)
+    if message.attachments and re.search(r"\b(refaz|refazer|recria|recriar|renomeia|renomear|arruma|arrumar|muda|mudar|deixa|deixar)\b.*\bcargos?\b", _txt_refaz) and ("foto" in _txt_refaz or "estilo" in _txt_refaz or "todos" in _txt_refaz):
+        if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator):
+            await message.channel.send("Só dono/Administrador pode refazer todos os cargos 🙂")
+            return
+        fotos = [a for a in message.attachments if (a.content_type or "").startswith("image/")]
+        if not fotos:
+            await message.channel.send("Manda a foto do estilo junto: 'Ultron refaz todos os cargos naquele estilo da foto confirma' 📸")
+            return
+        await message.channel.send(f"Lendo o estilo dos cargos em {len(fotos)} foto(s)... ⏳")
+        try:
+            dados_fotos = [(f.content_type, await f.read()) for f in fotos[:10]]
+            prompt_refaz = ("Olhe a foto de cargos de um servidor Discord. Extraia o PADRAO visual dos cargos: emojis usados (na ordem), separador entre emoji e nome (ex.: '・', '┃', ' | ', ' - ', ' '), caixa do nome (maiuscula, titulo ou minuscula), cores dos nomes em hex #rrggbb (na ordem) e os cargos visiveis com nome exato e cor. Responda SO JSON valido: {\"emojis\":[\"...\"],\"separador\":\"...\",\"caixa\":\"maiuscula|titulo|minuscula\",\"cores\":[\"#rrggbb\"],\"cargos\":[{\"nome\":\"...\",\"cor\":\"#rrggbb\"}]}. Nao invente o que nao aparece.")
+            def _chamar_refaz(modelo):
+                return modelo.generate_content([prompt_refaz] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
+            texto_refaz = await asyncio.to_thread(_gerar_com_fallback, _chamar_refaz)
+            m_json = re.search(r"\{.*\}", texto_refaz or "", re.S)
+            estilo = json.loads(m_json.group(0)) if m_json else {}
+        except Exception as erro:
+            await message.channel.send(f"Não consegui ler a foto: {erro}")
+            return
+        emojis = [str(e).strip() for e in estilo.get("emojis", []) if str(e).strip()][:30]
+        cores = [cor_de_texto(str(c)) for c in estilo.get("cores", [])]
+        cores = [c for c in cores if c]
+        if not cores:
+            cores = [cor_de_texto(str(c.get("cor") or "")) for c in estilo.get("cargos", []) if isinstance(c, dict)]
+            cores = [c for c in cores if c]
+        separador = str(estilo.get("separador") or "・")[:5]
+        caixa = _normalizar_texto(str(estilo.get("caixa") or "titulo"))
+        def _base_cargo(nome):
+            base = re.sub(r"[^\w\sÀ-ÿ-]", " ", nome, flags=re.UNICODE)
+            return re.sub(r"\s+", " ", base).strip(" -") or nome
+        def _formatar_cargo(nome, indice):
+            base = _base_cargo(nome)
+            if caixa == "maiuscula":
+                base = base.upper()
+            elif caixa == "minuscula":
+                base = base.lower()
+            else:
+                base = base.title()
+            # Nao copia emoji da foto: mantem o emoji que o cargo ja tem
+            # (se tiver) e aplica so separador, caixa e cor do estilo.
+            m_emoji = re.match(r"^([^\w\sÀ-ÿ]+)", nome.strip())
+            emoji_atual = m_emoji.group(1).strip(" ・┃|-") if m_emoji else ""
+            if emoji_atual:
+                return f"{emoji_atual}{separador}{base}"[:100]
+            return base[:100]
+        alvos = [r for r in sorted(message.guild.roles, key=lambda r: -r.position)
+                 if not r.is_default() and not r.managed and r < message.guild.me.top_role]
+        if not alvos:
+            await message.channel.send("Não achei cargo que eu consiga mexer (preciso estar acima deles na lista) 😕")
+            return
+        plano = [(r, _formatar_cargo(r.name, i), cores[i % len(cores)] if cores else None)
+                 for i, r in enumerate(alvos)]
+        if "confirm" not in _txt_refaz:
+            previa = "\n".join(f"• {r.name} → **{novo}**" for r, novo, _c in plano[:15])
+            extra = f"\n…e mais {len(plano) - 15} cargo(s)." if len(plano) > 15 else ""
+            await message.channel.send(
+                f"🎨 Prévia: vou refazer **{len(plano)} cargo(s)** nesse estilo (nome base mantido, cor da foto, separado e mencionável):\n{previa}{extra}\n\nPra executar, manda a foto de novo com: **Ultron refaz todos os cargos naquele estilo da foto confirma**")
+            return
+        feitos_r, falhou_r = 0, 0
+        for cargo_r, novo_nome, nova_cor in plano:
+            try:
+                await cargo_r.edit(name=novo_nome, colour=nova_cor or cargo_r.colour,
+                                   hoist=True, mentionable=True,
+                                   reason=f"Refazer cargos no estilo da foto pedido por {message.author}")
+                feitos_r += 1
+            except Exception:
+                falhou_r += 1
+            await asyncio.sleep(0.35)
+        await message.channel.send(f"✅ Refiz **{feitos_r} cargo(s)** no estilo da foto." + (f" {falhou_r} falharam (permissão/posição)." if falhou_r else ""))
+        return
     if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|cargos?|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto|dos cargos?)|servidor\s+da\s+foto|cargos?\s+(desse|deste|da foto|de outro)", _normalizar_texto(message.content)) and message.attachments:
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
