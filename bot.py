@@ -5876,6 +5876,100 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
     return resposta[:1900]
 
 
+# --- Conversa IA em 2 respostas distintas (2026-12-30) -------------------
+# Pedido do dono: "gera duas respostas mas que nao seja repetido".
+# 1a responde direto; 2a complementa de outro angulo, sem repetir
+# saudacao/frase/ideia. Se a 2a vier parecida, regenera 1x; se continuar
+# parecida (ou vazia), omite a 2a. Comandos/acoes/previas/erros seguem
+# com 1 mensagem so: este caminho e so da conversa livre com a IA.
+# A dedupe por message.id no on_message impede o mesmo gatilho de
+# processar 2x (replay do gateway/reconexao) e virar 4 respostas.
+_msgs_processadas = {}  # message.id -> timestamp (TTL 10 min, teto 2000)
+_locks_conversa_ia = {}  # (canal_id, autor_id) -> asyncio.Lock
+
+
+def _msg_ja_processada(message_id, agora=None):
+    """True se esta mensagem ja entrou no on_message (nao processa de novo)."""
+    agora = time.time() if agora is None else agora
+    visto = _msgs_processadas.get(message_id)
+    if visto is not None and agora - visto < 600:
+        return True
+    _msgs_processadas[message_id] = agora
+    if len(_msgs_processadas) > 2000:
+        corte = agora - 600
+        for _mid in [m for m, t in _msgs_processadas.items() if t < corte]:
+            del _msgs_processadas[_mid]
+        while len(_msgs_processadas) > 2000:
+            del _msgs_processadas[next(iter(_msgs_processadas))]
+    return False
+
+
+_STOP_SIMILARIDADE = {"que", "para", "pra", "com", "uma", "uns", "umas",
+                      "dos", "das", "isso", "esse", "essa", "este", "esta",
+                      "voce", "como", "mais", "muito", "tambem", "aqui",
+                      "entao", "porque", "quando", "onde", "sobre"}
+
+
+def _similaridade_respostas(a, b):
+    """0..1: quanto a 2a resposta repete a 1a (tokens + sequencia)."""
+    import difflib
+    na = re.sub(r"\s+", " ", _normalizar_texto(a or "")).strip()
+    nb = re.sub(r"\s+", " ", _normalizar_texto(b or "")).strip()
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    ta = {w for w in re.findall(r"[a-z0-9]{3,}", na)
+          if w not in _STOP_SIMILARIDADE}
+    tb = {w for w in re.findall(r"[a-z0-9]{3,}", nb)
+          if w not in _STOP_SIMILARIDADE}
+    jaccard = len(ta & tb) / len(ta | tb) if ta and tb else 0.0
+    sequencia = difflib.SequenceMatcher(None, na, nb).ratio()
+    return max(jaccard, sequencia)
+
+
+async def _gerar_segunda_resposta(canal_id, pergunta, autor, guild,
+                                  autor_id, primeira):
+    """2a mensagem da conversa: complemento de outro angulo, sem repetir
+    a 1a. Parecida demais -> regenera 1x; persistindo, devolve None."""
+    for tentativa in range(2):
+        reforco = (" A tentativa anterior ficou parecida demais com a "
+                   "primeira: muda completamente o angulo e as palavras."
+                   if tentativa else "")
+        instrucao = (
+            "[Segunda mensagem da mesma conversa. A primeira ja foi "
+            f"enviada: \"{(primeira or '')[:600]}\"] Pergunta original: "
+            f"{pergunta}\nEscreva SO a segunda mensagem, curta: um "
+            "complemento ou comentario de OUTRO angulo (um detalhe a mais, "
+            "uma dica, uma curiosidade ou uma pergunta de volta). PROIBIDO "
+            "repetir saudacao, frase ou ideia da primeira, e proibido "
+            "comecar igual a ela." + reforco)
+        segunda = await responder_com_ia(canal_id, instrucao, autor,
+                                         guild, autor_id)
+        segunda = (segunda or "").strip()
+        if not segunda:
+            return None
+        if _similaridade_respostas(primeira, segunda) < 0.55:
+            return segunda
+    print("Conversa IA: 2a resposta omitida (parecida demais com a 1a).")
+    return None
+
+
+async def _enviar_conversa_ia_duas(enviar, canal_id, pergunta, autor,
+                                   guild, autor_id, primeira):
+    """Manda a 1a resposta e, em seguida, a 2a distinta (se gerada).
+    Lock por canal/autor serializa conversas simultaneas da mesma
+    pessoa pra nao intercalar pares de respostas."""
+    chave = (canal_id, autor_id)
+    lock = _locks_conversa_ia.setdefault(chave, asyncio.Lock())
+    async with lock:
+        await _enviar_resposta_modo(enviar, primeira)
+        segunda = await _gerar_segunda_resposta(
+            canal_id, pergunta, autor, guild, autor_id, primeira)
+        if segunda:
+            await _enviar_resposta_modo(enviar, segunda)
+
+
 def cor_de_texto(texto):
     """' #ff00aa ' ou 'vermelho' vira discord.Color. Volta None se não der."""
     texto = _normalizar_texto(texto or "").strip()
@@ -11840,6 +11934,8 @@ async def _loop_otimizar_ram():
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
+    import socket as _socket
+    print(f"Instancia: host={_socket.gethostname()} pid={os.getpid()}")
     print("IA:", "ligada" if ia_modelo else "desligada")
     print("Speechify:", await asyncio.to_thread(_speechify_status))
     print("ElevenLabs:", await asyncio.to_thread(_elevenlabs_status))
@@ -17976,8 +18072,14 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
         resposta = await responder_com_ia(ctx.channel.id, pergunta, ctx.author.display_name, ctx.guild, ctx.author.id)
         resposta = await _anexar_gif_reacao(resposta)
         if not (resposta or "").strip():
-            resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-    await _enviar_resposta_modo(ctx.send, resposta)
+            resposta = ""
+    if resposta:
+        await _enviar_conversa_ia_duas(
+            ctx.send, ctx.channel.id, pergunta, ctx.author.display_name,
+            ctx.guild, ctx.author.id, resposta)
+    else:
+        await ctx.send(
+            "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅")
 
 
 
@@ -19510,6 +19612,9 @@ async def on_message(message):
     """Responde quando marcarem o bot, e deixa os comandos funcionarem."""
     if message.author.bot:
         return
+    if _msg_ja_processada(message.id):
+        print(f"Mensagem {message.id} ja processada, ignorando repetida.")
+        return
     if message.guild is None:
         _pedido_dm = _parse_pedido_ultron(message.content)
         if _pedido_dm is not None and _eh_dono_ultron(message.author, None):
@@ -20635,8 +20740,15 @@ async def on_message(message):
             )
             resposta = await _anexar_gif_reacao(resposta)
             if not (resposta or "").strip():
-                resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
-        await _enviar_resposta_modo(message.channel.send, resposta)
+                resposta = ""
+        if resposta:
+            await _enviar_conversa_ia_duas(
+                message.channel.send, message.channel.id, pergunta,
+                message.author.display_name, message.guild,
+                message.author.id, resposta)
+        else:
+            await message.channel.send(
+                "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅")
         return
 
     # Pedido de cargo/canal falando normal SEM marcarem o bot: só staff, e só
