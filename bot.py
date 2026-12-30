@@ -672,12 +672,103 @@ def info_servidor(guild, incluir_membros=True):
 acoes_em_andamento = {}
 
 
-def _registrar_acao(guild_id, coro):
+_acoes_chaves = {}
+
+
+def _registrar_acao(guild_id, coro, chave=None):
+    """Registra job em massa; mesma chave ativa nao duplica progresso."""
+    if chave:
+        atual = _acoes_chaves.get((guild_id, chave))
+        if atual is not None and not atual.done():
+            coro.close()
+            return None
     tarefa = asyncio.create_task(coro)
     acoes_em_andamento.setdefault(guild_id, set()).add(tarefa)
-    tarefa.add_done_callback(lambda t: acoes_em_andamento.get(guild_id, set()).discard(t))
+    if chave:
+        _acoes_chaves[(guild_id, chave)] = tarefa
+    def _limpar(t, gid=guild_id, ch=chave):
+        acoes_em_andamento.get(gid, set()).discard(t)
+        if ch and _acoes_chaves.get((gid, ch)) is t:
+            _acoes_chaves.pop((gid, ch), None)
+    tarefa.add_done_callback(_limpar)
     return tarefa
 
+
+
+ACOES_MASSA = ("inspirar_servidor", "copiar_servidor", "organizar_chats",
+               "criar_canais_massa", "criar_canais_organizado",
+               "apagar_canais_massa")
+
+
+def _confirmou_no_fim(pergunta):
+    norm = _normalizar_texto(pergunta or "")
+    return bool(re.search(r"\bconfirm(?:a|ar)\b(?:\s+(?:ai|agora|por favor|pfv))*[.!?]*$", norm)) \
+        and not re.search(r"\b(?:sem|nao|nunca)\s+confirm", norm)
+
+
+def _chamou_o_bot(message, pergunta):
+    """Mencao, apelido vocativo ou reply a mensagem do bot. Sem message
+    (comando prefixo/!ia) o pedido ja e explicito."""
+    if message is None:
+        return True
+    bot_id = getattr(getattr(bot, "user", None), "id", None)
+    if bot_id and any(getattr(m, "id", None) == bot_id
+                      for m in (getattr(message, "mentions", None) or [])):
+        return True
+    ref = getattr(getattr(message, "reference", None), "resolved", None)
+    if ref is not None and bot_id and getattr(getattr(ref, "author", None), "id", None) == bot_id:
+        return True
+    norm = _normalizar_texto(pergunta or getattr(message, "content", "") or "")
+    return bool(re.match(r"^(?:ei\s+|opa\s+|oi\s+)?(?:ultron|brasil origins)\b", norm))
+
+
+def _massa_silenciosa(pergunta):
+    """Citar/perguntar/relatar/negar/conversar sobre massa = silencio."""
+    bruto = str(pergunta or "")
+    norm = _normalizar_texto(bruto)
+    if "?" in bruto:
+        return True
+    if re.match(r"^(?:ultron\s+)?(?:quem|como|quando|onde|qual|quais|por ?que|porque|sera|da pra|consegue|pode|voce sabe|o que)\b", norm):
+        return True
+    if re.search(r"\b(?:citei|mencionei|falei de|falaram de|ele falou|ela falou|rei falou|perguntou|perguntando|relatou|disse que|conversando sobre|falando sobre|sobre inspirar|sobre copiar|sobre organizar|nao era pra|nao faz|nao cria|nao copia|nao organiza|nao apaga|nunca|sem querer|sem confirma|para de|parou de|ficou fazendo|fez sozinho|sem ninguem pedir)\b", norm):
+        return True
+    return False
+
+
+def _imperativo_massa(acao, pergunta):
+    norm = _normalizar_texto(pergunta or "")
+    norm = re.sub(r"<@!?\d+>", " ", norm)
+    norm = re.sub(r"^(?:ei\s+|opa\s+|oi\s+)?(?:ultron|brasil origins)\b[\s,:-]*", "", norm)
+    padroes = {
+        "inspirar_servidor": r"^(?:se\s+inspir\w*|inspir\w*|(?:cria|criar|crie|faz|fazer|gera|gerar)\b.*\binspir)",
+        "copiar_servidor": r"^(?:copia|copiar|clona|clonar)\b",
+        "organizar_chats": r"^(?:organiza|organizar|customiza|customizar|arruma|arrumar)\b",
+        "criar_canais_massa": r"^(?:cria|criar|crie|faz|fazer|gera|gerar)\b",
+        "criar_canais_organizado": r"^(?:cria|criar|crie|faz|fazer|gera|gerar)\b",
+        "apagar_canais_massa": r"^(?:apaga|apagar|exclui|excluir|deleta|deletar|remove|remover|tira|tirar|deixa\s+so|so\s+deixa)\b",
+    }
+    return bool(re.search(padroes.get(acao, r"$^"), norm))
+
+
+def _trava_massa(acao, pergunta, message):
+    """None=executa; 'silencio'=nao executa nem responde; texto=aviso.
+    Massa so com imperativo claro chamando o bot + confirma NO FIM."""
+    if _massa_silenciosa(pergunta) or not _chamou_o_bot(message, pergunta) \
+            or not _imperativo_massa(acao, pergunta):
+        return "silencio"
+    if not _confirmou_no_fim(pergunta):
+        exemplos = {
+            "inspirar_servidor": "Ultron se inspira no Gen pirates confirma",
+            "copiar_servidor": "Ultron copia servidor confirma",
+            "organizar_chats": "Ultron organiza os chats confirma",
+            "criar_canais_massa": "Ultron cria 20 chats confirma",
+            "criar_canais_organizado": "Ultron cria maximos de chats organizado confirma",
+            "apagar_canais_massa": "Ultron apaga todos chats so deixa esse confirmar",
+        }
+        return ("⚠️ Isso mexe em muitos chats/cargos de uma vez, então não "
+                "comecei. Se é pra fazer mesmo, manda chamando o bot com "
+                f"**confirma** no fim. Ex: `{exemplos.get(acao, 'Ultron confirma')}`")
+    return None
 
 PALAVRAS_ADMIN = ("cria", "criar", "muda", "mudar", "modifica", "modificar",
                   "renomeia", "renomear", "apaga", "apagar", "exclui", "excluir",
@@ -2454,7 +2545,8 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
             partes.append("Não apaguei nem renomeei nada que já existia.")
             try: await canal_atual.send(" ".join(partes))
             except Exception: pass
-    _registrar_acao(guild.id, _inspirar())
+    if _registrar_acao(guild.id, _inspirar(), chave="inspirar") is None:
+        return "⏳ Já tem uma estrutura inspirada sendo criada nesse servidor; não comecei outra (fala 'para' pra cancelar a atual)."
     return (f"Criando estrutura **inspirada**{fonte_desc} — temas: {', '.join(temas)}. "
             f"Vou criar categorias, chats e cargos com nomes próprios, sem copiar igual e sem apagar nada... "
             f"pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
@@ -2879,6 +2971,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
     # Tema natalino em todos os chats: antes do "renomear todos" genérico
     # (que embelezaria sem Natal) e da IA. Só dono/ADM + trava do confirma.
     tema_natal = _pedido_tema_natalino(pergunta)
+    if tema_natal and not _chamou_o_bot(message, pergunta):
+        return None
     if tema_natal:
         if not _pode_tema_natalino(autor, guild):
             return "🎄 Tema natalino nos chats é só dono/Administrador 🙂"
@@ -2912,7 +3006,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     await canal_atual.send(resultado)
                 except Exception:
                     pass
-        _registrar_acao(guild.id, _rodar_tema_natalino())
+        _registrar_acao(guild.id, _rodar_tema_natalino(), chave="tema_natalino")
         if tema_natal == "aplicar":
             return ("🎄 Aplicando tema natalino nos chats... faço backup antes de "
                     "renomear, pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
@@ -2922,6 +3016,10 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
     if "backup" in texto_baixo and any(p in texto_baixo for p in ("volta pro", "volta ao", "voltar pro", "restaura o backup", "restaurar backup", "volta pros nomes", "desfaz")):
         if not pode_administrar(autor, "renomear_canal"):
             return "Só quem tem Gerenciar Canais (ou Administrador) pode voltar os nomes pelo backup 🙂"
+        if not _chamou_o_bot(message, pergunta) or _massa_silenciosa(pergunta):
+            return None
+        if not _confirmou_no_fim(pergunta):
+            return "⚠️ Voltar backup mexe em muitos chats/cargos. Manda chamando o bot com **confirma** no fim pra executar."
         qual = "primeiro" if "primeiro" in texto_baixo else "ultimo"
         m_num = re.search(r"backup\s+(\d+)", texto_baixo)
         if m_num:
@@ -2936,9 +3034,11 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                    and any(p in texto_baixo for p in ("renomeia", "renomear", "renomeiar", "refaz", "nome bonito", "nomes bonitos", "mais bonito", "mais bonitos")))
     quer_estilo = any(p in texto_baixo for p in ("neon", "fonte sans", "sans")) and any(p in texto_baixo for p in ("faz", "chat", "canal", "nome"))
     if quer_todos or quer_plural or quer_estilo:
-        if "organiza" in texto_baixo and "confirm" not in texto_baixo:
-            return ("⚠️ Isso mexe em TODOS os chats. Se é isso mesmo, "
-                    "manda a mesma frase com **confirma** no fim.")
+        if not _chamou_o_bot(message, pergunta) or _massa_silenciosa(pergunta):
+            return None
+        if not _confirmou_no_fim(pergunta):
+            return ("⚠️ Isso mexe em TODOS os chats, então não comecei. "
+                    "Manda chamando o bot com **confirma** no fim.")
         if not pode_administrar(autor, "renomear_canal"):
             return "Só quem tem Gerenciar Canais (ou Administrador) pode pedir pra renomear todos os chats 🙂"
         estilo = "neon" if any(p in texto_baixo for p in ("neon", "sans", "clean")) else config.get("nomes_estilo", "")
@@ -2960,6 +3060,12 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
     if acao in ("dar_cargo", "tirar_cargo") and not _veio_local \
             and not _tem_verbo_cargo(pergunta):
         return None
+    if acao in ACOES_MASSA:
+        _trava = _trava_massa(acao, pergunta, message)
+        if _trava == "silencio":
+            return None
+        if _trava:
+            return _trava
     if not pode_administrar(autor, acao):
         if acao == "apagar_canais_massa":
             return "Apagar chats em massa é só dono/Administrador 🙂 Não apaguei nada."
@@ -3383,7 +3489,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                         else:
                             await canal_atual.send(f"✅ Copiei de **{origem.name}**: {feitos_cargos} cargo(s) e {feitos_canais} chat(s) novos (os que já existiam ficaram).")
                     except Exception: pass
-            _registrar_acao(guild.id, _copiar())
+            if _registrar_acao(guild.id, _copiar(), chave="copiar") is None:
+                return "⏳ Já tem uma cópia de servidor rodando; não comecei outra (fala 'para' pra cancelar)."
             return f"Copiando cargos, categorias e chats de **{origem.name}** pra esse servidor... pode demorar ⏳ (fala 'para' pra cancelar)"
         if acao == "organizar_chats":
             secoes = [("📢┃ANÚNCIOS", ["📢┃anúncios","📰┃novidades","📌┃avisos","🎉┃eventos","🔔┃atualizações"]),
@@ -3449,7 +3556,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 if canal_atual is not None:
                     try: await canal_atual.send(f"✅ Organizei {feitos} chat(s) em categorias (anúncios, comunidade, jogos, mídia, suporte e calls), sem renomear em ciclo e sem virar voz em texto.")
                     except Exception: pass
-            _registrar_acao(guild.id, _organizar())
+            if _registrar_acao(guild.id, _organizar(), chave="organizar") is None:
+                return "⏳ Já tem uma organização de chats rodando; não comecei outra (fala 'para' pra cancelar)."
             return "Organizando todos os chats em categorias (anúncios, comunidade, jogos, mídia, suporte)... pode demorar ⏳"
         if acao == "apagar_canais_massa":
             qtd = int(pedido.get("quantidade") or 0)
@@ -3519,7 +3627,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                                 f"#{n}" for n in extras[:10]) + "."
                         await canal_atual.send(msg)
                     except Exception: pass
-            _registrar_acao(guild.id, _apagar_massa())
+            if _registrar_acao(guild.id, _apagar_massa(), chave="apagar_massa") is None:
+                return "⏳ Já tem uma exclusão em massa rodando; não comecei outra (fala 'para' pra cancelar)."
             msg = f"Apagando {len(alvos)} chat(s)/categoria(s)..."
             if manter:
                 msg += f" Vou deixar o {manter.mention}."
@@ -3671,7 +3780,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     partes.append("Não apaguei nem renomeei nenhum chat que já existia.")
                     try: await canal_atual.send(" ".join(partes))
                     except Exception: pass
-            _registrar_acao(guild.id, _criar_organizado())
+            if _registrar_acao(guild.id, _criar_organizado(), chave="criar_organizado") is None:
+                return "⏳ Já tem uma criação organizada rodando; não comecei outra (fala 'para' pra cancelar)."
             extra = f" Você pediu {qtd}, mas o Discord só deixa 500 canais por servidor no total contando categorias (esse já tem {len(guild.channels)}), então vou encher até o teto." if qtd > criar_alvo else ""
             return (f"Criando até {criar_alvo} chat(s) organizados e bonitos, cada parte numa categoria diferente "
                     f"(anúncios, comunidade, jogos, mídia, suporte...), sem apagar nem renomear os que já existem... "
@@ -3710,7 +3820,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     extra = f" Você pediu {qtd}, mas o limite do Discord é 500 canais por servidor." if qtd > criar else ""
                     try: await canal_atual.send(f"✅ Criei {feitos} chat(s) `{base}-N`.{extra}")
                     except Exception: pass
-            _registrar_acao(guild.id, _massa())
+            if _registrar_acao(guild.id, _massa(), chave="criar_massa") is None:
+                return "⏳ Já tem uma criação em massa rodando; não comecei outra (fala 'para' pra cancelar)."
             extra = f" Você pediu {qtd}, mas o Discord só deixa 500 canais por servidor no total (esse já tem {len(guild.channels)}), então vou criar {criar}." if qtd > criar else ""
             return f"Criando {criar} chat(s) `{base}-1`, `{base}-2`... pode demorar por causa do limite do Discord ⏳{extra}"
         if acao == "acesso_canal":
@@ -5886,6 +5997,17 @@ async def responder_com_ia(canal_id, pergunta, autor, guild=None, autor_id=None)
 # processar 2x (replay do gateway/reconexao) e virar 4 respostas.
 _msgs_processadas = {}  # message.id -> timestamp (TTL 10 min, teto 2000)
 _locks_conversa_ia = {}  # (canal_id, autor_id) -> asyncio.Lock
+# Trava forte anti-duplicada (2026-12-30, chat-admin): a trava antiga so
+# comparava a 2a resposta com a 1a DO MESMO par. Gatilho novo (outra
+# mensagem, outro caminho IA) gerava saudacao quase igual de novo, sem
+# nada lembrar do que ja foi enviado. Agora: cada gatilho reivindica no
+# maximo 1 par, e toda resposta de conversa enviada fica registrada
+# (hash + texto normalizado) por 2 min; resposta similar pro mesmo
+# autor no mesmo canal nessa janela e suprimida. Comando/acao nao passa
+# por aqui, entao nao e bloqueado.
+_pares_ia_reivindicados = {}  # gatilho_id -> timestamp (TTL 10 min)
+_respostas_ia_recentes = []  # [{canal, autor, hash, texto, quando, gatilho}]
+_JANELA_ANTI_DUPLICADA_IA = 120  # segundos
 
 
 def _msg_ja_processada(message_id, agora=None):
@@ -5925,7 +6047,96 @@ def _similaridade_respostas(a, b):
           if w not in _STOP_SIMILARIDADE}
     jaccard = len(ta & tb) / len(ta | tb) if ta and tb else 0.0
     sequencia = difflib.SequenceMatcher(None, na, nb).ratio()
-    return max(jaccard, sequencia)
+    # Contencao: saudacao curta repetida dentro de frase maior
+    # ("Opa pai, blz? Salve!" -> "...Salve pro criador...") tem jaccard
+    # baixo mas quase todos os tokens da curta estao na longa.
+    contencao = (len(ta & tb) / min(len(ta), len(tb))
+                 if ta and tb and min(len(ta), len(tb)) >= 3 else 0.0)
+    return max(jaccard, sequencia, contencao * 0.9)
+
+
+def _hash_resposta_ia(texto):
+    import hashlib
+    norm = re.sub(r"\s+", " ", _normalizar_texto(texto or "")).strip()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def _reivindicar_par_ia(gatilho_id, agora=None):
+    """True se este gatilho ainda nao gerou par (reivindica agora).
+    Sem gatilho (chamada interna antiga) nao trava. Check+set sem await
+    no meio: atomico no event loop."""
+    if gatilho_id is None:
+        return True
+    agora = time.time() if agora is None else agora
+    visto = _pares_ia_reivindicados.get(gatilho_id)
+    if visto is not None and agora - visto < 600:
+        return False
+    _pares_ia_reivindicados[gatilho_id] = agora
+    if len(_pares_ia_reivindicados) > 2000:
+        corte = agora - 600
+        for _gid in [g for g, t in _pares_ia_reivindicados.items()
+                     if t < corte]:
+            del _pares_ia_reivindicados[_gid]
+        while len(_pares_ia_reivindicados) > 2000:
+            del _pares_ia_reivindicados[
+                next(iter(_pares_ia_reivindicados))]
+    return True
+
+
+def _limpar_respostas_ia_recentes(agora):
+    corte = agora - _JANELA_ANTI_DUPLICADA_IA
+    _respostas_ia_recentes[:] = [
+        r for r in _respostas_ia_recentes if r["quando"] >= corte]
+
+
+def _resposta_ia_repetida(canal_id, autor_id, texto, agora=None):
+    """True se ja mandei resposta igual/similar pro mesmo autor neste
+    canal nos ultimos 2 min (hash igual ou similaridade >= 0,55)."""
+    if not (texto or "").strip():
+        return True
+    agora = time.time() if agora is None else agora
+    _limpar_respostas_ia_recentes(agora)
+    h = _hash_resposta_ia(texto)
+    for r in _respostas_ia_recentes:
+        if r["canal"] != canal_id or r["autor"] != autor_id:
+            continue
+        if r["hash"] == h:
+            return True
+        if _similaridade_respostas(r["texto"], texto) >= 0.55:
+            return True
+    return False
+
+
+def _registrar_resposta_ia(canal_id, autor_id, texto, gatilho_id=None,
+                           agora=None):
+    agora = time.time() if agora is None else agora
+    _limpar_respostas_ia_recentes(agora)
+    registro = {"canal": canal_id, "autor": autor_id,
+                "hash": _hash_resposta_ia(texto), "texto": texto or "",
+                "quando": agora, "gatilho": gatilho_id}
+    _respostas_ia_recentes.append(registro)
+    return registro
+
+
+async def _enviar_ia_sem_repetir(enviar, canal_id, autor_id, texto,
+                                 gatilho_id=None):
+    """Manda 1 resposta de conversa se nao for repetida (2 min, mesmo
+    autor/canal). Reserva no registro ANTES de enviar pra outro caminho
+    simultaneo nao mandar a mesma; se o envio falhar, desfaz a reserva.
+    Devolve True se enviou."""
+    if _resposta_ia_repetida(canal_id, autor_id, texto):
+        print(f"Conversa IA: resposta repetida suprimida "
+              f"(canal {canal_id}, autor {autor_id}).")
+        return False
+    registro = _registrar_resposta_ia(canal_id, autor_id, texto,
+                                      gatilho_id)
+    try:
+        await _enviar_resposta_modo(enviar, texto)
+    except Exception:
+        if registro in _respostas_ia_recentes:
+            _respostas_ia_recentes.remove(registro)
+        raise
+    return True
 
 
 async def _gerar_segunda_resposta(canal_id, pergunta, autor, guild,
@@ -5956,18 +6167,29 @@ async def _gerar_segunda_resposta(canal_id, pergunta, autor, guild,
 
 
 async def _enviar_conversa_ia_duas(enviar, canal_id, pergunta, autor,
-                                   guild, autor_id, primeira):
+                                   guild, autor_id, primeira,
+                                   gatilho_id=None):
     """Manda a 1a resposta e, em seguida, a 2a distinta (se gerada).
     Lock por canal/autor serializa conversas simultaneas da mesma
-    pessoa pra nao intercalar pares de respostas."""
+    pessoa pra nao intercalar pares de respostas. Mesmo gatilho so
+    gera 1 par; resposta similar a uma enviada nos ultimos 2 min pro
+    mesmo autor/canal e suprimida (a outra do par, se distinta, vai)."""
     chave = (canal_id, autor_id)
     lock = _locks_conversa_ia.setdefault(chave, asyncio.Lock())
     async with lock:
-        await _enviar_resposta_modo(enviar, primeira)
+        if not _reivindicar_par_ia(gatilho_id):
+            print(f"Conversa IA: gatilho {gatilho_id} ja gerou par, "
+                  "ignorando duplicado.")
+            return False
+        enviou_primeira = await _enviar_ia_sem_repetir(
+            enviar, canal_id, autor_id, primeira, gatilho_id)
         segunda = await _gerar_segunda_resposta(
             canal_id, pergunta, autor, guild, autor_id, primeira)
+        enviou_segunda = False
         if segunda:
-            await _enviar_resposta_modo(enviar, segunda)
+            enviou_segunda = await _enviar_ia_sem_repetir(
+                enviar, canal_id, autor_id, segunda, gatilho_id)
+        return enviou_primeira or enviou_segunda
 
 
 def cor_de_texto(texto):
@@ -11379,6 +11601,62 @@ async def _avisar_backup_discord(guild, texto):
         print(f"Backup site: nao avisei no Discord: {type(erro).__name__}: {erro}")
 
 
+def _validar_dados_backup(dados, meta=None):
+    """Valida/normaliza backup v1/v2 por escopo.
+
+    Backup so cargos pode nao trazer canais/categorias e so chats pode
+    nao trazer cargos/membros_cargos (variantes ja enviadas ao Worker);
+    campo ausente do outro escopo vira lista vazia. Campo presente com
+    tipo errado continua erro, com detalhe do campo/escopo/versao.
+    """
+    meta = meta if isinstance(meta, dict) else {}
+    if not isinstance(dados, dict):
+        raise RuntimeError(f"backup invalido: conteudo e {type(dados).__name__}, esperado objeto JSON")
+    versao = dados.get("versao", 1)
+    if versao not in (1, 2, "1", "2"):
+        raise RuntimeError(f"backup invalido: versao {versao!r} nao suportada (aceito 1 ou 2)")
+    escopo = str(dados.get("escopo") or dados.get("tipo") or meta.get("tipo") or "completo").strip().lower()
+    if escopo not in ("cargos", "chats", "ambos", "completo"):
+        raise RuntimeError(f"backup invalido: escopo/tipo {escopo!r} desconhecido (versao {versao})")
+    dados["escopo"] = escopo
+    dados.setdefault("tipo", escopo)
+    quer_chats = escopo in ("chats", "ambos", "completo")
+    quer_cargos = escopo in ("cargos", "ambos", "completo")
+    def _lista(campo, obrigatoria):
+        valor = dados.get(campo)
+        if valor is None:
+            if obrigatoria:
+                raise RuntimeError(
+                    f"backup invalido: campo '{campo}' ausente num backup "
+                    f"versao {versao} escopo '{escopo}'")
+            dados[campo] = []
+            return dados[campo]
+        if not isinstance(valor, list):
+            raise RuntimeError(
+                f"backup invalido: campo '{campo}' e {type(valor).__name__}, "
+                f"esperado lista (versao {versao}, escopo '{escopo}')")
+        return valor
+    canais = _lista("canais", quer_chats)
+    cargos = _lista("cargos", quer_cargos)
+    _lista("categorias", False)
+    _lista("categorias_detalhe", False)
+    _lista("membros_cargos", False)
+    for campo, lista in (("canais", canais), ("cargos", cargos),
+                         ("categorias_detalhe", dados["categorias_detalhe"]),
+                         ("membros_cargos", dados["membros_cargos"])):
+        for i, item in enumerate(lista):
+            if not isinstance(item, dict):
+                raise RuntimeError(
+                    f"backup invalido: {campo}[{i}] e {type(item).__name__}, esperado objeto")
+    if quer_cargos and not cargos:
+        raise RuntimeError(f"backup invalido: escopo '{escopo}' sem nenhum cargo (versao {versao})")
+    if quer_chats and escopo == "chats" and not canais and not dados["categorias"]:
+        raise RuntimeError(f"backup invalido: escopo 'chats' sem canais nem categorias (versao {versao})")
+    servidor = dados.get("servidor")
+    if servidor is not None and not isinstance(servidor, dict):
+        raise RuntimeError(f"backup invalido: campo 'servidor' e {type(servidor).__name__}, esperado objeto")
+    return dados
+
 async def _executar_job_backup(job):
     """Trabalho de backup pedido no site (criar separado ou restaurar
     parte/item, confirmado la). Antes de restaurar faz backup atual do
@@ -11442,18 +11720,35 @@ async def _executar_job_backup(job):
         if str(guild.id) != str(meta.get("servidorId") or ""):
             raise RuntimeError("backup de outro servidor")
         await _sinal("baixando o backup", 2)
+        total_chunks = int(claim.get("chunks") or 0)
+        if total_chunks <= 0:
+            raise RuntimeError(f"backup invalido: Worker informou {total_chunks} pedacos")
         partes = []
-        for n in range(int(claim.get("chunks") or 0)):
-            partes.append(await asyncio.to_thread(
-                _backup_http, "GET", f"/api/backup/chunk?id={meta['id']}&n={n}"))
+        for n in range(total_chunks):
+            parte = await asyncio.to_thread(
+                _backup_http, "GET", f"/api/backup/chunk?id={meta['id']}&n={n}")
+            if not isinstance(parte, (bytes, bytearray)):
+                raise RuntimeError(
+                    f"backup invalido: pedaco {n + 1}/{total_chunks} veio como "
+                    f"{type(parte).__name__}, esperado bytes")
+            partes.append(bytes(parte))
         bruto = b"".join(partes)
+        tamanho_esperado = int(meta.get("tamanho") or 0)
+        if tamanho_esperado and len(bruto) != tamanho_esperado:
+            raise RuntimeError(
+                f"backup incompleto: baixei {len(bruto)} de {tamanho_esperado} bytes "
+                f"em {total_chunks} pedaco(s)")
         import gzip, hashlib
         if meta.get("sha256") and hashlib.sha256(bruto).hexdigest() != meta["sha256"]:
-            raise RuntimeError("backup corrompido (hash)")
-        dados = json.loads(gzip.decompress(bruto).decode("utf-8"))
-        if not isinstance(dados, dict) or not isinstance(dados.get("canais"), list) \
-                or not isinstance(dados.get("cargos"), list):
-            raise RuntimeError("backup invalido")
+            raise RuntimeError(
+                f"backup corrompido (hash nao confere; {len(bruto)} bytes baixados)")
+        try:
+            dados = json.loads(gzip.decompress(bruto).decode("utf-8"))
+        except Exception as erro:
+            raise RuntimeError(
+                f"backup invalido: nao descompactou/leu JSON "
+                f"({type(erro).__name__}: {erro}; {len(bruto)} bytes)") from erro
+        dados = _validar_dados_backup(dados, meta)
         if str((dados.get("servidor") or {}).get("id") or "") != str(guild.id):
             raise RuntimeError("backup de outro servidor")
         parte = job.get("parte") or "tudo"
@@ -11538,8 +11833,12 @@ async def _loop_backups_site():
                         finally:
                             rodando.discard(j["id"])
                     asyncio.create_task(_rodar())
-        except Exception:
-            pass
+        except Exception as erro:
+            # Antes era pass silencioso: job na fila pra sempre sem log.
+            agora_erro = asyncio.get_running_loop().time()
+            if agora_erro - getattr(_loop_backups_site, "_ultimo_erro", 0) > 300:
+                _loop_backups_site._ultimo_erro = agora_erro
+                print(f"Backup site: loop falhou (jobs nao pegos): {type(erro).__name__}: {erro}")
         await asyncio.sleep(15)
 
 
@@ -18076,7 +18375,8 @@ async def ia_cmd(ctx, *, pergunta: str = ""):
     if resposta:
         await _enviar_conversa_ia_duas(
             ctx.send, ctx.channel.id, pergunta, ctx.author.display_name,
-            ctx.guild, ctx.author.id, resposta)
+            ctx.guild, ctx.author.id, resposta,
+            gatilho_id=ctx.message.id)
     else:
         await ctx.send(
             "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅")
@@ -18369,6 +18669,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
     da parte). Atribuições membro->cargo só com atribuicoes=True e só
     ADICIONA cargo, nunca tira. progresso(etapa,feitos,total) pode
     devolver True pra cancelar no meio."""
+    dados = _validar_dados_backup(dados)
     quer_cargos = parte in ("tudo", "cargos")
     quer_chats = parte in ("tudo", "chats")
     sel_cargos = {str(x) for x in (itens or {}).get("cargos") or []} or None
@@ -19850,7 +20151,12 @@ async def on_message(message):
         return
 
 
-    if "inspir" in _normalizar_texto(message.content) and message.attachments:
+    _trava_foto_insp = _trava_massa("inspirar_servidor", message.content, message) \
+        if "inspir" in _normalizar_texto(message.content) and message.attachments else "silencio"
+    if _trava_foto_insp not in (None, "silencio"):
+        await message.channel.send(_trava_foto_insp)
+        return
+    if _trava_foto_insp is None:
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra inspirar na foto 🙂")
             return
@@ -20243,7 +20549,12 @@ async def on_message(message):
             await asyncio.sleep(0.35)
         await message.channel.send(f"✅ Refiz **{feitos_r} cargo(s)** no estilo da foto." + (f" {falhou_r} falharam (permissão/posição)." if falhou_r else ""))
         return
-    if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|cargos?|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto|dos cargos?)|servidor\s+da\s+foto|cargos?\s+(desse|deste|da foto|de outro)", _normalizar_texto(message.content)) and message.attachments:
+    _quer_copia_foto = bool(re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|cargos?|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto|dos cargos?)|servidor\s+da\s+foto|cargos?\s+(desse|deste|da foto|de outro)", _normalizar_texto(message.content)) and message.attachments)
+    _trava_copia_foto = _trava_massa("copiar_servidor", message.content, message) if _quer_copia_foto else "silencio"
+    if _trava_copia_foto not in (None, "silencio"):
+        await message.channel.send(_trava_copia_foto)
+        return
+    if _trava_copia_foto is None:
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
             return
@@ -20614,7 +20925,11 @@ async def on_message(message):
             if not (resposta or "").strip():
                 resposta = "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅"
         if resposta:
-            await _enviar_resposta_modo(message.channel.send, resposta)
+            # Ticket segue 1 resposta, mas com a mesma trava
+            # anti-duplicada da conversa (2 min, mesmo autor/canal).
+            await _enviar_ia_sem_repetir(
+                message.channel.send, message.channel.id,
+                message.author.id, resposta, gatilho_id=message.id)
         return
 
     # Player bloqueado: a IA ignora, nem responde quando marcam ela.
@@ -20722,10 +21037,6 @@ async def on_message(message):
             if feito:
                 await message.channel.send(feito, allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True))
                 return
-            feito = await executar_pedido_admin(message.guild, message.author, pergunta, message.channel, message)
-            if feito:
-                await message.channel.send(feito)
-                return
             meme = await _responder_meme_ia(
                 message.channel.id, pergunta, message.author.display_name, message.guild
             )
@@ -20745,7 +21056,7 @@ async def on_message(message):
             await _enviar_conversa_ia_duas(
                 message.channel.send, message.channel.id, pergunta,
                 message.author.display_name, message.guild,
-                message.author.id, resposta)
+                message.author.id, resposta, gatilho_id=message.id)
         else:
             await message.channel.send(
                 "Opa, minha IA deu uma travada agora, tenta de novo em um pouquinho 😅")
