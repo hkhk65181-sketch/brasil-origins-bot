@@ -19556,6 +19556,62 @@ async def on_message(message):
             await asyncio.sleep(0.35)
         await message.channel.send(f"✅ Confirmado! Refiz **{feitos_c} cargo(s)** no estilo da foto." + (f" {falhou_c} falharam (permissão/posição)." if falhou_c else ""))
         return
+    # "Ultron inventa estilo de cargos dark" (sem foto): IA cria modelos
+    # novos com caracteres Unicode raros + previa + confirma em 60s.
+    _txt_inventa = _normalizar_texto(message.content)
+    _m_inventa = re.search(r"\b(inventa|inventar|cria|criar)\b.*\bestilo\b.*\bcargos?\b|\bestilo\b.*\b(novo|do zero)\b.*\bcargos?\b", _txt_inventa)
+    if _m_inventa and not message.attachments:
+        if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator):
+            await message.channel.send("Só dono/Administrador pode inventar estilo pra todos os cargos 🙂")
+            return
+        tema_estilo = re.sub(r".*\bcargos?\b", "", _txt_inventa).strip(" :,-") or "bonito"
+        await message.channel.send(f"Inventando um estilo novo de cargos ({tema_estilo})... ⏳")
+        try:
+            prompt_inventa = (f"Crie um estilo NOVO e original de nomes de cargos de Discord, tema: {tema_estilo}. "
+                "Use combinacoes raras de caracteres Unicode que existem (simbolos, kaomoji, letras de outros alfabetos, decoracoes), "
+                "nada de caractere inventado fora do Unicode. Monte 5 modelos diferentes trocando o emoji do cargo por {emoji} "
+                "e o nome por {nome}, mantendo o mesmo clima entre eles. Tambem escolha caixa do nome (maiuscula, titulo ou minuscula) "
+                "e 5 cores em hex #rrggbb que combinam com o tema. Responda SO JSON valido: "
+                "{\"modelos\":[\"...{emoji}...{nome}...\"],\"caixa\":\"titulo\",\"cores\":[\"#rrggbb\"]}.")
+            def _chamar_inventa(modelo):
+                return modelo.generate_content(prompt_inventa).text
+            texto_inv = await asyncio.to_thread(_gerar_com_fallback, _chamar_inventa)
+            m_json = re.search(r"\{.*\}", texto_inv or "", re.S)
+            estilo_inv = json.loads(m_json.group(0)) if m_json else {}
+        except Exception as erro:
+            await message.channel.send(f"Não consegui inventar o estilo: {erro}")
+            return
+        modelos_inv = [str(m).strip() for m in estilo_inv.get("modelos", []) if "{nome}" in str(m)][:10]
+        cores_inv = [c for c in (cor_de_texto(str(c)) for c in estilo_inv.get("cores", [])) if c]
+        caixa_inv = _normalizar_texto(str(estilo_inv.get("caixa") or "titulo"))
+        if not modelos_inv:
+            await message.channel.send("A IA não montou modelo válido, tenta de novo 😕")
+            return
+        def _base_inv(nome):
+            base = re.sub(r"[^A-Za-zÀ-ÿ0-9\s/-]", " ", nome, flags=re.UNICODE)
+            return re.sub(r"\s+", " ", base).strip(" -") or nome
+        alvos_inv = [r for r in sorted(message.guild.roles, key=lambda r: -r.position)
+                     if not r.is_default() and not r.managed and r < message.guild.me.top_role]
+        if not alvos_inv:
+            await message.channel.send("Não achei cargo que eu consiga mexer (preciso estar acima deles) 😕")
+            return
+        plano_inv = []
+        for i, r in enumerate(alvos_inv):
+            base = _base_inv(r.name)
+            base = base.upper() if caixa_inv == "maiuscula" else base.lower() if caixa_inv == "minuscula" else base.title()
+            m_emoji = re.search(r"[\U0001F300-\U0001FAFF☀-➿]", r.name)
+            emoji_atual = m_emoji.group(0) if m_emoji else ""
+            resultado = modelos_inv[i % len(modelos_inv)].replace("{nome}", base)
+            resultado = resultado.replace("{emoji}", emoji_atual)
+            resultado = re.sub(r"\s{2,}", " ", resultado).strip()[:100]
+            plano_inv.append((r, resultado, cores_inv[i % len(cores_inv)] if cores_inv else None))
+        globals().setdefault("_refaz_pendentes", {})[(message.guild.id, message.author.id)] = (
+            time.time(), [(r.id, novo, (c.value if c else None)) for r, novo, c in plano_inv])
+        previa_inv = "\n".join(f"• {r.name} → **{novo}**" for r, novo, _c in plano_inv[:15])
+        extra_inv = f"\n…e mais {len(plano_inv) - 15} cargo(s)." if len(plano_inv) > 15 else ""
+        await message.channel.send(
+            f"🎨 Estilo novo inventado ({tema_estilo}) — prévia de **{len(plano_inv)} cargo(s)**:\n{previa_inv}{extra_inv}\n\n⏰ Você tem **60 segundos**: manda só **confirma** pra executar. Não gostou? Pede outro tema que eu invento outro.")
+        return
     _txt_refaz = _normalizar_texto(message.content)
     if message.attachments and re.search(r"\b(refaz|refazer|recria|recriar|renomeia|renomear|arruma|arrumar|muda|mudar|deixa|deixar)\b.*\bcargos?\b", _txt_refaz) and ("foto" in _txt_refaz or "estilo" in _txt_refaz or "todos" in _txt_refaz):
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator):
