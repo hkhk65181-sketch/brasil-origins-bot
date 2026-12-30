@@ -11803,9 +11803,18 @@ async def _loop_backups_site():
         return
     rodando = set()
     ultima_estrutura = 0.0
+    ultima_reimport = None  # None = roda ja ao ligar, depois a cada 6h
+    tarefa_reimport = None
     while True:
         try:
             agora_loop = asyncio.get_running_loop().time()
+            if (ultima_reimport is None
+                    or agora_loop - ultima_reimport > 6 * 3600) \
+                    and (tarefa_reimport is None or tarefa_reimport.done()):
+                ultima_reimport = agora_loop
+                # Em tarefa separada: baixar anexos nao trava job do site.
+                tarefa_reimport = asyncio.create_task(
+                    _reimportar_backups_discord())
             if agora_loop - ultima_estrutura > 300:
                 ultima_estrutura = agora_loop
                 for guild in list(bot.guilds):
@@ -18527,15 +18536,25 @@ def _backup_http(metodo, caminho, dados=None, bruto=None):
         return json.loads(data or b"{}")
 
 
-def _enviar_backup_site(dados, texto, nome):
-    """Sobe JSON gzip em pedacos pro Worker; area so ADM ve/baixa/restaura."""
+def _enviar_backup_site(dados, texto, nome, reimportando=False,
+                        origem_discord_id=None):
+    """Sobe JSON gzip em pedacos pro Worker; area so ADM ve/baixa/restaura.
+
+    reimportando=True (backup antigo do #backup-do-bot): Worker preserva
+    data/nome originais, devolve duplicado sem criar outro e recusa se a
+    area estiver cheia (20) sem apagar antigo."""
     import gzip, hashlib
-    bruto = gzip.compress(texto.encode("utf-8"), compresslevel=6)
+    original = texto.encode("utf-8")
+    bruto = gzip.compress(original, compresslevel=6)
     meta = {
         "nome": nome, "autor": dados.get("autor"), "tamanho": len(bruto),
         "criadoEm": int(datetime.fromisoformat(dados["quando"]).timestamp() * 1000) if dados.get("quando") else None,
-        "tamanhoOriginal": len(texto.encode("utf-8")),
+        "tamanhoOriginal": len(original),
         "sha256": hashlib.sha256(bruto).hexdigest(),
+        # Identidade estavel: gzip muda a cada compressao, JSON nao.
+        "sha256Original": hashlib.sha256(original).hexdigest(),
+        "reimportando": bool(reimportando),
+        "origemDiscordId": str(origem_discord_id or "") or None,
         "servidorId": str((dados.get("servidor") or {}).get("id") or ""),
         "servidorNome": (dados.get("servidor") or {}).get("nome"),
         "canais": len(dados.get("canais") or []), "cargos": len(dados.get("cargos") or []),
@@ -18544,6 +18563,8 @@ def _enviar_backup_site(dados, texto, nome):
         "mensagens": sum(len(c.get("mensagens") or []) for c in dados.get("canais") or []),
     }
     inicio = _backup_http("POST", "/api/backup/iniciar", meta)
+    if inicio.get("duplicado"):
+        return {**(inicio.get("backup") or {}), "duplicado": True}
     bid, chunk = inicio["id"], int(inicio["chunkSize"])
     for n in range(int(inicio["chunks"])):
         _backup_http("POST", f"/api/backup/chunk?id={bid}&n={n}",
@@ -18574,16 +18595,9 @@ async def _fazer_backup(guild, autor_nome, nome=None, escopo="completo",
             f"{sum(len(c['mensagens']) for c in dados['canais'])} mensagens salvas.",
             file=discord.File(io.BytesIO(texto.encode("utf-8")), filename=nome_arquivo),
         )
-        # Mantém os 20 backups mais novos (o primeiro dura mais).
-        backups = []
-        async for msg in canal.history(limit=50):
-            if msg.author.id == bot.user.id and msg.content.startswith(MARCADOR_BACKUP):
-                backups.append(msg)
-        for antiga in backups[20:]:
-            try:
-                await antiga.delete()
-            except Exception:
-                pass
+        # NUNCA apaga backup antigo do canal sozinho: o #backup-do-bot e
+        # a fonte pra reimportar pro site o que faltar. Apagar e decisao
+        # do Guilherme, nao da retencao.
         config["ultimo_backup"] = dados["quando"]
         salvar_json(ARQUIVO_CONFIG, config)
         # Site/app: area de backups so ADM (nome/data/tamanho, baixar,
@@ -18592,9 +18606,10 @@ async def _fazer_backup(guild, autor_nome, nome=None, escopo="completo",
         site_ok = True
         try:
             await asyncio.to_thread(_enviar_backup_site, dados, texto, nome)
-        except Exception:
+        except Exception as erro_site:
             site_ok = False
-            print("Backup: nao subiu pra area ADM do site.")
+            print(f"Backup: nao subiu pra area ADM do site ({type(erro_site).__name__}: {erro_site}). "
+                  "Ficou no canal privado; reimportacao periodica tenta de novo.")
         return (f"💾 Backup **{nome}** ({_ROTULO_ESCOPO_BACKUP.get(escopo, escopo)}) feito em {_fmt_br(dados['quando'])} (horário de Brasília): **{len(dados['canais'])} canais**, **{len(dados['cargos'])} cargos** e "
                 f"**{sum(len(c['mensagens']) for c in dados['canais'])} mensagens** salvas no canal privado #{CANAL_BACKUP_NOME}"
                 + (" e na **área de backups do site/app (só ADM)**, com nome pra selecionar lá. "
@@ -18613,12 +18628,195 @@ async def _listar_backups(guild):
     if canal is None:
         return []
     achados = []
-    async for msg in canal.history(limit=100):
+    async for msg in canal.history(limit=300):
         if msg.author.id == bot.user.id and msg.content.startswith(MARCADOR_BACKUP):
             for anexo in msg.attachments:
                 if anexo.filename.endswith(".json"):
                     achados.append((msg, anexo))
     return list(reversed(achados))
+
+
+# --- Reimportar #backup-do-bot -> site (o que faltar, sem apagar) -------
+# A area do site ja perdeu backup real (memoria expulsando na retencao);
+# o canal privado continua sendo a fonte. Ao ligar e a cada 6h o bot
+# compara nome/data/hash/tamanho com o site e sobe so os faltantes,
+# preservando nome/data/escopo originais. Cheio (20): para e loga,
+# nunca apaga antigo pra caber.
+_reimport_cache_identidade = {}
+
+
+def _backup_criado_ms(dados, msg=None):
+    quando = (dados or {}).get("quando")
+    if quando:
+        try:
+            return int(datetime.fromisoformat(str(quando)).timestamp() * 1000)
+        except Exception:
+            pass
+    criado = getattr(msg, "created_at", None)
+    return int(criado.timestamp() * 1000) if criado is not None else None
+
+
+def _nome_backup_mensagem(msg, dados, guild):
+    nome = re.sub(r"\s+", " ", str((dados or {}).get("nome") or "")).strip()[:80]
+    if nome:
+        return nome
+    m = re.search(r"\*\*(.+?)\*\*", str(getattr(msg, "content", "") or ""))
+    if m:
+        return re.sub(r"\s+", " ", m.group(1)).strip()[:80]
+    criado_ms = _backup_criado_ms(dados, msg)
+    quando = (datetime.fromtimestamp(criado_ms / 1000, timezone.utc)
+              .astimezone(_agora_br().tzinfo).strftime("%d/%m/%Y %H:%M")
+              if criado_ms else _agora_br().strftime("%d/%m/%Y %H:%M"))
+    return f"{guild.name} — {quando}"
+
+
+def _backup_ja_no_site(identidade, lista_site):
+    """Identidade: hash do JSON original OU nome+data+tamanho original,
+    sempre no mesmo servidor. Memoria do Ultron nao conta."""
+    for b in lista_site or []:
+        if b.get("tipo") == "memoria-ultron":
+            continue
+        if str(b.get("servidorId") or "") != str(identidade.get("servidorId") or ""):
+            continue
+        if identidade.get("sha256Original") and \
+                b.get("sha256Original") == identidade["sha256Original"]:
+            return True
+        if (b.get("nome") == identidade.get("nome")
+                and b.get("criadoEm") == identidade.get("criadoEm")
+                and int(b.get("tamanhoOriginal") or b.get("tamanho") or 0)
+                == int(identidade.get("tamanhoOriginal") or 0)):
+            return True
+    return False
+
+
+async def _reimportar_backups_guild(guild, lista_site, limite_servidor=20):
+    """Sobe os backups do canal privado que faltam no site.
+
+    lista_site e mutada com os importados (rerun/duplicado no Discord nao
+    sobe de novo). Nao apaga nada em lugar nenhum."""
+    import hashlib
+    contagem = {"discord": 0, "ja_site": 0, "importados": 0,
+                "faltantes_cheio": 0, "invalidos": 0, "falhas": 0}
+    pares = await _listar_backups(guild)
+    contagem["discord"] = len(pares)
+    for msg, anexo in pares:
+        chave_cache = (msg.id, anexo.id)
+        identidade = _reimport_cache_identidade.get(chave_cache)
+        dados = texto = None
+        if identidade is None:
+            try:
+                bruto = await anexo.read()
+                texto = bruto.decode("utf-8")
+                dados = json.loads(texto)
+                if not isinstance(dados, dict) or \
+                        dados.get("tipo") == "memoria-ultron":
+                    raise RuntimeError("nao e backup do servidor")
+                dados = _validar_dados_backup(dados)
+            except Exception as erro:
+                contagem["invalidos"] += 1
+                print(f"Reimport backup: anexo invalido msg={msg.id} "
+                      f"({type(erro).__name__}: {erro}); pulado, nada apagado.")
+                continue
+            servidor = dados.get("servidor") if isinstance(
+                dados.get("servidor"), dict) else {}
+            if str(servidor.get("id") or guild.id) != str(guild.id):
+                contagem["invalidos"] += 1
+                print(f"Reimport backup: msg={msg.id} e de outro servidor; pulado.")
+                continue
+            nome = _nome_backup_mensagem(msg, dados, guild)
+            dados["nome"] = nome
+            if not dados.get("quando") and getattr(msg, "created_at", None):
+                dados["quando"] = msg.created_at.isoformat()
+            dados.setdefault("servidor", {"id": guild.id, "nome": guild.name})
+            identidade = {
+                "nome": nome, "criadoEm": _backup_criado_ms(dados, msg),
+                "tamanhoOriginal": len(bruto),
+                "sha256Original": hashlib.sha256(bruto).hexdigest(),
+                "servidorId": str(guild.id),
+            }
+            _reimport_cache_identidade[chave_cache] = identidade
+        if _backup_ja_no_site(identidade, lista_site):
+            contagem["ja_site"] += 1
+            continue
+        prontos_servidor = sum(
+            1 for b in lista_site if b.get("tipo") != "memoria-ultron")
+        if prontos_servidor >= limite_servidor:
+            contagem["faltantes_cheio"] += 1
+            continue
+        if dados is None:
+            # Identidade veio do cache: baixa de novo so pra subir.
+            try:
+                bruto = await anexo.read()
+                texto = bruto.decode("utf-8")
+                dados = _validar_dados_backup(json.loads(texto))
+                dados["nome"] = identidade["nome"]
+                if not dados.get("quando") and identidade.get("criadoEm"):
+                    dados["quando"] = datetime.fromtimestamp(
+                        identidade["criadoEm"] / 1000, timezone.utc).isoformat()
+                dados.setdefault("servidor",
+                                 {"id": guild.id, "nome": guild.name})
+            except Exception as erro:
+                contagem["falhas"] += 1
+                print(f"Reimport backup: nao baixei msg={msg.id} "
+                      f"({type(erro).__name__}: {erro}).")
+                continue
+        try:
+            enviado = await asyncio.to_thread(
+                _enviar_backup_site, dados, texto, identidade["nome"],
+                reimportando=True, origem_discord_id=msg.id)
+        except Exception as erro:
+            codigo = getattr(erro, "code", None)
+            if codigo in (409, 507):
+                contagem["faltantes_cheio"] += 1
+                print(f"Reimport backup: site cheio, '{identidade['nome']}' "
+                      "ficou so no Discord (nenhum antigo apagado).")
+            else:
+                contagem["falhas"] += 1
+                print(f"Reimport backup: nao subi '{identidade['nome']}' "
+                      f"({type(erro).__name__}: {erro}).")
+            continue
+        if enviado.get("duplicado"):
+            contagem["ja_site"] += 1
+            lista_site.append({**identidade, **enviado})
+        else:
+            contagem["importados"] += 1
+            lista_site.append({**identidade, **enviado})
+    return contagem
+
+
+async def _reimportar_backups_discord():
+    """Ao ligar + periodico: faltantes do #backup-do-bot voltam pro site."""
+    try:
+        dados_site = await asyncio.to_thread(
+            _backup_http, "GET", "/api/backup/lista-bot")
+    except Exception as erro:
+        print(f"Reimport backup: nao listei o site "
+              f"({type(erro).__name__}: {erro}); tento no proximo ciclo.")
+        return None
+    lista_site = list(dados_site.get("backups") or [])
+    limite = int(dados_site.get("limiteServidor") or 20)
+    total = {"discord": 0, "ja_site": 0, "importados": 0,
+             "faltantes_cheio": 0, "invalidos": 0, "falhas": 0}
+    for guild in list(bot.guilds):
+        if discord.utils.get(guild.text_channels,
+                             name=CANAL_BACKUP_NOME) is None:
+            continue
+        try:
+            parte = await _reimportar_backups_guild(guild, lista_site, limite)
+        except Exception as erro:
+            total["falhas"] += 1
+            print(f"Reimport backup: falhou em {guild.name} "
+                  f"({type(erro).__name__}: {erro}).")
+            continue
+        for chave in total:
+            total[chave] += parte.get(chave, 0)
+    print("Reimport backup #backup-do-bot -> site: "
+          f"{total['discord']} no Discord, {total['ja_site']} ja no site, "
+          f"{total['importados']} importado(s), "
+          f"{total['faltantes_cheio']} faltante(s) por site cheio "
+          f"(limite {limite}, nenhum apagado), "
+          f"{total['invalidos']} invalido(s), {total['falhas']} falha(s).")
+    return total
 
 
 async def _backup_escolhido(guild, qual="ultimo"):
