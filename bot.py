@@ -19568,7 +19568,7 @@ async def on_message(message):
         await message.channel.send(f"Lendo o estilo dos cargos em {len(fotos)} foto(s)... ⏳")
         try:
             dados_fotos = [(f.content_type, await f.read()) for f in fotos[:10]]
-            prompt_refaz = ("Olhe a foto de cargos de um servidor Discord. Extraia o PADRAO visual dos cargos: emojis usados (na ordem), separador entre emoji e nome (ex.: '・', '┃', ' | ', ' - ', ' '), caixa do nome (maiuscula, titulo ou minuscula), cores dos nomes em hex #rrggbb (na ordem) e os cargos visiveis com nome exato e cor. Responda SO JSON valido: {\"emojis\":[\"...\"],\"separador\":\"...\",\"caixa\":\"maiuscula|titulo|minuscula\",\"cores\":[\"#rrggbb\"],\"cargos\":[{\"nome\":\"...\",\"cor\":\"#rrggbb\"}]}. Nao invente o que nao aparece.")
+            prompt_refaz = ("Olhe a foto de cargos de um servidor Discord. Extraia o PADRAO visual COMPLETO dos cargos, incluindo QUALQUER caractere decorativo antes e depois do nome, de qualquer alfabeto ou simbolo Unicode (japones, coreano, arabe, matematico, kaomoji, setas, estrelas, linhas, etc.), copiando cada caractere exatamente como aparece, sem trocar por parecido (ex.: letras japonesas, simbolos, '╔═ :', 'さ:', 'Ə .', '. !9', '✿ ‿', '_+...3+°'). Para cada padrao diferente que aparece, monte um MODELO trocando o emoji do cargo por {emoji} e o nome do cargo por {nome}, mantendo todos os outros caracteres exatamente como na foto. Ex.: 'さ:{emoji}Ə . {nome} . !9', '╔═ : ぎ {emoji} ✿ ‿ {nome}', 'ザ:୨{emoji}୧ {nome}Ə'. Tambem extraia caixa do nome (maiuscula, titulo ou minuscula) e cores dos nomes em hex #rrggbb na ordem. Responda SO JSON valido: {\"modelos\":[\"...{emoji}...{nome}...\"],\"caixa\":\"maiuscula|titulo|minuscula\",\"cores\":[\"#rrggbb\"],\"cargos\":[{\"nome\":\"...\",\"cor\":\"#rrggbb\"}]}. Nao invente caractere que nao aparece.")
             def _chamar_refaz(modelo):
                 return modelo.generate_content([prompt_refaz] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_refaz = await asyncio.to_thread(_gerar_com_fallback, _chamar_refaz)
@@ -19584,9 +19584,11 @@ async def on_message(message):
             cores = [cor_de_texto(str(c.get("cor") or "")) for c in estilo.get("cargos", []) if isinstance(c, dict)]
             cores = [c for c in cores if c]
         separador = str(estilo.get("separador") or "・")[:5]
+        modelos = [str(m).strip() for m in estilo.get("modelos", []) if "{nome}" in str(m)][:20]
         caixa = _normalizar_texto(str(estilo.get("caixa") or "titulo"))
         def _base_cargo(nome):
-            base = re.sub(r"[^\w\sÀ-ÿ-]", " ", nome, flags=re.UNICODE)
+            # mantem so letras latinas/numeros: tira decoracao japonesa/simbolos antigos
+            base = re.sub(r"[^A-Za-zÀ-ÿ0-9\s/-]", " ", nome, flags=re.UNICODE)
             return re.sub(r"\s+", " ", base).strip(" -") or nome
         def _formatar_cargo(nome, indice):
             base = _base_cargo(nome)
@@ -19598,8 +19600,18 @@ async def on_message(message):
                 base = base.title()
             # Nao copia emoji da foto: mantem o emoji que o cargo ja tem
             # (se tiver) e aplica so separador, caixa e cor do estilo.
-            m_emoji = re.match(r"^([^\w\sÀ-ÿ]+)", nome.strip())
-            emoji_atual = m_emoji.group(1).strip(" ・┃|-") if m_emoji else ""
+            m_emoji = re.search(r"[\U0001F300-\U0001FAFF☀-➿]", nome)
+            emoji_atual = m_emoji.group(0) if m_emoji else ""
+            if modelos:
+                modelo = modelos[indice % len(modelos)]
+                resultado = modelo.replace("{nome}", base)
+                if emoji_atual:
+                    resultado = resultado.replace("{emoji}", emoji_atual)
+                else:
+                    # sem emoji proprio: tira o espaco do emoji, mantem os caracteres
+                    resultado = resultado.replace("{emoji}", "")
+                    resultado = re.sub(r"\s{2,}", " ", resultado).strip()
+                return resultado[:100]
             if emoji_atual:
                 return f"{emoji_atual}{separador}{base}"[:100]
             return base[:100]
