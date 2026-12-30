@@ -19472,7 +19472,7 @@ async def on_message(message):
             message.guild, message.author, message.channel, temas_foto, " na foto")
         await message.channel.send(resposta_insp)
         return
-    if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto)|servidor\s+da\s+foto", _normalizar_texto(message.content)) and message.attachments:
+    if re.search(r"copia(r)?\s+(100\s*%\s*)?(o\s+|esse\s+|este\s+)?(estilo|cargos?|servidor|server)|copia(r)?\s+100\s*%|estilo\s+(desse|deste|da foto|dos cargos?)|servidor\s+da\s+foto|cargos?\s+(desse|deste|da foto|de outro)", _normalizar_texto(message.content)) and message.attachments:
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator or message.author.guild_permissions.manage_channels):
             await message.channel.send("Só dono/Administrador pode pedir pra copiar estilo 🙂")
             return
@@ -19483,7 +19483,7 @@ async def on_message(message):
         await message.channel.send(f"Lendo {len(fotos)} foto(s) e copiando o estilo... ⏳")
         try:
             dados_fotos = [(f.content_type, await f.read()) for f in fotos[:10]]
-            prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis e nomes exatos como aparecem. Canal com ícone de alto-falante/voz é tipo voz, nunca texto. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[{\"nome\":\"...\",\"tipo\":\"texto|voz\"}]}],\"canais_sem_categoria\":[{\"nome\":\"...\",\"tipo\":\"texto|voz\"}],\"cargos\":[\"nome\"]}. Não invente o que não aparece nem repita o mesmo canal/categoria/cargo. Copie 100% igual: mesmos emojis, mesmos símbolos, mesma ordem, maiúsculas e espaços dos nomes.")
+            prompt_estilo = ("Olhe a foto de um servidor Discord. Extraia a estrutura visível: categorias, canais de texto/voz dentro de cada categoria e cargos visíveis, com emojis, nomes exatos e a COR de cada cargo em hex #rrggbb (a cor do nome na foto) como aparecem. Canal com ícone de alto-falante/voz é tipo voz, nunca texto. Responda SÓ JSON válido: {\"categorias\":[{\"nome\":\"...\",\"canais\":[{\"nome\":\"...\",\"tipo\":\"texto|voz\"}]}],\"canais_sem_categoria\":[{\"nome\":\"...\",\"tipo\":\"texto|voz\"}],\"cargos\":[{\"nome\":\"...\",\"cor\":\"#rrggbb\"}]}. Não invente o que não aparece nem repita o mesmo canal/categoria/cargo. Copie 100% igual: mesmos emojis, mesmos símbolos, mesma ordem, maiúsculas e espaços dos nomes.")
             def _chamar_estilo(modelo):
                 return modelo.generate_content([prompt_estilo] + [{"mime_type": ct, "data": d} for ct, d in dados_fotos]).text
             texto_estilo = await asyncio.to_thread(_gerar_com_fallback, _chamar_estilo)
@@ -19522,16 +19522,25 @@ async def on_message(message):
                 eh_voz = _nome_parece_voz(nome_i)
             return nome_i, eh_voz
         cargos_vistos = set()
-        for nome_cargo in estrutura.get("cargos", [])[:50]:
-            chave_cargo = _chave_nome_discord(str(nome_cargo or ""))
+        for item_cargo in estrutura.get("cargos", [])[:50]:
+            if isinstance(item_cargo, dict):
+                nome_cargo = str(item_cargo.get("nome") or "").strip()
+                cor_cargo = cor_de_texto(str(item_cargo.get("cor") or ""))
+            else:
+                nome_cargo, cor_cargo = str(item_cargo or "").strip(), None
+            chave_cargo = _chave_nome_discord(nome_cargo)
             if not chave_cargo or chave_cargo in cargos_vistos:
                 continue
             cargos_vistos.add(chave_cargo)
-            if not _achar_cargo_copia(message.guild, str(nome_cargo)):
-                try:
-                    await message.guild.create_role(name=str(nome_cargo)[:100], reason=f"Estilo de foto pedido por {message.author}")
+            existente_cargo = _achar_cargo_copia(message.guild, nome_cargo)
+            try:
+                if existente_cargo is None:
+                    await message.guild.create_role(name=nome_cargo[:100], colour=cor_cargo or discord.Colour.default(), hoist=True, mentionable=True, reason=f"Estilo de foto pedido por {message.author}")
                     feitos["cargos"] += 1
-                except Exception: pass
+                elif cor_cargo and not existente_cargo.managed and existente_cargo < message.guild.me.top_role:
+                    await existente_cargo.edit(name=nome_cargo[:100], colour=cor_cargo, hoist=True, mentionable=True, reason=f"Estilo de foto pedido por {message.author}")
+                    feitos["cargos"] += 1
+            except Exception: pass
         posicao_foto = 0
         cats_vistas = {}
         canais_vistos = set()
