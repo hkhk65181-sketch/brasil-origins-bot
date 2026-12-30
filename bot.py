@@ -11648,7 +11648,63 @@ def _validar_dados_backup(dados, meta=None):
             if not isinstance(item, dict):
                 raise RuntimeError(
                     f"backup invalido: {campo}[{i}] e {type(item).__name__}, esperado objeto")
-    if quer_cargos and not cargos:
+    # Normaliza formatos antigos/aliases e IDs (Discord ID > 2^53: no
+    # site ele viaja como string; aqui volta pra int exato, senao
+    # get_channel("123...") nao acha nada e o mapeamento cai no nome).
+    def _id_int(valor):
+        try:
+            return int(str(valor).strip())
+        except Exception:
+            return valor
+    def _tipo_canal(valor):
+        t = str(valor if valor is not None else "text").strip().lower()
+        return {"texto": "text", "0": "text", "voz": "voice", "2": "voice",
+                "categoria": "category", "4": "category",
+                "forum": "forum", "15": "forum", "stage": "stage_voice",
+                "palco": "stage_voice", "13": "stage_voice"}.get(t, t or "text")
+    for item in canais:
+        if not item.get("nome") and item.get("name"):
+            item["nome"] = item["name"]
+        if item.get("id") is None:
+            item["id"] = item.get("canal_id", item.get("channel_id"))
+        item["id"] = _id_int(item.get("id"))
+        item["tipo"] = _tipo_canal(item.get("tipo", item.get("type")))
+        if not item.get("categoria") and item.get("category"):
+            item["categoria"] = item["category"]
+        if item.get("categoria_id") is None:
+            item["categoria_id"] = item.get("category_id")
+        item["categoria_id"] = _id_int(item.get("categoria_id"))
+        for o in item.get("permissoes") or []:
+            if isinstance(o, dict):
+                o["id"] = _id_int(o.get("id"))
+    for item in cargos:
+        if not item.get("nome") and item.get("name"):
+            item["nome"] = item["name"]
+        if item.get("id") is None:
+            item["id"] = item.get("cargo_id", item.get("role_id"))
+        item["id"] = _id_int(item.get("id"))
+    cats_norm = []
+    for c in dados["categorias"]:
+        nome = c.get("nome") or c.get("name") if isinstance(c, dict) else c
+        if nome and str(nome) not in cats_norm:
+            cats_norm.append(str(nome))
+    for det in dados["categorias_detalhe"]:
+        if not det.get("nome") and det.get("name"):
+            det["nome"] = det["name"]
+        det["id"] = _id_int(det.get("id"))
+        if det.get("nome") and str(det["nome"]) not in cats_norm:
+            cats_norm.append(str(det["nome"]))
+        for o in det.get("permissoes") or []:
+            if isinstance(o, dict):
+                o["id"] = _id_int(o.get("id"))
+    for item in canais:
+        if item.get("categoria") and str(item["categoria"]) not in cats_norm:
+            cats_norm.append(str(item["categoria"]))
+    dados["categorias"] = cats_norm
+    for reg in dados["membros_cargos"]:
+        reg["id"] = _id_int(reg.get("id"))
+        reg["cargos"] = [_id_int(x) for x in reg.get("cargos") or []]
+    if quer_cargos and escopo == "cargos" and not cargos:
         raise RuntimeError(f"backup invalido: escopo '{escopo}' sem nenhum cargo (versao {versao})")
     if quer_chats and escopo == "chats" and not canais and not dados["categorias"]:
         raise RuntimeError(f"backup invalido: escopo 'chats' sem canais nem categorias (versao {versao})")
@@ -18879,6 +18935,29 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                     if quer_chats and (sel_canais is None or str(c.get("id")) in sel_canais)]
     lista_cats = [n for n in dados.get("categorias", [])
                   if quer_chats and (sel_cats is None or n in sel_cats)]
+    # Nunca sucesso 0/0: backup tem item da parte pedida mas a selecao
+    # (itens) nao casou com nenhum = erro claro (ID arredondado/velho),
+    # nao "voltei" sem mexer em nada.
+    total_canais_backup = len([c for c in dados.get("canais", [])
+                               if c.get("tipo") != "category"])
+    total_cargos_backup = len([c for c in dados.get("cargos", [])
+                               if c.get("nome") != "@everyone"])
+    if quer_chats and total_canais_backup and not [
+            c for c in lista_canais if c.get("tipo") != "category"]:
+        raise RuntimeError(
+            f"restauracao nao comecou: backup tem {total_canais_backup} chat(s), "
+            f"mas a selecao enviada casou com 0 (ids da previa/selecao nao "
+            f"batem com o backup). Recarrega a pagina de backups e tenta de "
+            f"novo, ou usa 'Voltar so chats' sem selecao item a item.")
+    if quer_chats and not total_canais_backup and not lista_cats:
+        raise RuntimeError(
+            "restauracao nao comecou: esse backup nao tem chats nem "
+            "categorias pra voltar (confere se escolheu o backup certo).")
+    if quer_cargos and parte == "cargos" and not lista_cargos:
+        raise RuntimeError(
+            f"restauracao nao comecou: backup tem {total_cargos_backup} cargo(s), "
+            f"mas a selecao enviada casou com 0. Recarrega e tenta de novo, "
+            f"ou usa 'Voltar so cargos' sem selecao item a item.")
     criados = {"categorias": 0, "cargos": 0, "canais": 0}
     pulados = []
     _total_itens = max(1, len(lista_cats) + 2 * len(lista_cargos) + 2 * len(lista_canais))
@@ -18899,22 +18978,36 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
     cargos_por_id = {}
     cargos_criados_ids = set()
     canais_por_id = {}
+    canais_criados_ids = set()
     # Mapeamento existente: ID primeiro; sem ID, nome exato unico; sem
     # exato, nome-base unico (tira emoji/simbolo do tema natalino, ex.
     # "🎄┃chat-br" casa com "💬┃chat-br"). Ambiguo nao mexe nem duplica.
     def _chave_nome(nome):
         return re.sub(r"[^0-9a-z]+", " ", _normalizar_texto(nome or "")).strip()
-    def _mapear(candidatos, nome):
-        exatos = [c for c in candidatos if c.name == nome]
-        if len(exatos) == 1:
-            return exatos[0], False
-        if len(exatos) > 1:
-            return None, True
+    _ja_mapeados = set()
+    def _mapear(candidatos, nome, posicao=None, categoria=None):
+        # Duplicado no servidor (estrutura inspirada/maximos): nao pula
+        # nem cria outro; escolhe o melhor candidato ainda nao mapeado
+        # (categoria certa, posicao mais perto, menor id) e renomeia ele.
+        # Extra duplicado fica como esta (nunca apaga).
+        livres = [c for c in candidatos if id(c) not in _ja_mapeados] or list(candidatos)
+        exatos = [c for c in livres if c.name == nome]
         chave = _chave_nome(nome)
-        bases = [c for c in candidatos if chave and _chave_nome(c.name) == chave]
-        if len(bases) == 1:
-            return bases[0], False
-        return None, len(bases) > 1
+        bases = [c for c in livres if chave and _chave_nome(c.name) == chave]
+        pool = exatos or bases
+        if not pool:
+            return None, False
+        def _nota(c):
+            nota = 0
+            cat = getattr(c, "category", None)
+            if categoria is not None and cat is not None:
+                nota += 0 if cat is categoria else 10
+            if posicao is not None:
+                nota += abs(int(getattr(c, "position", 0) or 0) - int(posicao or 0)) / 1000
+            return (nota, int(getattr(c, "id", 0) or 0))
+        escolhido = min(pool, key=_nota)
+        _ja_mapeados.add(id(escolhido))
+        return escolhido, False
     def _overwrites_restaurar(item, atual=None):
         ow = {}
         for o in item.get("permissoes") or []:
@@ -18945,7 +19038,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
         existente = guild.get_channel(det.get("id")) if det.get("id") else None
         ambiguo = False
         if existente is None:
-            existente, ambiguo = _mapear(list(guild.categories), nome)
+            existente, ambiguo = _mapear(list(guild.categories), nome, posicao=det.get("posicao"))
         if ambiguo:
             pulados.append(f"categoria {nome} (nome ambiguo no servidor, nao mexi)")
             continue
@@ -19041,7 +19134,9 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
         ambiguo = False
         if existente is None:
             existente, ambiguo = _mapear(
-                [c for c in guild.channels if str(c.type) == tipo], nome)
+                [c for c in guild.channels if str(c.type) == tipo], nome,
+                posicao=item.get("posicao"),
+                categoria=categorias.get(item.get("categoria")))
         if existente is not None:
             canais_por_id[str(item.get("id"))] = existente
             continue
@@ -19072,19 +19167,22 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 pulados.append(f"canal {nome} (tipo {tipo} não recria)")
                 continue
             canais_por_id[str(item.get("id"))] = novo
+            canais_criados_ids.add(str(item.get("id")))
             criados["canais"] += 1
         except Exception as erro:
             pulados.append(f"canal {nome} ({type(erro).__name__}: {erro})")
     # Chats existentes mapeados: volta nome (tira tema natalino),
     # topico, slowmode, nsfw, categoria, ordem e overwrites do backup.
     chats_voltados = 0
-    chats_conferidos = 0
+    chats_conferidos = len([c for c in lista_canais if c.get("tipo") != "category"])
+    chats_ja_ok = 0
     for item in lista_canais if conflito == "atualizar" else []:
         await _sinal("voltando nomes e config dos chats")
+        if str(item.get("id")) in canais_criados_ids:
+            continue  # recem-criado ja nasceu configurado; conta como criado
         canal_b = canais_por_id.get(str(item.get("id"))) or guild.get_channel(item.get("id"))
         if canal_b is None or not item.get("nome"):
             continue
-        chats_conferidos += 1
         mudancas = {}
         if canal_b.name != item["nome"]:
             mudancas["name"] = item["nome"]
@@ -19109,6 +19207,8 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             mudancas["position"] = item["posicao"]
         if "permissoes" in item:
             mudancas["overwrites"] = _overwrites_restaurar(item, canal_b)
+        if not mudancas:
+            chats_ja_ok += 1
         if mudancas:
             try:
                 await canal_b.edit(**mudancas, reason="Voltar pro backup")
@@ -19120,9 +19220,11 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 pulados.append(f"chat {item.get('nome')} ({type(erro).__name__}: {erro})")
     # Cargos existentes mapeados (abaixo do cargo do bot).
     cargos_voltados = 0
-    cargos_conferidos = 0
+    cargos_conferidos = len([c for c in lista_cargos if c.get("nome") != "@everyone"])
     for item in lista_cargos if conflito == "atualizar" else []:
         await _sinal("voltando cargos")
+        if str(item.get("id")) in cargos_criados_ids:
+            continue
         cargo_b = cargos_por_id.get(str(item.get("id"))) or guild.get_role(item.get("id"))
         if cargo_b is None or cargo_b.is_default():
             continue
@@ -19130,7 +19232,6 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             if item.get("nome") and cargo_b.name != item["nome"]:
                 pulados.append(f"cargo {item['nome']} (gerenciado ou acima do bot, nao da pra voltar)")
             continue
-        cargos_conferidos += 1
         mudancas = {}
         if item.get("nome") and cargo_b.name != item["nome"]:
             mudancas["name"] = item["nome"]
@@ -19178,9 +19279,10 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                     pulados.append(f"atribuição de {membro.display_name} ({erro})")
     rotulo_parte = {"tudo": "tudo", "cargos": "só cargos", "chats": "só chats"}[parte]
     texto = (f"↩️ Voltei pro backup **{rotulo}** ({_fmt_br(dados.get('quando', ''))}, {rotulo_parte}): "
-             f"atualizei {chats_voltados} de {chats_conferidos} chat(s), "
-             f"{cargos_voltados} de {cargos_conferidos} cargo(s) e "
-             f"{categorias_voltadas} categoria(s) existentes pro backup; "
+             f"atualizei {chats_voltados + criados['canais']} de {chats_conferidos} chat(s)"
+             + (f" ({chats_ja_ok} ja estavam certos)" if chats_ja_ok else "") + ", "
+             f"{cargos_voltados + criados['cargos']} de {cargos_conferidos} cargo(s) e "
+             f"{categorias_voltadas} de {len(lista_cats)} categoria(s) pro backup; "
              f"recriei {criados['categorias']} categoria(s), {criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam"
              + (f", {atribuidos} atribuição(ões) de cargo devolvida(s)" if atribuidos else "")
              + ". Nada extra foi apagado.")
