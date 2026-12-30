@@ -19529,6 +19529,33 @@ async def on_message(message):
     # le o PADRAO dos cargos da foto (emoji, separador, caixa, cores) e
     # reaplica em TODOS os cargos existentes, mantendo o nome base de cada um.
     # Sem "confirma" no fim: so mostra previa de como ficaria.
+    # Confirmacao com prazo (igual Venom): previa guarda o plano por 60s;
+    # "confirma" dentro do prazo executa sem precisar mandar a foto de novo.
+    _pendentes_refaz = globals().setdefault("_refaz_pendentes", {})
+    _chave_pendente = (message.guild.id, message.author.id)
+    _txt_confirma = _normalizar_texto(message.content).strip()
+    if _txt_confirma in ("confirma", "confirmar", "ultron confirma", "ultron confirmar") and _chave_pendente in _pendentes_refaz:
+        _quando, _plano_salvo = _pendentes_refaz.pop(_chave_pendente)
+        if time.time() - _quando > 60:
+            await message.channel.send("⏰ Passou dos 60s, a prévia venceu. Manda a foto de novo que eu refaço a prévia.")
+            return
+        feitos_c, falhou_c = 0, 0
+        for _cargo_id, _novo_nome, _cor_valor in _plano_salvo:
+            _cargo_c = message.guild.get_role(_cargo_id)
+            if _cargo_c is None:
+                falhou_c += 1
+                continue
+            try:
+                await _cargo_c.edit(name=_novo_nome,
+                                    colour=discord.Colour(_cor_valor) if _cor_valor else _cargo_c.colour,
+                                    hoist=True, mentionable=True,
+                                    reason=f"Refazer cargos no estilo da foto confirmado por {message.author}")
+                feitos_c += 1
+            except Exception:
+                falhou_c += 1
+            await asyncio.sleep(0.35)
+        await message.channel.send(f"✅ Confirmado! Refiz **{feitos_c} cargo(s)** no estilo da foto." + (f" {falhou_c} falharam (permissão/posição)." if falhou_c else ""))
+        return
     _txt_refaz = _normalizar_texto(message.content)
     if message.attachments and re.search(r"\b(refaz|refazer|recria|recriar|renomeia|renomear|arruma|arrumar|muda|mudar|deixa|deixar)\b.*\bcargos?\b", _txt_refaz) and ("foto" in _txt_refaz or "estilo" in _txt_refaz or "todos" in _txt_refaz):
         if not (message.author.id == message.guild.owner_id or message.author.guild_permissions.administrator):
@@ -19586,8 +19613,10 @@ async def on_message(message):
         if "confirm" not in _txt_refaz:
             previa = "\n".join(f"• {r.name} → **{novo}**" for r, novo, _c in plano[:15])
             extra = f"\n…e mais {len(plano) - 15} cargo(s)." if len(plano) > 15 else ""
+            globals().setdefault("_refaz_pendentes", {})[(message.guild.id, message.author.id)] = (
+                time.time(), [(r.id, novo, (c.value if c else None)) for r, novo, c in plano])
             await message.channel.send(
-                f"🎨 Prévia: vou refazer **{len(plano)} cargo(s)** nesse estilo (nome base mantido, cor da foto, separado e mencionável):\n{previa}{extra}\n\nPra executar, manda a foto de novo com: **Ultron refaz todos os cargos naquele estilo da foto confirma**")
+                f"🎨 Prévia: vou refazer **{len(plano)} cargo(s)** nesse estilo (nome base mantido, cor da foto, separado e mencionável):\n{previa}{extra}\n\n⏰ Você tem **60 segundos**: manda só **confirma** pra executar (não precisa mandar a foto de novo).")
             return
         feitos_r, falhou_r = 0, 0
         for cargo_r, novo_nome, nova_cor in plano:
