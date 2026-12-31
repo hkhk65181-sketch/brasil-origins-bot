@@ -11884,6 +11884,7 @@ async def _loop_backups_site():
                                                        "permissoes": _overwrites_json(c)}
                                                       for c in guild.categories],
                                 "botId": str(guild.me.id),
+                                "membrosIds": [str(m.id) for m in guild.members],
                                 "botTopRolePosicao": guild.me.top_role.position,
                                 "protegidosIds": [str(c.id) for c in guild.channels
                                                   if _canal_protegido_estilo(c, guild)],
@@ -18618,7 +18619,7 @@ def _enviar_backup_site(dados, texto, nome, reimportando=False,
 
     reimportando=True (backup antigo do #backup-do-bot): Worker preserva
     data/nome originais, devolve duplicado sem criar outro e recusa se a
-    area estiver cheia (20) sem apagar antigo."""
+    area estiver cheia (50) sem apagar antigo."""
     import gzip, hashlib
     original = texto.encode("utf-8")
     bruto = gzip.compress(original, compresslevel=6)
@@ -18716,7 +18717,7 @@ async def _listar_backups(guild):
 # A area do site ja perdeu backup real (memoria expulsando na retencao);
 # o canal privado continua sendo a fonte. Ao ligar e a cada 6h o bot
 # compara nome/data/hash/tamanho com o site e sobe so os faltantes,
-# preservando nome/data/escopo originais. Cheio (20): para e loga,
+# preservando nome/data/escopo originais. Cheio (50): para e loga,
 # nunca apaga antigo pra caber.
 _reimport_cache_identidade = {}
 
@@ -18765,7 +18766,7 @@ def _backup_ja_no_site(identidade, lista_site):
     return False
 
 
-async def _reimportar_backups_guild(guild, lista_site, limite_servidor=20):
+async def _reimportar_backups_guild(guild, lista_site, limite_servidor=50):
     """Sobe os backups do canal privado que faltam no site.
 
     lista_site e mutada com os importados (rerun/duplicado no Discord nao
@@ -18870,7 +18871,7 @@ async def _reimportar_backups_discord():
               f"({type(erro).__name__}: {erro}); tento no proximo ciclo.")
         return None
     lista_site = list(dados_site.get("backups") or [])
-    limite = int(dados_site.get("limiteServidor") or 20)
+    limite = int(dados_site.get("limiteServidor") or 50)
     total = {"discord": 0, "ja_site": 0, "importados": 0,
              "faltantes_cheio": 0, "invalidos": 0, "falhas": 0}
     for guild in list(bot.guilds):
@@ -19054,6 +19055,10 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
         pular = None
         if existente is None and item.get("gerenciado"):
             pular = f"cargo {nome} (gerenciado, não recria)"
+        elif existente is not None and (existente.managed
+                                        or not existente < guild.me.top_role):
+            # Nao da pra editar: nao conta como diferente pra sempre.
+            pular = f"cargo {nome} (gerenciado ou acima do bot, nao da pra voltar)"
         plano_cargos.append({"item": item, "atual": existente, "pular": pular})
         if existente is not None:
             cargos_por_id[str(item.get("id"))] = existente
@@ -19081,50 +19086,175 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
         if existente is not None:
             canais_por_id[str(item.get("id"))] = existente
 
+    # --- Normalizacao canonica: o Discord devolve alguns campos de
+    # outro jeito (nome de texto minusculo/com hifen, topico "" -> None,
+    # emoji com/sem variation selector, overwrite vazio some). Comparar
+    # cru fazia a 2a restauracao contar tudo diferente de novo.
+    def _nome_canal_canonico(nome, tipo):
+        nome = str(nome or "")
+        if str(tipo) in ("text", "news", "forum"):
+            nome = re.sub(r"\s+", "-", nome.strip().lower())
+        return nome
+    def _topico_canonico(valor):
+        texto = str(valor).strip() if valor is not None else ""
+        return texto or None
+    def _emoji_canonico(valor):
+        return str(valor or "").replace("\ufe0f", "").strip()
+    def _int_campo(valor, padrao=None):
+        try:
+            return int(valor)
+        except (TypeError, ValueError):
+            return padrao
+    def _bool_campo(valor):
+        if isinstance(valor, str):
+            return valor.strip().lower() in ("1", "true", "sim", "yes")
+        return bool(valor)
+    # Posicao: so a ORDEM RELATIVA entre os itens do backup importa.
+    # Com extras no meio (112 chats fora do backup), a posicao absoluta
+    # nunca bate e editar posicao de todos nao resolve (um empurra o
+    # outro). Ordem certa = igual, mesmo com extra intercalado.
+    def _ranks_relativos(planos, chave_grupo, pos_backup):
+        # Menor conjunto que precisa mover pra ordem ficar a do backup
+        # (LIS): um chat fora do lugar nao marca todos os seguintes.
+        grupos = {}
+        for plano in planos:
+            if plano["atual"] is not None and not plano.get("pular") \
+                    and pos_backup(plano) is not None:
+                grupos.setdefault(chave_grupo(plano), []).append(plano)
+        ranks = {}
+        for grupo in grupos.values():
+            desejada = sorted(grupo, key=lambda pl: (
+                pos_backup(pl), str(pl["atual"].id)))
+            rank_desejado = {id(pl): i for i, pl in enumerate(desejada)}
+            atual_ordem = sorted(grupo, key=lambda pl: (
+                int(getattr(pl["atual"], "position", 0) or 0),
+                str(pl["atual"].id)))
+            seq = [rank_desejado[id(pl)] for pl in atual_ordem]
+            # LIS estrita com reconstrucao (patience).
+            pilhas, anterior = [], [-1] * len(seq)
+            for i, valor in enumerate(seq):
+                lo, hi = 0, len(pilhas)
+                while lo < hi:
+                    meio = (lo + hi) // 2
+                    if seq[pilhas[meio]] < valor:
+                        lo = meio + 1
+                    else:
+                        hi = meio
+                if lo == len(pilhas):
+                    pilhas.append(i)
+                else:
+                    pilhas[lo] = i
+                anterior[i] = pilhas[lo - 1] if lo else -1
+            ficam = set()
+            i = pilhas[-1] if pilhas else -1
+            while i != -1:
+                ficam.add(i)
+                i = anterior[i]
+            for i, plano in enumerate(atual_ordem):
+                ranks[id(plano)] = {"desejado": rank_desejado[id(plano)],
+                                    "atual": i, "mover": i not in ficam}
+        return ranks
+    _rank_cats = _ranks_relativos(
+        plano_cats, lambda pl: "cat",
+        lambda pl: _int_campo(pl["det"].get("posicao")))
+    _rank_canais = _ranks_relativos(
+        plano_canais,
+        lambda pl: str(pl["item"].get("categoria_id")
+                       or pl["item"].get("categoria") or ""),
+        lambda pl: _int_campo(pl["item"].get("posicao")))
+    _rank_cargos = _ranks_relativos(
+        plano_cargos, lambda pl: "cargo",
+        lambda pl: _int_campo(pl["item"].get("posicao")))
+    def _ordem_mudou(ranks, plano):
+        r = ranks.get(id(plano))
+        return bool(r) and bool(r.get("mover"))
+
     # --- Overwrites: compara canonico (alvo traduzido pro ID de hoje,
     # permitir/negar); igual nao entra no edit. O overwrite do proprio
     # bot e preservado (nunca tranca o bot fora), entao ele so conta
-    # como diferenca se o backup mandar outro valor pra ele.
+    # como diferenca se o backup mandar outro valor pra ele. Alvo que
+    # nao existe mais (membro que saiu, cargo apagado sem nome igual)
+    # nao da pra restaurar: ignora na comparacao, senao fica diferente
+    # pra sempre. Cargo recriado (ID novo) casa pelo nome/@everyone.
     _ids_cargos_hoje = {str(r.id) for r in guild.roles}
     def _par_ow(ow):
         if hasattr(ow, "pair"):
             permitir, negar = ow.pair()
-            return (int(getattr(permitir, "value", permitir) or 0),
-                    int(getattr(negar, "value", negar) or 0))
-        kwargs = getattr(ow, "kwargs", {}) or {}
-        return (int(kwargs.get("permitir") or 0), int(kwargs.get("negar") or 0))
+            permitir = int(getattr(permitir, "value", permitir) or 0)
+            negar = int(getattr(negar, "value", negar) or 0)
+        else:
+            kwargs = getattr(ow, "kwargs", {}) or {}
+            permitir = int(kwargs.get("permitir") or 0)
+            negar = int(kwargs.get("negar") or 0)
+        negar &= ~permitir  # from_pair: permitir vence o bit repetido
+        return (permitir, negar)
+    def _par_canonico(permitir, negar):
+        permitir = int(permitir or 0)
+        negar = int(negar or 0) & ~permitir
+        return None if (permitir, negar) == (0, 0) else (permitir, negar)
+    def _cargo_overwrite(o):
+        if str(o.get("id")) == str(getattr(guild.default_role, "id", "")) \
+                or o.get("nome") == "@everyone":
+            return guild.default_role
+        alvo = cargos_por_id.get(str(o.get("id")))
+        if alvo is not None:
+            return alvo
+        rid = _int_campo(o.get("id"))
+        alvo = guild.get_role(rid) if rid is not None else None
+        if alvo is not None:
+            return alvo
+        nome = o.get("nome")
+        if nome:
+            exatos = [r for r in guild.roles if r.name == nome]
+            if len(exatos) == 1:
+                return exatos[0]
+            chave = _chave_nome(nome)
+            bases = [r for r in guild.roles
+                     if chave and _chave_nome(r.name) == chave]
+            if len(bases) == 1:
+                return bases[0]
+        return None
+    def _alvo_overwrite(o):
+        if o.get("tipo") == "cargo":
+            return _cargo_overwrite(o)
+        mid = _int_campo(o.get("id"))
+        return guild.get_member(mid) if mid is not None else None
     def _ow_canonico_backup(item, atual=None):
         canonico = {}
         for o in item.get("permissoes") or []:
-            if o.get("tipo") == "cargo":
-                alvo = cargos_por_id.get(str(o.get("id")))
-                chave = ("cargo", str(alvo.id) if alvo is not None
-                         else f"backup:{o.get('id')}")
-            else:
-                chave = ("membro", str(o.get("id")))
-            canonico[chave] = (int(o.get("permitir") or 0), int(o.get("negar") or 0))
+            par = _par_canonico(o.get("permitir"), o.get("negar"))
+            if par is None:
+                continue
+            alvo = _alvo_overwrite(o)
+            if alvo is None:
+                continue  # dependencia sumiu: nao restaura nem difere
+            tipo = "cargo" if str(alvo.id) in _ids_cargos_hoje else "membro"
+            canonico[(tipo, str(alvo.id))] = par
         if atual is not None and guild.me in getattr(atual, "overwrites", {}):
-            canonico.setdefault(("membro", str(guild.me.id)),
-                                _par_ow(atual.overwrites[guild.me]))
+            par_bot = _par_canonico(*_par_ow(atual.overwrites[guild.me]))
+            if par_bot is not None:
+                canonico.setdefault(("membro", str(guild.me.id)), par_bot)
         return canonico
     def _ow_canonico_atual(atual):
         canonico = {}
         for alvo, ow in (getattr(atual, "overwrites", {}) or {}).items():
+            par = _par_canonico(*_par_ow(ow))
+            if par is None:
+                continue
             tipo = "cargo" if str(getattr(alvo, "id", "")) in _ids_cargos_hoje else "membro"
-            canonico[(tipo, str(getattr(alvo, "id", "")))] = _par_ow(ow)
+            canonico[(tipo, str(getattr(alvo, "id", "")))] = par
         return canonico
     def _overwrites_restaurar(item, atual=None):
         ow = {}
         for o in item.get("permissoes") or []:
-            if o.get("tipo") == "cargo":
-                alvo = cargos_por_id.get(str(o.get("id"))) or guild.get_role(o.get("id"))
-            else:
-                alvo = guild.get_member(o.get("id"))
+            par = _par_canonico(o.get("permitir"), o.get("negar"))
+            if par is None:
+                continue
+            alvo = _alvo_overwrite(o)
             if alvo is None:
                 continue  # dependencia sumiu: pula so esse overwrite
             ow[alvo] = discord.PermissionOverwrite.from_pair(
-                discord.Permissions(o.get("permitir") or 0),
-                discord.Permissions(o.get("negar") or 0))
+                discord.Permissions(par[0]), discord.Permissions(par[1]))
         if atual is not None and guild.me in getattr(atual, "overwrites", {}):
             ow.setdefault(guild.me, atual.overwrites[guild.me])
         return ow
@@ -19139,8 +19269,8 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
         mudancas = {}
         if atual.name != nome:
             mudancas["name"] = nome
-        if det.get("posicao") is not None and atual.position != det["posicao"]:
-            mudancas["position"] = det["posicao"]
+        if det.get("posicao") is not None and _ordem_mudou(_rank_cats, plano):
+            mudancas["position"] = _int_campo(det["posicao"], atual.position)
         if _ow_mudou(det, atual):
             mudancas["overwrites"] = True  # monta na hora de editar
         return mudancas
@@ -19153,33 +19283,41 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             return categorias[nome_cat], True
         if nome_cat and any(p["nome"] == nome_cat for p in plano_cats):
             return None, True  # vai ser criada; canal muda de categoria
-        existente = guild.get_channel(item.get("categoria_id")) \
-            if item.get("categoria_id") else None
+        cid = _int_campo(item.get("categoria_id"))
+        existente = guild.get_channel(cid) if cid is not None else None
         if existente is None and nome_cat:
             existente = next((c for c in guild.categories if c.name == nome_cat), None)
+        if existente is None and nome_cat:
+            chave = _chave_nome(nome_cat)
+            bases = [c for c in guild.categories
+                     if chave and _chave_nome(c.name) == chave]
+            existente = bases[0] if len(bases) == 1 else None
         if existente is not None:
             return existente, True
         return None, False  # dependencia fora da selecao/servidor: nao mexe
     def _diff_canal(plano):
         atual, item = plano["atual"], plano["item"]
         mudancas = {}
-        if atual.name != item["nome"]:
-            mudancas["name"] = item["nome"]
+        nome_desejado = _nome_canal_canonico(item["nome"], item.get("tipo"))
+        if _nome_canal_canonico(atual.name, item.get("tipo")) != nome_desejado:
+            mudancas["name"] = nome_desejado
         if "topico" in item and hasattr(atual, "topic") \
-                and (atual.topic or None) != (item.get("topico") or None):
-            mudancas["topic"] = item.get("topico")
+                and _topico_canonico(atual.topic) != _topico_canonico(item.get("topico")):
+            mudancas["topic"] = _topico_canonico(item.get("topico"))
         if "slowmode" in item and hasattr(atual, "slowmode_delay") \
-                and atual.slowmode_delay != (item.get("slowmode") or 0):
-            mudancas["slowmode_delay"] = item.get("slowmode") or 0
+                and _int_campo(atual.slowmode_delay, 0) != _int_campo(item.get("slowmode"), 0):
+            mudancas["slowmode_delay"] = _int_campo(item.get("slowmode"), 0)
         if "nsfw" in item and hasattr(atual, "nsfw") \
-                and bool(atual.nsfw) != bool(item.get("nsfw")):
-            mudancas["nsfw"] = bool(item.get("nsfw"))
+                and bool(atual.nsfw) != _bool_campo(item.get("nsfw")):
+            mudancas["nsfw"] = _bool_campo(item.get("nsfw"))
         if str(atual.type) == "voice":
-            if item.get("bitrate") and getattr(atual, "bitrate", None) != item["bitrate"]:
-                mudancas["bitrate"] = item["bitrate"]
-            if item.get("limite_usuarios") is not None \
-                    and getattr(atual, "user_limit", None) != item["limite_usuarios"]:
-                mudancas["user_limit"] = item["limite_usuarios"]
+            if _int_campo(item.get("bitrate")) \
+                    and _int_campo(getattr(atual, "bitrate", None)) != _int_campo(item["bitrate"]):
+                mudancas["bitrate"] = _int_campo(item["bitrate"])
+            if "limite_usuarios" in item \
+                    and _int_campo(getattr(atual, "user_limit", None), 0) \
+                    != _int_campo(item.get("limite_usuarios"), 0):
+                mudancas["user_limit"] = _int_campo(item.get("limite_usuarios"), 0)
         if "categoria" in item or "categoria_id" in item:
             desejada, conhecida = _categoria_desejada(item)
             atual_cat = getattr(atual, "category", None)
@@ -19188,8 +19326,8 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 mudancas["category"] = desejada if desejada is not None \
                     else ("__criar__", item.get("categoria")) \
                     if item.get("categoria") else None
-        if item.get("posicao") is not None and atual.position != item["posicao"]:
-            mudancas["position"] = item["posicao"]
+        if item.get("posicao") is not None and _ordem_mudou(_rank_canais, plano):
+            mudancas["position"] = _int_campo(item["posicao"], atual.position)
         if _ow_mudou(item, atual):
             mudancas["overwrites"] = True
         return mudancas
@@ -19197,26 +19335,26 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
     def _posicao_cargo_desejada(item, atual):
         if item.get("posicao") is None:
             return None
-        return max(1, min(_teto_cargo, int(item["posicao"])))
+        return max(1, min(_teto_cargo, _int_campo(item["posicao"], 1)))
     def _diff_cargo(plano):
         atual, item = plano["atual"], plano["item"]
         mudancas = {}
         if item.get("nome") and atual.name != item["nome"]:
             mudancas["name"] = item["nome"]
-        if "cor" in item and atual.color.value != (item.get("cor") or 0):
-            mudancas["colour"] = discord.Colour(item.get("cor") or 0)
-        if "separado" in item and atual.hoist != bool(item.get("separado")):
-            mudancas["hoist"] = bool(item.get("separado"))
-        if "mencionavel" in item and atual.mentionable != bool(item.get("mencionavel")):
-            mudancas["mentionable"] = bool(item.get("mencionavel"))
+        if "cor" in item and _int_campo(atual.color.value, 0) != _int_campo(item.get("cor"), 0):
+            mudancas["colour"] = discord.Colour(_int_campo(item.get("cor"), 0))
+        if "separado" in item and bool(atual.hoist) != _bool_campo(item.get("separado")):
+            mudancas["hoist"] = _bool_campo(item.get("separado"))
+        if "mencionavel" in item and bool(atual.mentionable) != _bool_campo(item.get("mencionavel")):
+            mudancas["mentionable"] = _bool_campo(item.get("mencionavel"))
         if "permissoes" in item \
-                and atual.permissions.value != (item.get("permissoes") or 0):
-            mudancas["permissions"] = discord.Permissions(item.get("permissoes") or 0)
+                and _int_campo(atual.permissions.value, 0) != _int_campo(item.get("permissoes"), 0):
+            mudancas["permissions"] = discord.Permissions(_int_campo(item.get("permissoes"), 0))
         if "emoji" in item and hasattr(atual, "unicode_emoji") \
-                and str(atual.unicode_emoji or "") != str(item.get("emoji") or ""):
+                and _emoji_canonico(atual.unicode_emoji) != _emoji_canonico(item.get("emoji")):
             mudancas["unicode_emoji"] = item.get("emoji") or None
         desejada = _posicao_cargo_desejada(item, atual)
-        if desejada is not None and atual.position != desejada:
+        if desejada is not None and _ordem_mudou(_rank_cargos, plano):
             mudancas["__posicao__"] = desejada
         return mudancas
 
@@ -19538,7 +19676,11 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                         or not cargo_b < guild.me.top_role:
                     continue
                 desejada = _posicao_cargo_desejada(plano["item"], cargo_b)
-                if desejada is not None and cargo_b.position != desejada:
+                # So quem precisa mover (ordem relativa) ou nasceu agora;
+                # posicao absoluta diferente com ordem certa nao mexe.
+                if desejada is not None and cargo_b.position != desejada \
+                        and (plano.get("criado")
+                             or "__posicao__" in plano["mudancas"]):
                     posicoes[cargo_b] = desejada
             if posicoes:
                 await _sinal("voltando posicao dos cargos")
