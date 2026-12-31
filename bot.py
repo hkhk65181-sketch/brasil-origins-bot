@@ -11823,7 +11823,7 @@ async def _executar_job_backup(job):
         return await _restaurar_backup_dados(
             guild, dados, meta.get("nome") or "selecionado", progresso=_progresso,
             parte=parte, itens=job.get("itens"), atribuicoes=bool(job.get("atribuicoes")),
-            conflito="atualizar")
+            conflito="atualizar", apagar_extras=job.get("apagarExtras"))
     batimento = asyncio.create_task(_heartbeat())
     try:
         print(f"Backup site: job {jid} comecou ({job.get('kind') or 'restaurar'} "
@@ -11879,12 +11879,22 @@ async def _loop_backups_site():
                             "/api/backup/estrutura-atual", {
                                 "servidorId": str(guild.id), "servidorNome": guild.name,
                                 "categorias": [c.name for c in guild.categories],
+                                "categoriasDetalhe": [{"id": str(c.id), "nome": c.name,
+                                                       "posicao": c.position}
+                                                      for c in guild.categories],
+                                "botTopRolePosicao": guild.me.top_role.position,
+                                "protegidosIds": [str(c.id) for c in guild.channels
+                                                  if _canal_protegido_estilo(c, guild)],
                                 "canais": [{"id": str(c.id), "nome": c.name, "tipo": str(c.type),
                                             "categoria": c.category.name if getattr(c, "category", None) else None,
+                                            "categoriaId": str(c.category.id) if getattr(c, "category", None) else None,
+                                            "posicao": c.position,
                                             "topico": getattr(c, "topic", None)}
                                            for c in guild.channels],
                                 "cargos": [{"id": str(c.id), "nome": c.name, "cor": c.color.value,
-                                            "posicao": c.position, "permissoes": c.permissions.value}
+                                            "posicao": c.position, "permissoes": c.permissions.value,
+                                            "gerenciado": bool(c.managed),
+                                            "padrao": bool(c.is_default())}
                                            for c in guild.roles]})
                     except Exception as erro:
                         print(f"Backup site: nao mandei estrutura atual: {erro}")
@@ -18913,12 +18923,14 @@ async def _restaurar_backup(guild, qual="ultimo", parte="tudo", atribuicoes=Fals
 
 async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=None,
                                   parte="tudo", itens=None, atribuicoes=False,
-                                  conflito="atualizar"):
+                                  conflito="atualizar", apagar_extras=None):
     """Restaura o backup no servidor: recria o que falta e ATUALIZA os
     existentes mapeados por ID ou nome (nome/tópico/slowmode/categoria/
     ordem/permissões de chat; nome/cor/permissões/posição/hoist/menção de
-    cargo) pros valores do backup. NUNCA apaga extras (o que existe hoje
-    e não está no backup fica). parte: tudo, cargos ou chats. itens:
+    cargo) pros valores do backup. Padrao NUNCA apaga extras; so apaga
+    com apagar_extras (opt-in do site, lista de IDs travada da previa,
+    depois de restaurar; protegido/mapeado/gerenciado/acima do bot
+    nunca). parte: tudo, cargos ou chats. itens:
     seleção {cargos:[ids], canais:[ids], categorias:[nomes]} (None = tudo
     da parte). Atribuições membro->cargo só com atribuicoes=True e só
     ADICIONA cargo, nunca tira. progresso(etapa,feitos,total) pode
@@ -18959,8 +18971,15 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             f"mas a selecao enviada casou com 0. Recarrega e tenta de novo, "
             f"ou usa 'Voltar so cargos' sem selecao item a item.")
     criados = {"categorias": 0, "cargos": 0, "canais": 0}
+    apagados = {"categorias": 0, "cargos": 0, "canais": 0}
+    protegidos_mantidos = []
     pulados = []
-    _total_itens = max(1, len(lista_cats) + 2 * len(lista_cargos) + 2 * len(lista_canais))
+    _ae = apagar_extras if isinstance(apagar_extras, dict) else {}
+    _extras_canais = [str(x) for x in _ae.get("canais") or []] if _ae.get("chats") else []
+    _extras_categorias = [str(x) for x in _ae.get("categorias") or []] if _ae.get("chats") else []
+    _extras_cargos = [str(x) for x in _ae.get("cargosIds") or []] if _ae.get("cargos") else []
+    _total_itens = max(1, len(lista_cats) + 2 * len(lista_cargos) + 2 * len(lista_canais)
+                       + len(_extras_canais) + len(_extras_categorias) + len(_extras_cargos))
     _feitos = [0]
     async def _sinal(etapa):
         _feitos[0] += 1
@@ -18970,7 +18989,9 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                     raise _BackupCancelado(
                         f"cancelado no meio ({_feitos[0]} de {_total_itens} passos); "
                         f"criados até aqui: {criados['categorias']} categoria(s), "
-                        f"{criados['cargos']} cargo(s), {criados['canais']} canal(is). Nada foi apagado.")
+                        f"{criados['cargos']} cargo(s), {criados['canais']} canal(is); "
+                        f"extras apagados até aqui: {apagados['canais']} chat(s), "
+                        f"{apagados['categorias']} categoria(s), {apagados['cargos']} cargo(s).")
             except _BackupCancelado:
                 raise
             except Exception:
@@ -19277,6 +19298,82 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                     await asyncio.sleep(0.4)
                 except Exception as erro:
                     pulados.append(f"atribuição de {membro.display_name} ({erro})")
+    # Apagar extras (opt-in): SO depois de restaurar, SO IDs da lista
+    # travada da previa, revalidando protegido/mapeado na hora.
+    def _chave_protegida(nome):
+        return re.sub(r"[^0-9a-z]+", "-",
+                      _normalizar_texto(nome or "")).strip("-")
+    def _canal_extra_protegido(canal):
+        chave = _chave_protegida(getattr(canal, "name", ""))
+        if chave in ("memoria-do-bot", "backup-do-bot", "formularios-pendentes") \
+                or chave.endswith("-memoria-do-bot") \
+                or chave.endswith("-backup-do-bot") \
+                or chave.startswith("ticket-") or "-ticket-" in chave:
+            return True
+        if str(getattr(canal, "type", "")) == "category":
+            for filho in guild.channels:
+                cat = getattr(filho, "category", None)
+                if (cat is not None and getattr(cat, "id", None) == canal.id) \
+                        or getattr(filho, "category_id", None) == canal.id:
+                    if _canal_extra_protegido(filho):
+                        return True
+        return False
+    _mapeados_canais = {str(getattr(c, "id", "")) for c in canais_por_id.values()}
+    _mapeadas_categorias = {str(getattr(c, "id", "")) for c in categorias.values()}
+    _mapeados_cargos = {str(getattr(c, "id", "")) for c in cargos_por_id.values()}
+    for cid in _extras_canais:
+        await _sinal("apagando chats extras")
+        canal = guild.get_channel(int(cid)) if cid.isdigit() else None
+        if canal is None:
+            pulados.append(f"chat extra {cid} (ja nao existe)")
+            continue
+        if cid in _mapeados_canais or str(getattr(canal, "type", "")) == "category" \
+                or _canal_extra_protegido(canal):
+            protegidos_mantidos.append(f"chat {canal.name}")
+            continue
+        try:
+            nome_extra = canal.name
+            await canal.delete(reason="Restaurar backup: apagar chat extra confirmado no site")
+            apagados["canais"] += 1
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            pulados.append(f"chat extra {canal.name} ({type(erro).__name__}: {erro})")
+    for cid in _extras_categorias:
+        await _sinal("apagando categorias extras vazias")
+        categoria = guild.get_channel(int(cid)) if cid.isdigit() else None
+        if categoria is None:
+            pulados.append(f"categoria extra {cid} (ja nao existe)")
+            continue
+        filhos = [c for c in guild.channels
+                  if (getattr(c, "category", None) is not None
+                      and getattr(c.category, "id", None) == categoria.id)
+                  or getattr(c, "category_id", None) == categoria.id]
+        if cid in _mapeadas_categorias or _canal_extra_protegido(categoria) or filhos:
+            protegidos_mantidos.append(
+                f"categoria {categoria.name}" + (" (nao vazia)" if filhos else ""))
+            continue
+        try:
+            await categoria.delete(reason="Restaurar backup: apagar categoria extra vazia confirmada no site")
+            apagados["categorias"] += 1
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            pulados.append(f"categoria extra {categoria.name} ({type(erro).__name__}: {erro})")
+    for rid in _extras_cargos:
+        await _sinal("apagando cargos extras")
+        cargo = guild.get_role(int(rid)) if rid.isdigit() else None
+        if cargo is None:
+            pulados.append(f"cargo extra {rid} (ja nao existe)")
+            continue
+        if rid in _mapeados_cargos or cargo.is_default() or cargo.managed \
+                or not cargo < guild.me.top_role:
+            protegidos_mantidos.append(f"cargo {cargo.name}")
+            continue
+        try:
+            await cargo.delete(reason="Restaurar backup: apagar cargo extra confirmado no site")
+            apagados["cargos"] += 1
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            pulados.append(f"cargo extra {cargo.name} ({type(erro).__name__}: {erro})")
     rotulo_parte = {"tudo": "tudo", "cargos": "só cargos", "chats": "só chats"}[parte]
     texto = (f"↩️ Voltei pro backup **{rotulo}** ({_fmt_br(dados.get('quando', ''))}, {rotulo_parte}): "
              f"atualizei {chats_voltados + criados['canais']} de {chats_conferidos} chat(s)"
@@ -19285,7 +19382,13 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
              f"{categorias_voltadas} de {len(lista_cats)} categoria(s) pro backup; "
              f"recriei {criados['categorias']} categoria(s), {criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam"
              + (f", {atribuidos} atribuição(ões) de cargo devolvida(s)" if atribuidos else "")
-             + ". Nada extra foi apagado.")
+             + (f". Extras apagados: {apagados['canais']} de {len(_extras_canais)} chat(s), "
+                f"{apagados['categorias']} de {len(_extras_categorias)} categoria(s) vazia(s) e "
+                f"{apagados['cargos']} de {len(_extras_cargos)} cargo(s)"
+                + (f"; protegidos mantidos: {', '.join(protegidos_mantidos[:20])}"
+                   if protegidos_mantidos else "") + "."
+                if (_extras_canais or _extras_categorias or _extras_cargos)
+                else ". Nada extra foi apagado."))
     if pulados:
         texto += f" ⚠️ Pulados/falharam {len(pulados)}: " + "; ".join(pulados[:20])
     return texto
