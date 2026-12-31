@@ -4375,9 +4375,19 @@ class _BotBrasilOrigins(commands.Bot):
 
 
 bot = _BotBrasilOrigins(
-    command_prefix="!", intents=intents, help_command=None,
+    command_prefix="!", intents=intents, help_command=None, max_messages=200,
     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=False),
 )
+
+# Auditoria Ultron: porta unica (modulos gate/backup/idempotency/etapas).
+try:
+    from gate import Gate as _GateAuditoria, Intent as _IntentAuditoria
+    _gate_auditoria = _GateAuditoria(ttl_seconds=120)
+    _gate_pending = {}
+except Exception as _e_gate:
+    _gate_auditoria = None
+    _gate_pending = {}
+    print(f"Gate auditoria indisponivel: {_e_gate}")
 
 # --- Memória persistente entre deploys -----------------------------------
 # Railway troca o filesystem a cada deploy, então JSON local sozinho é
