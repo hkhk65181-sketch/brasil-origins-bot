@@ -11880,8 +11880,10 @@ async def _loop_backups_site():
                                 "servidorId": str(guild.id), "servidorNome": guild.name,
                                 "categorias": [c.name for c in guild.categories],
                                 "categoriasDetalhe": [{"id": str(c.id), "nome": c.name,
-                                                       "posicao": c.position}
+                                                       "posicao": c.position,
+                                                       "permissoes": _overwrites_json(c)}
                                                       for c in guild.categories],
+                                "botId": str(guild.me.id),
                                 "botTopRolePosicao": guild.me.top_role.position,
                                 "protegidosIds": [str(c.id) for c in guild.channels
                                                   if _canal_protegido_estilo(c, guild)],
@@ -11889,10 +11891,18 @@ async def _loop_backups_site():
                                             "categoria": c.category.name if getattr(c, "category", None) else None,
                                             "categoriaId": str(c.category.id) if getattr(c, "category", None) else None,
                                             "posicao": c.position,
-                                            "topico": getattr(c, "topic", None)}
+                                            "topico": getattr(c, "topic", None),
+                                            "slowmode": getattr(c, "slowmode_delay", 0),
+                                            "nsfw": bool(getattr(c, "nsfw", False)),
+                                            "bitrate": getattr(c, "bitrate", None),
+                                            "limiteUsuarios": getattr(c, "user_limit", None),
+                                            "permissoes": _overwrites_json(c)}
                                            for c in guild.channels],
                                 "cargos": [{"id": str(c.id), "nome": c.name, "cor": c.color.value,
                                             "posicao": c.position, "permissoes": c.permissions.value,
+                                            "separado": bool(c.hoist),
+                                            "mencionavel": bool(c.mentionable),
+                                            "emoji": str(c.unicode_emoji) if getattr(c, "unicode_emoji", None) else None,
                                             "gerenciado": bool(c.managed),
                                             "padrao": bool(c.is_default())}
                                            for c in guild.roles]})
@@ -18924,17 +18934,20 @@ async def _restaurar_backup(guild, qual="ultimo", parte="tudo", atribuicoes=Fals
 async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=None,
                                   parte="tudo", itens=None, atribuicoes=False,
                                   conflito="atualizar", apagar_extras=None):
-    """Restaura o backup no servidor: recria o que falta e ATUALIZA os
-    existentes mapeados por ID ou nome (nome/tópico/slowmode/categoria/
-    ordem/permissões de chat; nome/cor/permissões/posição/hoist/menção de
-    cargo) pros valores do backup. Padrao NUNCA apaga extras; so apaga
-    com apagar_extras (opt-in do site, lista de IDs travada da previa,
-    depois de restaurar; protegido/mapeado/gerenciado/acima do bot
-    nunca). parte: tudo, cargos ou chats. itens:
-    seleção {cargos:[ids], canais:[ids], categorias:[nomes]} (None = tudo
-    da parte). Atribuições membro->cargo só com atribuicoes=True e só
-    ADICIONA cargo, nunca tira. progresso(etapa,feitos,total) pode
-    devolver True pra cancelar no meio."""
+    """Restaura só o diferente: compara atual x backup antes de mexer.
+
+    Igual (nome/cor/permissões/posição/categoria/tópico/slowmode/nsfw/
+    voz/overwrites/hoist/mentionable/emoji) pula sem chamar edit.
+    Diferente edita só os campos mudados; faltante recria já configurado;
+    extra só apaga com apagar_extras (opt-in do site, lista de IDs
+    travada da prévia, depois de restaurar; protegido/mapeado/
+    gerenciado/acima do bot nunca). parte: tudo, cargos ou chats.
+    itens: seleção {cargos:[ids], canais:[ids], categorias:[nomes]}
+    (None = tudo da parte). Atribuições membro->cargo só com
+    atribuicoes=True, só ADICIONA e só quem ainda não tem.
+    progresso(etapa,feitos,total) só conta trabalho real (criar/editar/
+    apagar/atribuir/posição de cargos em lote) e pode devolver True
+    pra cancelar no meio."""
     dados = _validar_dados_backup(dados)
     quer_cargos = parte in ("tudo", "cargos")
     quer_chats = parte in ("tudo", "chats")
@@ -18948,8 +18961,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
     lista_cats = [n for n in dados.get("categorias", [])
                   if quer_chats and (sel_cats is None or n in sel_cats)]
     # Nunca sucesso 0/0: backup tem item da parte pedida mas a selecao
-    # (itens) nao casou com nenhum = erro claro (ID arredondado/velho),
-    # nao "voltei" sem mexer em nada.
+    # (itens) nao casou com nenhum = erro claro (ID arredondado/velho).
     total_canais_backup = len([c for c in dados.get("canais", [])
                                if c.get("tipo") != "category"])
     total_cargos_backup = len([c for c in dados.get("cargos", [])
@@ -18970,7 +18982,12 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             f"restauracao nao comecou: backup tem {total_cargos_backup} cargo(s), "
             f"mas a selecao enviada casou com 0. Recarrega e tenta de novo, "
             f"ou usa 'Voltar so cargos' sem selecao item a item.")
+
     criados = {"categorias": 0, "cargos": 0, "canais": 0}
+    atualizados = {"categorias": 0, "cargos": 0, "canais": 0}
+    iguais = {"categorias": 0, "cargos": 0, "canais": 0}
+    diferentes = {"categorias": 0, "cargos": 0, "canais": 0}
+    faltantes = {"categorias": 0, "cargos": 0, "canais": 0}
     apagados = {"categorias": 0, "cargos": 0, "canais": 0}
     protegidos_mantidos = []
     pulados = []
@@ -18978,46 +18995,21 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
     _extras_canais = [str(x) for x in _ae.get("canais") or []] if _ae.get("chats") else []
     _extras_categorias = [str(x) for x in _ae.get("categorias") or []] if _ae.get("chats") else []
     _extras_cargos = [str(x) for x in _ae.get("cargosIds") or []] if _ae.get("cargos") else []
-    _total_itens = max(1, len(lista_cats) + 2 * len(lista_cargos) + 2 * len(lista_canais)
-                       + len(_extras_canais) + len(_extras_categorias) + len(_extras_cargos))
-    _feitos = [0]
-    async def _sinal(etapa):
-        _feitos[0] += 1
-        if progresso is not None:
-            try:
-                if await progresso(etapa, _feitos[0], _total_itens):
-                    raise _BackupCancelado(
-                        f"cancelado no meio ({_feitos[0]} de {_total_itens} passos); "
-                        f"criados até aqui: {criados['categorias']} categoria(s), "
-                        f"{criados['cargos']} cargo(s), {criados['canais']} canal(is); "
-                        f"extras apagados até aqui: {apagados['canais']} chat(s), "
-                        f"{apagados['categorias']} categoria(s), {apagados['cargos']} cargo(s).")
-            except _BackupCancelado:
-                raise
-            except Exception:
-                pass
-    cargos_por_id = {}
-    cargos_criados_ids = set()
-    canais_por_id = {}
-    canais_criados_ids = set()
-    # Mapeamento existente: ID primeiro; sem ID, nome exato unico; sem
-    # exato, nome-base unico (tira emoji/simbolo do tema natalino, ex.
-    # "🎄┃chat-br" casa com "💬┃chat-br"). Ambiguo nao mexe nem duplica.
+
+    # --- Mapeamento existente: ID primeiro; sem ID, nome exato; sem
+    # exato, nome-base (tira emoji do tema natalino). Duplicado escolhe
+    # o melhor candidato ainda nao mapeado (categoria/posicao/id).
     def _chave_nome(nome):
         return re.sub(r"[^0-9a-z]+", " ", _normalizar_texto(nome or "")).strip()
     _ja_mapeados = set()
     def _mapear(candidatos, nome, posicao=None, categoria=None):
-        # Duplicado no servidor (estrutura inspirada/maximos): nao pula
-        # nem cria outro; escolhe o melhor candidato ainda nao mapeado
-        # (categoria certa, posicao mais perto, menor id) e renomeia ele.
-        # Extra duplicado fica como esta (nunca apaga).
         livres = [c for c in candidatos if id(c) not in _ja_mapeados] or list(candidatos)
         exatos = [c for c in livres if c.name == nome]
         chave = _chave_nome(nome)
         bases = [c for c in livres if chave and _chave_nome(c.name) == chave]
         pool = exatos or bases
         if not pool:
-            return None, False
+            return None
         def _nota(c):
             nota = 0
             cat = getattr(c, "category", None)
@@ -19028,7 +19020,99 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             return (nota, int(getattr(c, "id", 0) or 0))
         escolhido = min(pool, key=_nota)
         _ja_mapeados.add(id(escolhido))
-        return escolhido, False
+        return escolhido
+
+    cats_detalhe = {str(c.get("nome")): c for c in dados.get("categorias_detalhe") or []}
+    # Plano: mapeia tudo ANTES de mexer, pra contar igual/diferente/
+    # faltante e o total de trabalho real do progresso.
+    plano_cats = []    # {nome, det, atual|None}
+    categorias = {}    # nome no backup -> categoria real (existente/criada)
+    for nome in lista_cats:
+        det = cats_detalhe.get(nome) or {}
+        existente = guild.get_channel(det.get("id")) if det.get("id") else None
+        if existente is not None and str(getattr(existente, "type", "")) != "category":
+            existente = None
+        if existente is None:
+            existente = _mapear(list(guild.categories), nome, posicao=det.get("posicao"))
+        else:
+            _ja_mapeados.add(id(existente))
+        plano_cats.append({"nome": nome, "det": det, "atual": existente})
+        if existente is not None:
+            categorias[nome] = existente
+
+    plano_cargos = []  # {item, atual|None, pular|None}
+    cargos_por_id = {}  # id no backup (str) -> cargo real
+    for item in lista_cargos:
+        nome = item.get("nome")
+        if not nome or nome == "@everyone":
+            continue
+        existente = guild.get_role(item.get("id"))
+        if existente is None:
+            existente = _mapear(list(guild.roles), nome, posicao=item.get("posicao"))
+        else:
+            _ja_mapeados.add(id(existente))
+        pular = None
+        if existente is None and item.get("gerenciado"):
+            pular = f"cargo {nome} (gerenciado, não recria)"
+        plano_cargos.append({"item": item, "atual": existente, "pular": pular})
+        if existente is not None:
+            cargos_por_id[str(item.get("id"))] = existente
+
+    plano_canais = []  # {item, atual|None, pular|None}
+    canais_por_id = {}
+    for item in lista_canais:
+        nome, tipo = item.get("nome"), item.get("tipo")
+        if not nome or tipo == "category":
+            continue
+        existente = guild.get_channel(item.get("id"))
+        if existente is not None and str(getattr(existente, "type", "")) != tipo:
+            existente = None
+        if existente is None:
+            existente = _mapear(
+                [c for c in guild.channels if str(c.type) == tipo], nome,
+                posicao=item.get("posicao"),
+                categoria=categorias.get(item.get("categoria")))
+        else:
+            _ja_mapeados.add(id(existente))
+        pular = None
+        if existente is None and tipo not in ("text", "voice"):
+            pular = f"canal {nome} (tipo {tipo} não recria)"
+        plano_canais.append({"item": item, "atual": existente, "pular": pular})
+        if existente is not None:
+            canais_por_id[str(item.get("id"))] = existente
+
+    # --- Overwrites: compara canonico (alvo traduzido pro ID de hoje,
+    # permitir/negar); igual nao entra no edit. O overwrite do proprio
+    # bot e preservado (nunca tranca o bot fora), entao ele so conta
+    # como diferenca se o backup mandar outro valor pra ele.
+    _ids_cargos_hoje = {str(r.id) for r in guild.roles}
+    def _par_ow(ow):
+        if hasattr(ow, "pair"):
+            permitir, negar = ow.pair()
+            return (int(getattr(permitir, "value", permitir) or 0),
+                    int(getattr(negar, "value", negar) or 0))
+        kwargs = getattr(ow, "kwargs", {}) or {}
+        return (int(kwargs.get("permitir") or 0), int(kwargs.get("negar") or 0))
+    def _ow_canonico_backup(item, atual=None):
+        canonico = {}
+        for o in item.get("permissoes") or []:
+            if o.get("tipo") == "cargo":
+                alvo = cargos_por_id.get(str(o.get("id")))
+                chave = ("cargo", str(alvo.id) if alvo is not None
+                         else f"backup:{o.get('id')}")
+            else:
+                chave = ("membro", str(o.get("id")))
+            canonico[chave] = (int(o.get("permitir") or 0), int(o.get("negar") or 0))
+        if atual is not None and guild.me in getattr(atual, "overwrites", {}):
+            canonico.setdefault(("membro", str(guild.me.id)),
+                                _par_ow(atual.overwrites[guild.me]))
+        return canonico
+    def _ow_canonico_atual(atual):
+        canonico = {}
+        for alvo, ow in (getattr(atual, "overwrites", {}) or {}).items():
+            tipo = "cargo" if str(getattr(alvo, "id", "")) in _ids_cargos_hoje else "membro"
+            canonico[(tipo, str(getattr(alvo, "id", "")))] = _par_ow(ow)
+        return canonico
     def _overwrites_restaurar(item, atual=None):
         ow = {}
         for o in item.get("permissoes") or []:
@@ -19041,244 +19125,140 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             ow[alvo] = discord.PermissionOverwrite.from_pair(
                 discord.Permissions(o.get("permitir") or 0),
                 discord.Permissions(o.get("negar") or 0))
-        # Nunca tranca o proprio bot fora ao aplicar a config do backup.
         if atual is not None and guild.me in getattr(atual, "overwrites", {}):
             ow.setdefault(guild.me, atual.overwrites[guild.me])
         return ow
-    cats_detalhe = {str(c.get("nome")): c for c in dados.get("categorias_detalhe") or []}
-    categorias = {}          # nome no backup -> categoria real
-    categorias_configurar = []  # (nome backup, categoria real, detalhe, nova?)
-    def _fechado():
-        return {guild.default_role: discord.PermissionOverwrite(view_channel=False),
-                guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True,
-                                                     manage_channels=True)}
-    # Categorias: mapeia existente (ID/nome) ou nasce fechada.
-    for nome in lista_cats:
-        await _sinal("categorias")
-        det = cats_detalhe.get(nome) or {}
-        existente = guild.get_channel(det.get("id")) if det.get("id") else None
-        ambiguo = False
-        if existente is None:
-            existente, ambiguo = _mapear(list(guild.categories), nome, posicao=det.get("posicao"))
-        if ambiguo:
-            pulados.append(f"categoria {nome} (nome ambiguo no servidor, nao mexi)")
-            continue
-        if existente is not None:
-            categorias[nome] = existente
-            categorias_configurar.append((nome, existente, det, False))
-            continue
-        try:
-            nova = await guild.create_category(nome, overwrites=_fechado(),
-                                               reason="Restaurar backup (fechada)")
-        except Exception as erro:
-            pulados.append(f"categoria {nome} ({type(erro).__name__}: {erro})")
-            continue
-        categorias[nome] = nova
-        criados["categorias"] += 1
-        categorias_configurar.append((nome, nova, det, True))
-    # Cargos: mapeia existente (ID/nome) ou recria o que falta.
-    for item in lista_cargos:
-        await _sinal("cargos que faltam")
-        nome = item.get("nome")
-        existente = guild.get_role(item.get("id"))
-        ambiguo = False
-        if existente is None and nome and nome != "@everyone":
-            existente, ambiguo = _mapear(list(guild.roles), nome)
-        if existente is not None:
-            cargos_por_id[str(item.get("id"))] = existente
-            continue
-        if ambiguo:
-            pulados.append(f"cargo {nome} (nome ambiguo no servidor, nao mexi nem dupliquei)")
-            continue
-        if not nome or nome == "@everyone":
-            continue
-        if item.get("gerenciado"):
-            pulados.append(f"cargo {nome} (gerenciado, não recria)")
-            continue
-        try:
-            novo = await guild.create_role(
-                name=nome, colour=discord.Colour(item.get("cor") or 0),
-                hoist=bool(item.get("separado")), mentionable=bool(item.get("mencionavel")),
-                permissions=discord.Permissions(item.get("permissoes") or 0),
-                reason="Restaurar backup")
-            cargos_por_id[str(item.get("id"))] = novo
-            cargos_criados_ids.add(str(item.get("id")))
-            criados["cargos"] += 1
-        except Exception as erro:
-            pulados.append(f"cargo {nome} ({type(erro).__name__}: {erro})")
-    # Posicao dos cargos (recriados e existentes: restauracao explicita
-    # atualiza a hierarquia pro backup, sem apagar cargo extra nenhum).
-    try:
-        posicoes = {}
-        teto = max(1, guild.me.top_role.position - 1)
-        for item in sorted(lista_cargos, key=lambda c: c.get("posicao") or 0):
-            cargo = cargos_por_id.get(str(item.get("id"))) or guild.get_role(item.get("id"))
-            if cargo and not cargo.is_default() and not cargo.managed and cargo < guild.me.top_role:
-                if conflito == "atualizar" or str(item.get("id")) in cargos_criados_ids:
-                    posicoes[cargo] = max(1, min(teto, int(item.get("posicao") or cargo.position)))
-        if posicoes:
-            await guild.edit_role_positions(positions=posicoes, reason="Restaurar backup (posicao)")
-    except Exception as erro:
-        pulados.append(f"posicao dos cargos ({type(erro).__name__}: {erro})")
-    # Categorias existentes/novas: nome, posicao e overwrites do backup.
-    categorias_voltadas = 0
-    for nome, categoria_real, det, nova in categorias_configurar:
-        if conflito != "atualizar" and not nova:
-            continue
+    def _ow_mudou(item, atual):
+        return ("permissoes" in item
+                and _ow_canonico_backup(item, atual) != _ow_canonico_atual(atual))
+
+    # --- Diff por item (so campos presentes no backup; campo ausente
+    # em backup antigo = nao sei, nao mexo).
+    def _diff_categoria(plano):
+        atual, det, nome = plano["atual"], plano["det"], plano["nome"]
         mudancas = {}
-        if categoria_real.name != nome:
+        if atual.name != nome:
             mudancas["name"] = nome
-        if det.get("posicao") is not None and categoria_real.position != det["posicao"]:
+        if det.get("posicao") is not None and atual.position != det["posicao"]:
             mudancas["position"] = det["posicao"]
-        if "permissoes" in det:
-            mudancas["overwrites"] = _overwrites_restaurar(det, categoria_real)
-        elif nova:
-            mudancas["overwrites"] = {}
-        if not mudancas:
-            continue
-        try:
-            await categoria_real.edit(**mudancas,
-                                      reason="Restaurar backup (configurar categoria)")
-            if categoria_real.name != nome:
-                raise RuntimeError("nome da categoria nao conferiu")
-            categorias_voltadas += 1
-        except Exception as erro:
-            pulados.append(f"categoria {nome} ({'ficou fechada; ' if nova else ''}"
-                           f"{type(erro).__name__}: {erro})")
-    # Canais: mapeia existente (ID/nome) ou recria fechado e libera.
-    for item in lista_canais:
-        await _sinal("canais que faltam")
-        nome, tipo = item.get("nome"), item.get("tipo")
-        if not nome or tipo == "category":
-            continue
-        existente = guild.get_channel(item.get("id"))
-        ambiguo = False
-        if existente is None:
-            existente, ambiguo = _mapear(
-                [c for c in guild.channels if str(c.type) == tipo], nome,
-                posicao=item.get("posicao"),
-                categoria=categorias.get(item.get("categoria")))
+        if _ow_mudou(det, atual):
+            mudancas["overwrites"] = True  # monta na hora de editar
+        return mudancas
+    def _categoria_desejada(item):
+        """(categoria real ou None, conhecida?) pro canal do backup."""
+        nome_cat = item.get("categoria")
+        if not nome_cat and not item.get("categoria_id"):
+            return None, True
+        if nome_cat and nome_cat in categorias:
+            return categorias[nome_cat], True
+        if nome_cat and any(p["nome"] == nome_cat for p in plano_cats):
+            return None, True  # vai ser criada; canal muda de categoria
+        existente = guild.get_channel(item.get("categoria_id")) \
+            if item.get("categoria_id") else None
+        if existente is None and nome_cat:
+            existente = next((c for c in guild.categories if c.name == nome_cat), None)
         if existente is not None:
-            canais_por_id[str(item.get("id"))] = existente
-            continue
-        if ambiguo:
-            pulados.append(f"canal {nome} (nome ambiguo no servidor, nao mexi nem dupliquei)")
-            continue
-        categoria = categorias.get(item.get("categoria"))
-        try:
-            ow = _overwrites_restaurar(item)
-            if tipo == "text":
-                novo = await guild.create_text_channel(nome, category=categoria, overwrites=_fechado(),
-                                                       reason="Restaurar backup (fechado)")
-                await novo.edit(topic=item.get("topico"), slowmode_delay=item.get("slowmode") or 0,
-                                nsfw=bool(item.get("nsfw")), position=item.get("posicao") or novo.position,
-                                overwrites=ow, reason="Restaurar backup (configurar e liberar)")
-                if novo.name != nome or (novo.topic or None) != (item.get("topico") or None):
-                    raise RuntimeError("configuracao nao conferiu; ficou fechado")
-            elif tipo == "voice":
-                novo = await guild.create_voice_channel(nome, category=categoria, overwrites=_fechado(),
-                                                        reason="Restaurar backup (fechado)")
-                kwargs = {"position": item.get("posicao") or novo.position, "overwrites": ow}
-                if item.get("bitrate"): kwargs["bitrate"] = item["bitrate"]
-                if item.get("limite_usuarios") is not None: kwargs["user_limit"] = item["limite_usuarios"]
-                await novo.edit(**kwargs, reason="Restaurar backup (configurar e liberar)")
-                if novo.name != nome:
-                    raise RuntimeError("configuracao nao conferiu; ficou fechado")
-            else:
-                pulados.append(f"canal {nome} (tipo {tipo} não recria)")
-                continue
-            canais_por_id[str(item.get("id"))] = novo
-            canais_criados_ids.add(str(item.get("id")))
-            criados["canais"] += 1
-        except Exception as erro:
-            pulados.append(f"canal {nome} ({type(erro).__name__}: {erro})")
-    # Chats existentes mapeados: volta nome (tira tema natalino),
-    # topico, slowmode, nsfw, categoria, ordem e overwrites do backup.
-    chats_voltados = 0
-    chats_conferidos = len([c for c in lista_canais if c.get("tipo") != "category"])
-    chats_ja_ok = 0
-    for item in lista_canais if conflito == "atualizar" else []:
-        await _sinal("voltando nomes e config dos chats")
-        if str(item.get("id")) in canais_criados_ids:
-            continue  # recem-criado ja nasceu configurado; conta como criado
-        canal_b = canais_por_id.get(str(item.get("id"))) or guild.get_channel(item.get("id"))
-        if canal_b is None or not item.get("nome"):
-            continue
+            return existente, True
+        return None, False  # dependencia fora da selecao/servidor: nao mexe
+    def _diff_canal(plano):
+        atual, item = plano["atual"], plano["item"]
         mudancas = {}
-        if canal_b.name != item["nome"]:
+        if atual.name != item["nome"]:
             mudancas["name"] = item["nome"]
-        if isinstance(canal_b, discord.TextChannel):
-            if (canal_b.topic or None) != (item.get("topico") or None):
-                mudancas["topic"] = item.get("topico")
-            if canal_b.slowmode_delay != (item.get("slowmode") or 0):
-                mudancas["slowmode_delay"] = item.get("slowmode") or 0
-            if bool(getattr(canal_b, "nsfw", False)) != bool(item.get("nsfw")):
-                mudancas["nsfw"] = bool(item.get("nsfw"))
-        if str(canal_b.type) == "voice":
-            if item.get("bitrate") and getattr(canal_b, "bitrate", None) != item["bitrate"]:
+        if "topico" in item and hasattr(atual, "topic") \
+                and (atual.topic or None) != (item.get("topico") or None):
+            mudancas["topic"] = item.get("topico")
+        if "slowmode" in item and hasattr(atual, "slowmode_delay") \
+                and atual.slowmode_delay != (item.get("slowmode") or 0):
+            mudancas["slowmode_delay"] = item.get("slowmode") or 0
+        if "nsfw" in item and hasattr(atual, "nsfw") \
+                and bool(atual.nsfw) != bool(item.get("nsfw")):
+            mudancas["nsfw"] = bool(item.get("nsfw"))
+        if str(atual.type) == "voice":
+            if item.get("bitrate") and getattr(atual, "bitrate", None) != item["bitrate"]:
                 mudancas["bitrate"] = item["bitrate"]
             if item.get("limite_usuarios") is not None \
-                    and getattr(canal_b, "user_limit", None) != item["limite_usuarios"]:
+                    and getattr(atual, "user_limit", None) != item["limite_usuarios"]:
                 mudancas["user_limit"] = item["limite_usuarios"]
-        categoria_b = categorias.get(item.get("categoria"))
-        if item.get("categoria") and categoria_b is not None \
-                and getattr(canal_b, "category", None) != categoria_b:
-            mudancas["category"] = categoria_b
-        if item.get("posicao") is not None and canal_b.position != item["posicao"]:
+        if "categoria" in item or "categoria_id" in item:
+            desejada, conhecida = _categoria_desejada(item)
+            atual_cat = getattr(atual, "category", None)
+            if conhecida and atual_cat is not desejada:
+                # Categoria que ainda vai nascer: marca pelo nome.
+                mudancas["category"] = desejada if desejada is not None \
+                    else ("__criar__", item.get("categoria")) \
+                    if item.get("categoria") else None
+        if item.get("posicao") is not None and atual.position != item["posicao"]:
             mudancas["position"] = item["posicao"]
-        if "permissoes" in item:
-            mudancas["overwrites"] = _overwrites_restaurar(item, canal_b)
-        if not mudancas:
-            chats_ja_ok += 1
-        if mudancas:
-            try:
-                await canal_b.edit(**mudancas, reason="Voltar pro backup")
-                if canal_b.name != item["nome"]:
-                    raise RuntimeError(f"nome nao conferiu (ficou {canal_b.name})")
-                chats_voltados += 1
-                await asyncio.sleep(0.4)
-            except Exception as erro:
-                pulados.append(f"chat {item.get('nome')} ({type(erro).__name__}: {erro})")
-    # Cargos existentes mapeados (abaixo do cargo do bot).
-    cargos_voltados = 0
-    cargos_conferidos = len([c for c in lista_cargos if c.get("nome") != "@everyone"])
-    for item in lista_cargos if conflito == "atualizar" else []:
-        await _sinal("voltando cargos")
-        if str(item.get("id")) in cargos_criados_ids:
-            continue
-        cargo_b = cargos_por_id.get(str(item.get("id"))) or guild.get_role(item.get("id"))
-        if cargo_b is None or cargo_b.is_default():
-            continue
-        if cargo_b.managed or not cargo_b < guild.me.top_role:
-            if item.get("nome") and cargo_b.name != item["nome"]:
-                pulados.append(f"cargo {item['nome']} (gerenciado ou acima do bot, nao da pra voltar)")
-            continue
+        if _ow_mudou(item, atual):
+            mudancas["overwrites"] = True
+        return mudancas
+    _teto_cargo = max(1, guild.me.top_role.position - 1)
+    def _posicao_cargo_desejada(item, atual):
+        if item.get("posicao") is None:
+            return None
+        return max(1, min(_teto_cargo, int(item["posicao"])))
+    def _diff_cargo(plano):
+        atual, item = plano["atual"], plano["item"]
         mudancas = {}
-        if item.get("nome") and cargo_b.name != item["nome"]:
+        if item.get("nome") and atual.name != item["nome"]:
             mudancas["name"] = item["nome"]
-        if cargo_b.color.value != (item.get("cor") or 0):
+        if "cor" in item and atual.color.value != (item.get("cor") or 0):
             mudancas["colour"] = discord.Colour(item.get("cor") or 0)
-        if cargo_b.hoist != bool(item.get("separado")):
+        if "separado" in item and atual.hoist != bool(item.get("separado")):
             mudancas["hoist"] = bool(item.get("separado"))
-        if cargo_b.mentionable != bool(item.get("mencionavel")):
+        if "mencionavel" in item and atual.mentionable != bool(item.get("mencionavel")):
             mudancas["mentionable"] = bool(item.get("mencionavel"))
-        if cargo_b.permissions.value != (item.get("permissoes") or 0):
+        if "permissoes" in item \
+                and atual.permissions.value != (item.get("permissoes") or 0):
             mudancas["permissions"] = discord.Permissions(item.get("permissoes") or 0)
-        if item.get("emoji") and hasattr(cargo_b, "unicode_emoji") \
-                and str(cargo_b.unicode_emoji or "") != str(item["emoji"]):
-            mudancas["unicode_emoji"] = item["emoji"]
-        if mudancas:
-            try:
-                await cargo_b.edit(**mudancas, reason="Voltar pro backup")
-                cargos_voltados += 1
-                await asyncio.sleep(0.4)
-            except Exception as erro:
-                pulados.append(f"cargo {item.get('nome')} ({type(erro).__name__}: {erro})")
-    # Atribuições (só adiciona, nunca tira; padrão desligado).
-    atribuidos = 0
+        if "emoji" in item and hasattr(atual, "unicode_emoji") \
+                and str(atual.unicode_emoji or "") != str(item.get("emoji") or ""):
+            mudancas["unicode_emoji"] = item.get("emoji") or None
+        desejada = _posicao_cargo_desejada(item, atual)
+        if desejada is not None and atual.position != desejada:
+            mudancas["__posicao__"] = desejada
+        return mudancas
+
+    for plano in plano_cats:
+        if plano["atual"] is None:
+            faltantes["categorias"] += 1
+            plano["mudancas"] = {}
+        else:
+            plano["mudancas"] = _diff_categoria(plano)
+            if plano["mudancas"]:
+                diferentes["categorias"] += 1
+            else:
+                iguais["categorias"] += 1
+    for plano in plano_cargos:
+        if plano["pular"]:
+            plano["mudancas"] = {}
+        elif plano["atual"] is None:
+            faltantes["cargos"] += 1
+            plano["mudancas"] = {}
+        else:
+            plano["mudancas"] = _diff_cargo(plano)
+            if plano["mudancas"]:
+                diferentes["cargos"] += 1
+            else:
+                iguais["cargos"] += 1
+    for plano in plano_canais:
+        if plano["pular"]:
+            plano["mudancas"] = {}
+        elif plano["atual"] is None:
+            faltantes["canais"] += 1
+            plano["mudancas"] = {}
+        else:
+            plano["mudancas"] = _diff_canal(plano)
+            if plano["mudancas"]:
+                diferentes["canais"] += 1
+            else:
+                iguais["canais"] += 1
+
+    # Atribuicoes: so membro que ainda nao tem algum cargo do backup.
+    plano_atribuicoes = []  # (membro, [ids backup faltando])
     if atribuicoes and quer_cargos and dados.get("membros_cargos"):
         for reg in dados["membros_cargos"]:
-            await _sinal("atribuindo cargos aos membros")
             membro = guild.get_member(reg.get("id"))
             if membro is None or membro.bot:
                 continue
@@ -19286,20 +19266,20 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             for rid in reg.get("cargos") or []:
                 if sel_cargos is not None and str(rid) not in sel_cargos:
                     continue
-                cargo = guild.get_role(rid) or cargos_por_id.get(str(rid))
-                if cargo is None or cargo.managed or cargo.is_default() \
-                        or not cargo < guild.me.top_role or cargo in membro.roles:
+                cargo = cargos_por_id.get(str(rid)) or guild.get_role(rid)
+                if cargo is not None and (cargo.managed or cargo.is_default()
+                                          or not cargo < guild.me.top_role
+                                          or cargo in membro.roles):
                     continue
-                faltam.append(cargo)
+                if cargo is None and not any(
+                        str(p["item"].get("id")) == str(rid) and not p["pular"]
+                        for p in plano_cargos):
+                    continue
+                faltam.append(rid)
             if faltam:
-                try:
-                    await membro.add_roles(*faltam, reason="Restaurar backup (atribuições)")
-                    atribuidos += len(faltam)
-                    await asyncio.sleep(0.4)
-                except Exception as erro:
-                    pulados.append(f"atribuição de {membro.display_name} ({erro})")
-    # Apagar extras (opt-in): SO depois de restaurar, SO IDs da lista
-    # travada da previa, revalidando protegido/mapeado na hora.
+                plano_atribuicoes.append((membro, faltam))
+
+    # Extras apagaveis (protegido/mapeado nao conta trabalho).
     def _chave_protegida(nome):
         return re.sub(r"[^0-9a-z]+", "-",
                       _normalizar_texto(nome or "")).strip("-")
@@ -19318,11 +19298,289 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                     if _canal_extra_protegido(filho):
                         return True
         return False
-    _mapeados_canais = {str(getattr(c, "id", "")) for c in canais_por_id.values()}
-    _mapeadas_categorias = {str(getattr(c, "id", "")) for c in categorias.values()}
-    _mapeados_cargos = {str(getattr(c, "id", "")) for c in cargos_por_id.values()}
+    _mapeados_canais = {str(c.id) for c in canais_por_id.values()}
+    _mapeadas_categorias = {str(c.id) for c in categorias.values()}
+    _mapeados_cargos = {str(c.id) for c in cargos_por_id.values()}
+    _ids_extras_canais = set(_extras_canais)
+    def _extra_canal_apagavel(cid):
+        canal = guild.get_channel(int(cid)) if cid.isdigit() else None
+        return canal is not None and cid not in _mapeados_canais \
+            and str(getattr(canal, "type", "")) != "category" \
+            and not _canal_extra_protegido(canal)
+    def _extra_categoria_apagavel(cid):
+        categoria = guild.get_channel(int(cid)) if cid.isdigit() else None
+        if categoria is None or cid in _mapeadas_categorias \
+                or _canal_extra_protegido(categoria):
+            return False
+        filhos = [c for c in guild.channels
+                  if (getattr(c, "category", None) is not None
+                      and getattr(c.category, "id", None) == categoria.id)
+                  or getattr(c, "category_id", None) == categoria.id]
+        # So conta se ficar vazia: filho que nao vai apagar segura ela.
+        return all(str(c.id) in _ids_extras_canais
+                   and _extra_canal_apagavel(str(c.id)) for c in filhos)
+    def _extra_cargo_apagavel(rid):
+        cargo = guild.get_role(int(rid)) if rid.isdigit() else None
+        return cargo is not None and rid not in _mapeados_cargos \
+            and not cargo.is_default() and not cargo.managed \
+            and cargo < guild.me.top_role
+    extras_apagaveis = (
+        sum(1 for cid in _extras_canais if _extra_canal_apagavel(cid))
+        + sum(1 for cid in _extras_categorias if _extra_categoria_apagavel(cid))
+        + sum(1 for rid in _extras_cargos if _extra_cargo_apagavel(rid)))
+
+    atualizar = conflito == "atualizar"
+    # Trabalho real: criar faltante + editar diferente (sem contar
+    # posicao de cargo, que vai em 1 lote) + lote de posicoes se algum
+    # cargo existente/faltante precisa mudar de posicao + atribuicoes
+    # + extras apagaveis. Igual nao entra.
+    _posicoes_mudam = any(
+        "__posicao__" in p["mudancas"] for p in plano_cargos if p["atual"] is not None) \
+        or any(p["atual"] is None and not p["pular"]
+               and (_posicao_cargo_desejada(p["item"], None) or 1) != 1
+               for p in plano_cargos)
+    _total_itens = (
+        faltantes["categorias"] + faltantes["cargos"] + faltantes["canais"]
+        + (sum(1 for p in plano_cats if p["atual"] is not None and p["mudancas"])
+           + sum(1 for p in plano_canais if p["atual"] is not None and p["mudancas"])
+           + sum(1 for p in plano_cargos if p["atual"] is not None
+                 and not p["atual"].managed
+                 and p["atual"] < guild.me.top_role
+                 and any(k != "__posicao__" for k in p["mudancas"]))
+           if atualizar else 0)
+        + (1 if _posicoes_mudam and atualizar else 0)
+        + len(plano_atribuicoes) + extras_apagaveis)
+    _feitos = [0]
+    async def _sinal(etapa):
+        _feitos[0] += 1
+        if progresso is not None:
+            try:
+                if await progresso(etapa, _feitos[0], _total_itens):
+                    raise _BackupCancelado(
+                        f"cancelado no meio ({_feitos[0]} de {_total_itens} "
+                        f"trabalhos reais); atualizados até aqui: "
+                        f"{atualizados['canais']} chat(s), "
+                        f"{atualizados['categorias']} categoria(s), "
+                        f"{atualizados['cargos']} cargo(s); criados: "
+                        f"{criados['categorias']} categoria(s), "
+                        f"{criados['cargos']} cargo(s), {criados['canais']} "
+                        f"canal(is); iguais pulados sem mexer: "
+                        f"{sum(iguais.values())}; extras apagados até aqui: "
+                        f"{apagados['canais']} chat(s), "
+                        f"{apagados['categorias']} categoria(s), "
+                        f"{apagados['cargos']} cargo(s).")
+            except _BackupCancelado:
+                raise
+            except Exception:
+                pass
+
+    # 1) Cargos faltantes (overwrites de chat/categoria apontam pra eles).
+    for plano in plano_cargos:
+        if plano["pular"]:
+            pulados.append(plano["pular"])
+            continue
+        if plano["atual"] is not None:
+            continue
+        item, nome = plano["item"], plano["item"].get("nome")
+        await _sinal("recriando cargos que faltam")
+        try:
+            kwargs = {"name": nome, "reason": "Restaurar backup"}
+            if "cor" in item:
+                kwargs["colour"] = discord.Colour(item.get("cor") or 0)
+            if "separado" in item:
+                kwargs["hoist"] = bool(item.get("separado"))
+            if "mencionavel" in item:
+                kwargs["mentionable"] = bool(item.get("mencionavel"))
+            if "permissoes" in item:
+                kwargs["permissions"] = discord.Permissions(item.get("permissoes") or 0)
+            if item.get("emoji"):
+                kwargs["unicode_emoji"] = item["emoji"]
+            novo = await guild.create_role(**kwargs)
+            cargos_por_id[str(item.get("id"))] = novo
+            plano["atual"] = novo
+            plano["criado"] = True
+            criados["cargos"] += 1
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            pulados.append(f"cargo {nome} ({type(erro).__name__}: {erro})")
+    # 2) Categorias faltantes, ja configuradas numa chamada so.
+    for plano in plano_cats:
+        if plano["atual"] is not None:
+            continue
+        nome, det = plano["nome"], plano["det"]
+        await _sinal("recriando categorias que faltam")
+        try:
+            kwargs = {"reason": "Restaurar backup"}
+            if det.get("posicao") is not None:
+                kwargs["position"] = det["posicao"]
+            if "permissoes" in det:
+                kwargs["overwrites"] = _overwrites_restaurar(det)
+            nova = await guild.create_category(nome, **kwargs)
+            categorias[nome] = nova
+            plano["atual"] = nova
+            plano["criado"] = True
+            criados["categorias"] += 1
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            pulados.append(f"categoria {nome} ({type(erro).__name__}: {erro})")
+    # 3) Chats faltantes, ja configurados numa chamada so.
+    for plano in plano_canais:
+        if plano["pular"]:
+            pulados.append(plano["pular"])
+            continue
+        if plano["atual"] is not None:
+            continue
+        item, nome, tipo = plano["item"], plano["item"].get("nome"), plano["item"].get("tipo")
+        await _sinal("recriando chats que faltam")
+        try:
+            categoria, conhecida = _categoria_desejada(item)
+            kwargs = {"category": categoria if conhecida else None,
+                      "reason": "Restaurar backup"}
+            if item.get("posicao") is not None:
+                kwargs["position"] = item["posicao"]
+            if "permissoes" in item:
+                kwargs["overwrites"] = _overwrites_restaurar(item)
+            if tipo == "text":
+                if "topico" in item:
+                    kwargs["topic"] = item.get("topico")
+                if "slowmode" in item:
+                    kwargs["slowmode_delay"] = item.get("slowmode") or 0
+                if "nsfw" in item:
+                    kwargs["nsfw"] = bool(item.get("nsfw"))
+                novo = await guild.create_text_channel(nome, **kwargs)
+            else:
+                if item.get("bitrate"):
+                    kwargs["bitrate"] = item["bitrate"]
+                if item.get("limite_usuarios") is not None:
+                    kwargs["user_limit"] = item["limite_usuarios"]
+                novo = await guild.create_voice_channel(nome, **kwargs)
+            canais_por_id[str(item.get("id"))] = novo
+            plano["atual"] = novo
+            plano["criado"] = True
+            criados["canais"] += 1
+            if novo.name != nome:
+                pulados.append(f"canal {nome} (nome nao conferiu, ficou {novo.name})")
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            pulados.append(f"canal {nome} ({type(erro).__name__}: {erro})")
+
+    # 4) Existentes diferentes: edit so com os campos mudados.
+    if atualizar:
+        for plano in plano_cats:
+            if plano.get("criado") or plano["atual"] is None or not plano["mudancas"]:
+                continue
+            mudancas = dict(plano["mudancas"])
+            if mudancas.pop("overwrites", None):
+                mudancas["overwrites"] = _overwrites_restaurar(plano["det"], plano["atual"])
+            await _sinal("voltando categorias diferentes")
+            try:
+                await plano["atual"].edit(
+                    **mudancas, reason="Restaurar backup (configurar categoria)")
+                if plano["atual"].name != plano["nome"]:
+                    raise RuntimeError("nome da categoria nao conferiu")
+                atualizados["categorias"] += 1
+                await asyncio.sleep(0.4)
+            except Exception as erro:
+                pulados.append(f"categoria {plano['nome']} "
+                               f"({type(erro).__name__}: {erro})")
+        for plano in plano_canais:
+            if plano.get("criado") or plano["atual"] is None or not plano["mudancas"]:
+                continue
+            item = plano["item"]
+            mudancas = dict(plano["mudancas"])
+            if mudancas.pop("overwrites", None):
+                mudancas["overwrites"] = _overwrites_restaurar(item, plano["atual"])
+            if isinstance(mudancas.get("category"), tuple):
+                categoria_nova = categorias.get(mudancas["category"][1])
+                if categoria_nova is None:
+                    mudancas.pop("category")  # criacao falhou: nao tira da atual
+                else:
+                    mudancas["category"] = categoria_nova
+            if not mudancas:
+                continue
+            await _sinal("voltando chats diferentes")
+            try:
+                await plano["atual"].edit(**mudancas, reason="Voltar pro backup")
+                if plano["atual"].name != item["nome"]:
+                    raise RuntimeError(
+                        f"nome nao conferiu (ficou {plano['atual'].name})")
+                atualizados["canais"] += 1
+                await asyncio.sleep(0.4)
+            except Exception as erro:
+                pulados.append(f"chat {item.get('nome')} "
+                               f"({type(erro).__name__}: {erro})")
+        for plano in plano_cargos:
+            if plano.get("criado") or plano["atual"] is None:
+                continue
+            mudancas = {k: v for k, v in plano["mudancas"].items()
+                        if k != "__posicao__"}
+            if not mudancas:
+                continue
+            cargo_b, item = plano["atual"], plano["item"]
+            if cargo_b.managed or not cargo_b < guild.me.top_role:
+                pulados.append(f"cargo {item['nome']} (gerenciado ou acima "
+                               f"do bot, nao da pra voltar)")
+                continue
+            await _sinal("voltando cargos diferentes")
+            try:
+                await cargo_b.edit(**mudancas, reason="Voltar pro backup")
+                atualizados["cargos"] += 1
+                await asyncio.sleep(0.4)
+            except Exception as erro:
+                pulados.append(f"cargo {item.get('nome')} "
+                               f"({type(erro).__name__}: {erro})")
+        # Posicao dos cargos: 1 lote, so quem esta fora do lugar.
+        if _posicoes_mudam:
+            posicoes = {}
+            for plano in plano_cargos:
+                cargo_b = plano["atual"]
+                if cargo_b is None or cargo_b.is_default() or cargo_b.managed \
+                        or not cargo_b < guild.me.top_role:
+                    continue
+                desejada = _posicao_cargo_desejada(plano["item"], cargo_b)
+                if desejada is not None and cargo_b.position != desejada:
+                    posicoes[cargo_b] = desejada
+            if posicoes:
+                await _sinal("voltando posicao dos cargos")
+                try:
+                    await guild.edit_role_positions(
+                        positions=posicoes, reason="Restaurar backup (posicao)")
+                    # Cargo que so mudou de posicao conta como atualizado.
+                    for plano in plano_cargos:
+                        if plano["atual"] in posicoes and not plano.get("criado") \
+                                and set(plano["mudancas"]) == {"__posicao__"}:
+                            atualizados["cargos"] += 1
+                    await asyncio.sleep(0.4)
+                except Exception as erro:
+                    pulados.append(f"posicao dos cargos "
+                                   f"({type(erro).__name__}: {erro})")
+
+    # 5) Atribuicoes faltantes (so adiciona).
+    atribuidos = 0
+    for membro, rids in plano_atribuicoes:
+        faltam = []
+        for rid in rids:
+            cargo = cargos_por_id.get(str(rid)) or guild.get_role(rid)
+            if cargo is None or cargo.managed or cargo.is_default() \
+                    or not cargo < guild.me.top_role or cargo in membro.roles:
+                continue
+            faltam.append(cargo)
+        if not faltam:
+            continue
+        await _sinal("atribuindo cargos aos membros")
+        try:
+            await membro.add_roles(*faltam, reason="Restaurar backup (atribuições)")
+            atribuidos += len(faltam)
+            await asyncio.sleep(0.4)
+        except Exception as erro:
+            pulados.append(f"atribuição de {membro.display_name} ({erro})")
+
+    # 6) Apagar extras (opt-in): SO depois de restaurar, SO IDs da
+    # lista travada, revalidando protegido/mapeado na hora.
+    _mapeados_canais = {str(c.id) for c in canais_por_id.values()}
+    _mapeadas_categorias = {str(c.id) for c in categorias.values()}
+    _mapeados_cargos = {str(c.id) for c in cargos_por_id.values()}
     for cid in _extras_canais:
-        await _sinal("apagando chats extras")
         canal = guild.get_channel(int(cid)) if cid.isdigit() else None
         if canal is None:
             pulados.append(f"chat extra {cid} (ja nao existe)")
@@ -19331,15 +19589,14 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 or _canal_extra_protegido(canal):
             protegidos_mantidos.append(f"chat {canal.name}")
             continue
+        await _sinal("apagando chats extras")
         try:
-            nome_extra = canal.name
             await canal.delete(reason="Restaurar backup: apagar chat extra confirmado no site")
             apagados["canais"] += 1
             await asyncio.sleep(0.4)
         except Exception as erro:
             pulados.append(f"chat extra {canal.name} ({type(erro).__name__}: {erro})")
     for cid in _extras_categorias:
-        await _sinal("apagando categorias extras vazias")
         categoria = guild.get_channel(int(cid)) if cid.isdigit() else None
         if categoria is None:
             pulados.append(f"categoria extra {cid} (ja nao existe)")
@@ -19352,6 +19609,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
             protegidos_mantidos.append(
                 f"categoria {categoria.name}" + (" (nao vazia)" if filhos else ""))
             continue
+        await _sinal("apagando categorias extras vazias")
         try:
             await categoria.delete(reason="Restaurar backup: apagar categoria extra vazia confirmada no site")
             apagados["categorias"] += 1
@@ -19359,7 +19617,6 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
         except Exception as erro:
             pulados.append(f"categoria extra {categoria.name} ({type(erro).__name__}: {erro})")
     for rid in _extras_cargos:
-        await _sinal("apagando cargos extras")
         cargo = guild.get_role(int(rid)) if rid.isdigit() else None
         if cargo is None:
             pulados.append(f"cargo extra {rid} (ja nao existe)")
@@ -19368,19 +19625,27 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 or not cargo < guild.me.top_role:
             protegidos_mantidos.append(f"cargo {cargo.name}")
             continue
+        await _sinal("apagando cargos extras")
         try:
             await cargo.delete(reason="Restaurar backup: apagar cargo extra confirmado no site")
             apagados["cargos"] += 1
             await asyncio.sleep(0.4)
         except Exception as erro:
             pulados.append(f"cargo extra {cargo.name} ({type(erro).__name__}: {erro})")
+
+    chats_conferidos = len(plano_canais)
+    cargos_conferidos = len(plano_cargos)
     rotulo_parte = {"tudo": "tudo", "cargos": "só cargos", "chats": "só chats"}[parte]
     texto = (f"↩️ Voltei pro backup **{rotulo}** ({_fmt_br(dados.get('quando', ''))}, {rotulo_parte}): "
-             f"atualizei {chats_voltados + criados['canais']} de {chats_conferidos} chat(s)"
-             + (f" ({chats_ja_ok} ja estavam certos)" if chats_ja_ok else "") + ", "
-             f"{cargos_voltados + criados['cargos']} de {cargos_conferidos} cargo(s) e "
-             f"{categorias_voltadas} de {len(lista_cats)} categoria(s) pro backup; "
-             f"recriei {criados['categorias']} categoria(s), {criados['cargos']} cargo(s) e {criados['canais']} canal(is) que faltavam"
+             f"chats {atualizados['canais'] + criados['canais']} de {chats_conferidos} mexidos "
+             f"({atualizados['canais']} diferentes atualizados, {criados['canais']} recriados, "
+             f"{iguais['canais']} iguais pulados sem mexer, {faltantes['canais']} faltantes), "
+             f"categorias {atualizados['categorias'] + criados['categorias']} de {len(plano_cats)} mexidas "
+             f"({atualizados['categorias']} diferentes atualizadas, {criados['categorias']} recriadas, "
+             f"{iguais['categorias']} iguais puladas, {faltantes['categorias']} faltantes), "
+             f"cargos {atualizados['cargos'] + criados['cargos']} de {cargos_conferidos} mexidos "
+             f"({atualizados['cargos']} diferentes atualizados, {criados['cargos']} recriados, "
+             f"{iguais['cargos']} iguais pulados, {faltantes['cargos']} faltantes)"
              + (f", {atribuidos} atribuição(ões) de cargo devolvida(s)" if atribuidos else "")
              + (f". Extras apagados: {apagados['canais']} de {len(_extras_canais)} chat(s), "
                 f"{apagados['categorias']} de {len(_extras_categorias)} categoria(s) vazia(s) e "
@@ -19390,7 +19655,7 @@ async def _restaurar_backup_dados(guild, dados, rotulo="selecionado", progresso=
                 if (_extras_canais or _extras_categorias or _extras_cargos)
                 else ". Nada extra foi apagado."))
     if pulados:
-        texto += f" ⚠️ Pulados/falharam {len(pulados)}: " + "; ".join(pulados[:20])
+        texto += f" ⚠️ Falhas/pulados {len(pulados)}: " + "; ".join(pulados[:20])
     return texto
 
 
