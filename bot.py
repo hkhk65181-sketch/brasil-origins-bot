@@ -12753,6 +12753,40 @@ def _staff_dar_instancia(guild):
     return _StaffDar(_all_roles_staff_dar(guild), db="staff_dar.sqlite3")
 
 
+def _resolver_cargos_staff_dar(guild, pedidos):
+    """Nome pedido -> cargo real do servidor (exato ou parcial unico).
+    Ambiguo/inexistente levanta ValueError listando opcoes."""
+    info = {r["name"]: r for r in _all_roles_staff_dar(guild)}
+    resolvidos = []
+    for pedido in pedidos:
+        np_ = _normalizar_texto(pedido)
+        exatos = [n for n in info if _normalizar_texto(n) == np_]
+        parciais = [n for n in info if np_ in _normalizar_texto(n)]
+        achados = exatos or parciais
+        if len(achados) != 1:
+            raise ValueError(
+                f"cargo '{pedido}' " +
+                ("não achei no servidor" if not achados else
+                 "é ambíguo: " + ", ".join(achados[:8])))
+        if achados[0] not in resolvidos:
+            resolvidos.append(achados[0])
+    return resolvidos
+
+
+def _equipe_staff(guild):
+    """Equipe staff atual (suporte..adm, sem dono/membro/bot) lida na
+    hora pros comandos em massa staff dar/tirar todos."""
+    equipe = []
+    for membro in getattr(guild, "members", []) or []:
+        if getattr(membro, "bot", False):
+            continue
+        tier = _tier_membro_staff(guild, membro)
+        if tier in ("suporte", "mod", "supervisor", "gerente", "adm"):
+            equipe.append({"user_id": membro.id, "tier": tier,
+                           "roles": [c.name for c in membro.roles]})
+    return equipe
+
+
 def _cargo_staff_por_nome(guild, nome):
     candidatos = [c for c in getattr(guild, "roles", []) or []
                   if c.name == nome and not getattr(c, "managed", False)]
@@ -13042,9 +13076,23 @@ async def _tratar_pacote_staff(message):
             and _StaffCargo is None and _StaffDar is None:
         return False
     # confirma/para so intercepta se ha pendente NOSSO deste autor
-    if norm in ("confirma", "confirmar", "para", "cancelar"):
+    # (massa >10: confirmacao proporcional "confirma N")
+    if norm in ("confirma", "confirmar", "para", "cancelar") or \
+            re.match(r"confirmar?\s+\d+$", norm):
         pend = _pendentes_staff.get(autor.id)
         if not pend or pend.get("guild_id") != guild.id:
+            return False
+        if pend["kind"] in ("staff_dar_todos", "staff_desfazer_todos") \
+                and norm.startswith("confirma") \
+                and norm != pend.get("confirma", "confirma"):
+            # nao consome o pendente: ele pode responder certo depois
+            await message.channel.send(
+                "Confirmação proporcional: responde "
+                f"`{pend.get('confirma', 'confirma')}` ou `para`.")
+            return True
+        if re.match(r"confirmar?\s+\d+$", norm) and \
+                pend["kind"] not in ("staff_dar_todos",
+                                     "staff_desfazer_todos"):
             return False
         _pendentes_staff.pop(autor.id, None)
         if norm in ("para", "cancelar"):
@@ -13053,7 +13101,9 @@ async def _tratar_pacote_staff(message):
                  "warn": _moderacao_staff, "ban": _moderacao_staff,
                  "mute": _mutes_staff,
                  "staff_cargo": _staff_cargo_instancia(guild),
-                 "staff_dar": _staff_dar_instancia(guild)
+                 "staff_dar": _staff_dar_instancia(guild),
+                 "staff_dar_todos": _staff_dar_instancia(guild),
+                 "staff_desfazer_todos": _staff_dar_instancia(guild)
                  }[pend["kind"]].cancel(autor.id, pend["token"])
             except Exception:
                 pass
@@ -13061,7 +13111,99 @@ async def _tratar_pacote_staff(message):
             return True
         tier = _tier_membro_staff(guild, autor)
         try:
-            if pend["kind"] == "staff_dar":
+            if pend["kind"] in ("staff_dar_todos",
+                                "staff_desfazer_todos"):
+                # Massa so Dono Bosmp/Administrator, revalidado aqui.
+                if not _pode_usar_strike(autor):
+                    raise PermissionError(
+                        "massa só quem tem cargo Dono Bosmp ou "
+                        "Administrator")
+                if time.time() - pend.get("criado_em", 0) > 300:
+                    raise ValueError("confirmação expirou, pede de novo")
+                # desfazer inverte a acao da operacao original
+                acao_t = pend["action"]
+                if pend["kind"] == "staff_desfazer_todos":
+                    acao_t = "tirar" if acao_t == "dar" else "dar"
+                cargos_t = []
+                _info_t = {r["name"]: r
+                           for r in _all_roles_staff_dar(guild)}
+                for _nome_t in pend["roles"]:
+                    _cargo_t = _cargo_staff_por_nome(guild, _nome_t)
+                    if _cargo_t is None or _nome_t not in _info_t:
+                        raise ValueError(
+                            f"cargo '{_nome_t}' não existe mais ou "
+                            "está acima do bot")
+                    cargos_t.append(_cargo_t)
+                feitos_t, pulados_t, falhas_t = [], 0, 0
+                for _uid_t in pend["targets"]:
+                    _membro_t = guild.get_member(int(_uid_t))
+                    if _membro_t is None or _tier_membro_staff(
+                            guild, _membro_t) in ("membro", "dono"):
+                        pulados_t += 1
+                        continue
+                    _tem_t = {c.name for c in _membro_t.roles}
+                    _mexer_t = [c for c in cargos_t
+                                if (c.name not in _tem_t)
+                                == (acao_t == "dar")]
+                    if not _mexer_t:
+                        pulados_t += 1
+                        continue
+                    try:
+                        if acao_t == "dar":
+                            await _membro_t.add_roles(
+                                *_mexer_t,
+                                reason=f"staff dar todos por "
+                                       f"{autor.display_name}")
+                        else:
+                            await _membro_t.remove_roles(
+                                *_mexer_t,
+                                reason=f"staff tirar todos por "
+                                       f"{autor.display_name}")
+                    except Exception:
+                        falhas_t += 1
+                        continue
+                    feitos_t.append(_membro_t.id)
+                    await _pv_staff(
+                        guild, _membro_t.id,
+                        f"🎖️ Você {'recebeu' if acao_t == 'dar' else 'perdeu'} "
+                        f"o(s) cargo(s) **{', '.join(pend['roles'])}** "
+                        f"no Brasil Origins (por {autor.display_name}, "
+                        "pra toda a equipe staff). "
+                        "Seus outros cargos continuam.")
+                _sd = _staff_dar_instancia(guild)
+                try:
+                    if pend["kind"] == "staff_dar_todos":
+                        res = _sd.confirm_todos(
+                            autor.id, pend["token"], norm,
+                            done_targets=feitos_t)
+                        _extra_t = (f" Operação #{res['op_id']} — "
+                                    f"desfazer: `staff desfazer "
+                                    f"{res['op_id']}`.")
+                    else:
+                        res = _sd.desfazer_todos(
+                            autor.id, pend["op_id"],
+                            actor_roles=[c.name for c in autor.roles],
+                            is_administrator=bool(getattr(
+                                getattr(autor, "guild_permissions",
+                                        None), "administrator", False)),
+                            done_targets=feitos_t)
+                        _extra_t = f" (desfez a operação #{res['op_id']})"
+                finally:
+                    _sd.db.close()
+                try:
+                    _painel_sync_agendar("membro_cargos")
+                except Exception:
+                    pass
+                await message.channel.send(
+                    f"🎖️ {'Dei' if acao_t == 'dar' else 'Tirei'} "
+                    f"**{', '.join(pend['roles'])}** "
+                    f"{'pra' if acao_t == 'dar' else 'de'} "
+                    f"{len(feitos_t)} staff ✅"
+                    + (f" Pulados (já tinha/sem/saiu): {pulados_t}."
+                       if pulados_t else "")
+                    + (f" Falharam: {falhas_t}." if falhas_t else "")
+                    + _extra_t)
+            elif pend["kind"] == "staff_dar":
                 # Revalida: prazo, alvo ainda staff (nunca dono),
                 # permissao do ator e cargos ainda existem/abaixo bot.
                 if time.time() - pend.get("criado_em", 0) > 120:
@@ -13281,6 +13423,113 @@ async def _tratar_pacote_staff(message):
         return t.strip()
 
     try:
+        # --- staff dar/tirar TODOS da equipe + staff desfazer <id>:
+        # massa so Dono Bosmp/Administrator, preview recebe/ja tem,
+        # confirmacao proporcional (confirma N se >10) ---
+        m_todos = re.match(r"staff\s+(dar|tirar)\s+todos\b", norm_c)
+        m_desfazer = re.match(r"staff\s+desfazer\s+(\d+)\s*$", norm_c)
+        if (m_todos or m_desfazer) and _StaffDar is not None:
+            if not _pode_usar_strike(autor):
+                await message.channel.send(
+                    "⛔ Massa na staff é só quem tem cargo Dono Bosmp "
+                    "ou Administrator.")
+                return True
+            _adm_t = bool(getattr(
+                getattr(autor, "guild_permissions", None),
+                "administrator", False))
+            if m_desfazer:
+                _op_id = int(m_desfazer.group(1))
+                _sd = _staff_dar_instancia(guild)
+                try:
+                    _op = _sd.get_op_todos(_op_id)
+                finally:
+                    _sd.db.close()
+                if not _op:
+                    await message.channel.send(
+                        f"Operação #{_op_id} não achei ou já foi "
+                        "desfeita.")
+                    return True
+                _n_t = len(_op["targets"])
+                _confirma_t = "confirma" if _n_t <= 10 \
+                    else f"confirma {_n_t}"
+                _pendentes_staff[autor.id] = {
+                    "kind": "staff_desfazer_todos", "token": "",
+                    "guild_id": guild.id, "op_id": _op_id,
+                    "action": _op["action"], "roles": _op["roles"],
+                    "targets": _op["targets"],
+                    "confirma": _confirma_t, "criado_em": time.time()}
+                await message.channel.send(
+                    f"↩️ Desfazer operação #{_op_id}: "
+                    f"{'tirar' if _op['action'] == 'dar' else 'devolver'} "
+                    f"**{', '.join(_op['roles'])}** "
+                    f"{'de' if _op['action'] == 'dar' else 'pra'} "
+                    f"{_n_t} staff (só quem a operação mexeu). "
+                    f"Responde `{_confirma_t}` em 5 min ou `para`.")
+                return True
+            acao_t = m_todos.group(1)
+            resto_t = re.sub(r"^staff\s+(dar|tirar)\s+todos\b\s*", "",
+                             corpo, flags=re.I).strip(" :,-")
+            nomes_t = []
+            for _rid in re.findall(r"<@&(\d+)>", texto):
+                _rc = guild.get_role(int(_rid))
+                if _rc is not None:
+                    nomes_t.append(_rc.name)
+            resto_t = re.sub(r"<@&\d+>", "", resto_t).strip(" ,")
+            if resto_t:
+                nomes_t += [p.strip() for p in resto_t.split(",")
+                            if p.strip()]
+            if not nomes_t:
+                await message.channel.send(
+                    f"Uso: `staff {acao_t} todos Cargo` ou mais de "
+                    f"um: `staff {acao_t} todos Cargo1, Cargo2`")
+                return True
+            resolvidos_t = _resolver_cargos_staff_dar(guild, nomes_t)
+            _sd = _staff_dar_instancia(guild)
+            try:
+                _fn_t = (_sd.preview_dar_todos if acao_t == "dar"
+                         else _sd.preview_tirar_todos)
+                prev = _fn_t(
+                    autor.id, _equipe_staff(guild), resolvidos_t,
+                    actor_roles=[c.name for c in autor.roles],
+                    is_administrator=_adm_t)
+                if not prev["recebe"]:
+                    _sd.cancel(autor.id, prev["token"])
+            finally:
+                _sd.db.close()
+
+            def _nomes_t(ids):
+                _ns = []
+                for _uid in ids[:20]:
+                    _m = guild.get_member(int(_uid))
+                    _ns.append(_m.display_name if _m else str(_uid))
+                if len(ids) > 20:
+                    _ns.append(f"+{len(ids) - 20}")
+                return ", ".join(_ns) or "ninguém"
+
+            if not prev["recebe"]:
+                await message.channel.send(
+                    f"🎖️ Ninguém pra {'receber' if acao_t == 'dar' else 'perder'} "
+                    f"**{', '.join(resolvidos_t)}**: a equipe toda já "
+                    f"{'tem' if acao_t == 'dar' else 'não tem'} "
+                    f"({len(prev['ja_tem_ou_sem'])} staff). Nada feito.")
+                return True
+            _pendentes_staff[autor.id] = {
+                "kind": "staff_dar_todos", "token": prev["token"],
+                "guild_id": guild.id, "action": acao_t,
+                "roles": resolvidos_t, "targets": prev["recebe"],
+                "confirma": prev["confirma"], "criado_em": time.time()}
+            await message.channel.send(
+                f"🎖️ {'Dar' if acao_t == 'dar' else 'Tirar'} "
+                f"**{', '.join(resolvidos_t)}** "
+                f"{'pra' if acao_t == 'dar' else 'de'} "
+                f"{len(prev['recebe'])} da equipe staff: "
+                f"{_nomes_t(prev['recebe'])}.\n"
+                f"Já {'tem' if acao_t == 'dar' else 'não tem'} "
+                f"({len(prev['ja_tem_ou_sem'])}): "
+                f"{_nomes_t(prev['ja_tem_ou_sem'])}.\n"
+                f"Responde `{prev['confirma']}` em 5 min ou `para`.",
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
         # --- staff dar/tirar: cargos (mais de um) so pra quem ja e
         # staff, sem remover os outros (nao e cargo de tier) ---
         m_sd = re.match(r"staff\s+(dar|tirar)\b", norm_c)
