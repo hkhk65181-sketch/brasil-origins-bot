@@ -12639,7 +12639,9 @@ async def _loop_otimizar_ram():
 # warn(s), ban/bans/unban. Preview + "confirma"/"para" so de quem pediu.
 try:
     from efeitos import Effects as _EffectsStaff
-    from strikes import Strikes as _StrikesStaff
+    from strikes import (Strikes as _StrikesStaff,
+                         format_history as _format_strike_history,
+                         format_summary as _format_strike_summary)
     from warn_ban import Moderation as _ModerationStaff
     _efeitos_staff = _EffectsStaff(db="efeitos_staff.sqlite3", folder="efeitos_staff")
     _strikes_staff = _StrikesStaff(db="strikes_staff.sqlite3")
@@ -12647,6 +12649,7 @@ try:
 except Exception as _erro_pacote_staff:
     print("Pacote staff efeitos/strike/warn-ban nao carregou:", _erro_pacote_staff)
     _efeitos_staff = _strikes_staff = _moderacao_staff = None
+    _format_strike_history = _format_strike_summary = None
 try:
     from pv_mute import Mutes as _MutesStaff, pv_text as _pv_text_punicao, DUR as _DUR_MUTE
     from provas import Evidence as _EvidenceStaff
@@ -12665,6 +12668,22 @@ _TIER_NOMES = {0: "membro", 1: "suporte", 2: "mod", 3: "supervisor",
 
 def _tier_membro_staff(guild, membro):
     return _TIER_NOMES.get(_painel_rank_membro(guild, membro), "membro")
+
+
+def _pode_usar_strike(autor):
+    """Strike (aplicar/listar/historico/remover): so cargo Dono Bosmp
+    ou permissao Administrator do Discord (decisao Guilherme 2027-01-01)."""
+    if autor is None:
+        return False
+    if getattr(getattr(autor, "guild_permissions", None),
+               "administrator", False):
+        return True
+    for cargo in getattr(autor, "roles", []) or []:
+        compacto = re.sub(r"[^a-z0-9]+", "",
+                          _normalizar_texto(getattr(cargo, "name", "") or ""))
+        if "donobosmp" in compacto:
+            return True
+    return False
 
 
 def _registrar_efeito_staff(nome, path, volume=0.8):
@@ -12776,10 +12795,12 @@ def _motivo_com_provas(pend):
     return pend["reason"]
 
 
-def _anexar_provas_staff(autor, kind, pend):
+def _anexar_provas_staff(autor, kind, pend, punishment_id=None):
     if pend.get("provas") and _provas_staff is not None:
         try:
-            _provas_staff.attach(autor.id, kind, pend["token"],
+            _provas_staff.attach(autor.id, kind,
+                                 punishment_id if punishment_id is not None
+                                 else pend["token"],
                                  pend["provas"])
         except Exception as _erro:
             print("Erro anexar provas:", _erro)
@@ -12972,11 +12993,16 @@ async def _tratar_pacote_staff(message):
                     ("proposto, aguardando aprovacao de Gerente+ ⏳" if res["pending"]
                      else "instalado ✅ Ja da pra usar pelo nome."))
             elif pend["kind"] == "strike":
-                res = _strikes_staff.confirm(autor.id, tier, pend["token"])
+                if not _pode_usar_strike(autor):
+                    raise PermissionError(
+                        "strike só pode ser usado por quem tem cargo "
+                        "Dono Bosmp ou Administrator")
+                res = _strikes_staff.confirm(autor.id, "dono", pend["token"])
                 if res.get("demoted_to") is not None or res["strikes"] >= 3:
                     await _rebaixar_staff(guild, res["target"], pend["from_tier"],
                                           res.get("demoted_to"))
-                _anexar_provas_staff(autor, "strike", pend)
+                _anexar_provas_staff(autor, "strike", pend,
+                                     punishment_id=res.get("id"))
                 await _pv_punicao(
                     guild, res["target"], "strike", _motivo_com_provas(pend),
                     pend.get("autor_nome", autor.display_name),
@@ -13122,30 +13148,51 @@ async def _tratar_pacote_staff(message):
                                               register_effect=_registrar_efeito_staff)
                 await message.channel.send(f"🔊 Efeito **{nome}** aprovado e instalado ✅")
                 return True
-        # --- strike ---
+        # --- strike --- (so Dono Bosmp ou Administrator)
+        if re.match(r"strikes?\b", norm_c) and _strikes_staff is not None:
+            if not _pode_usar_strike(autor):
+                await message.channel.send(
+                    "⛔ Strike só pode ser usado por quem tem cargo "
+                    "**Dono Bosmp** ou **Administrator**.")
+                return True
         if re.match(r"strike\s+remover\s+(\d+)", norm_c):
             sid = int(re.match(r"strike\s+remover\s+(\d+)", norm_c).group(1))
-            _strikes_staff.remove_strike(autor.id, tier, sid)
+            _strikes_staff.remove_strike(autor.id, "dono", sid)
             await message.channel.send(f"Strike #{sid} removido ✅")
             return True
         if re.match(r"strike\s+historico\b", norm_c) and alvo:
-            hist = _strikes_staff.history(tier, alvo.id)
-            await autor.send(f"Histórico de strikes de {alvo.display_name}: " +
-                             (", ".join(f"#{h['id']} {h['reason']}" for h in hist) or "nenhum"))
+            def _nome_membro(uid):
+                _m = guild.get_member(int(uid))
+                return _m.display_name if _m else str(uid)
+            texto_hist = _format_strike_history(
+                _strikes_staff, "dono", alvo.id, evidence=_provas_staff,
+                target_label=alvo.display_name, name_resolver=_nome_membro)
+            for _i in range(0, len(texto_hist), 1900):
+                await autor.send(texto_hist[_i:_i + 1900])
             await message.channel.send("Histórico mandado no teu PV.")
             return True
         if re.match(r"strikes?\b", norm_c) and not re.match(r"strike\s+\S", norm_c.replace("strikes", "strike", 1)) or \
                 norm_c.startswith("strikes"):
             if norm_c.startswith("strikes") or norm_c == "strike listar":
-                lista = _strikes_staff.list_strikes(tier, alvo.id if alvo else None)
-                linhas = [f"#{s['id']} <@{s['target']}> — {s['reason']}" for s in lista] or ["Nenhum strike ativo."]
-                await message.channel.send("⚠️ Strikes ativos (expiram em 1 mês):\n" + "\n".join(linhas[:30]),
-                                           allowed_mentions=discord.AllowedMentions(users=False))
+                if alvo:
+                    resumo = _format_strike_summary(
+                        _strikes_staff, alvo.id,
+                        target_label=alvo.display_name)
+                    lista = _strikes_staff.list_strikes("dono", alvo.id)
+                    linhas = [f"#{s['id']} — {s['reason']}" for s in lista]
+                    await message.channel.send(
+                        "⚠️ " + resumo +
+                        ("\n" + "\n".join(linhas[:30]) if linhas else ""))
+                else:
+                    lista = _strikes_staff.list_strikes("dono", None)
+                    linhas = [f"#{s['id']} <@{s['target']}> — {s['reason']}" for s in lista] or ["Nenhum strike ativo."]
+                    await message.channel.send("⚠️ Strikes ativos (expiram em 1 mês):\n" + "\n".join(linhas[:30]),
+                                               allowed_mentions=discord.AllowedMentions(users=False))
                 return True
         if re.match(r"strike\b", norm_c) and alvo:
             motivo = _motivo_apos_alvo()
             tier_alvo = _tier_membro_staff(guild, alvo)
-            prev = _strikes_staff.preview(autor.id, tier, alvo.id, tier_alvo, motivo)
+            prev = _strikes_staff.preview(autor.id, "dono", alvo.id, tier_alvo, motivo)
             provas = await _processar_provas_staff(message, autor, "strike")
             _pendentes_staff[autor.id] = {"kind": "strike", "token": prev["token"],
                                           "guild_id": guild.id, "target_id": alvo.id,

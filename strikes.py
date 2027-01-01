@@ -39,8 +39,9 @@ class Strikes:
         target,tier,reason=row["target"],row["target_tier"],row["reason"]
         if RANK[actor_tier]<=RANK[tier] or tier=="dono": raise PermissionError("sem permissão")
         now=time.time()
-        self.db.execute("INSERT INTO strikes(target,target_tier,actor,actor_tier,reason,created,expires) VALUES(?,?,?,?,?,?,?)",
+        _cur=self.db.execute("INSERT INTO strikes(target,target_tier,actor,actor_tier,reason,created,expires) VALUES(?,?,?,?,?,?,?)",
                         (target,tier,str(actor),actor_tier,reason,now,now+EXPIRE_DAYS*86400))
+        strike_id=_cur.lastrowid
         self.db.execute("DELETE FROM pending WHERE token=?",(token,))
         n=len(self.active(target)); self._audit(actor,"strike",target,f"{n}/3 {reason}")
         demoted=None
@@ -54,7 +55,7 @@ class Strikes:
             txt=f"Você levou um strike ({min(n,3)}/3). Motivo: {reason}."
             if n>=3: txt+=f" Com 3 strikes, você foi rebaixado de {tier} para {demoted or 'sem cargo staff'}."
             notify(target,txt)
-        return {"target":target,"strikes":n,"demoted_to":demoted if n>=3 else None}
+        return {"id":strike_id,"target":target,"strikes":n,"demoted_to":demoted if n>=3 else None}
     def cancel(self,actor,token):
         cur=self.db.execute("DELETE FROM pending WHERE token=? AND actor=?",(token,str(actor)))
         return cur.rowcount==1
@@ -74,3 +75,42 @@ class Strikes:
     def history(self,actor_tier,target):
         if RANK.get(actor_tier,0)<RANK["supervisor"]: raise PermissionError("histórico Supervisor+")
         return [dict(r) for r in self.db.execute("SELECT * FROM strikes WHERE target=? ORDER BY created",(str(target),))]
+
+# --- upgrade: histórico completo com motivo/hora/provas/rebaixamento ---
+from datetime import datetime, timezone, timedelta
+BRASILIA=timezone(timedelta(hours=-3))
+def _fmt_ts(ts):
+    return datetime.fromtimestamp(ts,BRASILIA).strftime("%d/%m/%Y %H:%M")+" (Brasília)"
+def format_history(strikes_obj, actor_tier, target, evidence=None,
+                   target_label=None, name_resolver=None):
+    """'strike historico @pessoa' — evidence: Evidence de provas.py (opcional)."""
+    rows=strikes_obj.history(actor_tier,target); now=time.time()
+    nome=target_label or target
+    def _quem(uid):
+        if name_resolver:
+            try: return name_resolver(uid) or uid
+            except Exception: return uid
+        return uid
+    if not rows: return f"{nome} não tem strike no histórico."
+    lines=[f"Histórico de strikes de {nome}:"]
+    for i,r in enumerate(rows,1):
+        status="removido" if r["removed"] else "ativo" if r["expires"]>now else "expirado"
+        lines.append(f"{i}. #{r['id']} [{status}] {_fmt_ts(r['created'])} — motivo: {r['reason']}")
+        lines.append(f"   Aplicado por {_quem(r['actor'])} ({r['actor_tier']}) em {r['target_tier']} · expira {_fmt_ts(r['expires'])}")
+        if evidence:
+            ev=evidence.list_evidence("strike",r["id"])
+            for e in ev:
+                lines.append(f"   Prova: {e['link']}"+(f" — palavrão: {e['bad_words']}" if e["bad_words"] not in ("[]","") else ""))
+    dem=[dict(x) for x in strikes_obj.db.execute(
+        "SELECT * FROM audit WHERE action='demote' AND target=? ORDER BY ts",(str(target),))]
+    for d in dem:
+        lines.append(f"⬇️ Rebaixamento {_fmt_ts(d['ts'])}: {d['detail']} (por {_quem(d['actor'])})")
+    return "\n".join(lines)
+def format_summary(strikes_obj, target, target_label=None):
+    """'strikes @pessoa' — resumo curto."""
+    act=strikes_obj.active(target); now=time.time()
+    nome=target_label or target
+    if not act: return f"{nome}: 0 strikes ativos."
+    nxt=min(r["expires"] for r in act)
+    return (f"{nome}: {len(act)}/3 strikes ativos. Último motivo: {act[-1]['reason']}. "
+            f"Próximo expira {_fmt_ts(nxt)}.")
