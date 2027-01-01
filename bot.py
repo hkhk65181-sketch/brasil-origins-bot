@@ -828,6 +828,100 @@ def _chave_canal_idempotente(nome, tipo, categoria_nome=None):
             _chave_nome_discord(categoria_nome or ""))
 
 
+# --- Estilo do servidor em chat/cargo novo + registro formularios ---
+# Chat/cargo NOVO nasce no padrao detectado dos existentes (emoji/
+# separador/caixa), sem copiar emoji especifico e sem renomear
+# existente. Copia de servidor, restaurar backup, ticket-*, canal
+# privado de formulario, memoria/backup do bot e estilo de foto/bonito
+# pedido explicito NAO passam por aqui (nome exato/explicito).
+try:
+    from estilo import detect_style as _detect_style
+    from estilo import styled_name as _styled_name
+    from estilo import preview_batch as _preview_batch
+except Exception as _erro_estilo:
+    print("estilo.py nao carregou:", _erro_estilo)
+    _detect_style = _styled_name = _preview_batch = None
+try:
+    from formularios import Forms as _FormsRegistro
+except Exception as _erro_forms:
+    print("formularios.py nao carregou:", _erro_forms)
+    _FormsRegistro = None
+_forms_registro = None
+
+
+def _registro_formularios():
+    """Forms (formularios.py): historico/status/canais unicos. O fluxo
+    de entrevista continua o existente; isto e o registro, sem duplicar
+    sistema. Callbacks Discord reais sao async no bot (ensure/post/
+    delete/notify); aqui so estado/historico."""
+    global _forms_registro
+    if _FormsRegistro is None:
+        return None
+    if _forms_registro is None:
+        try:
+            _forms_registro = _FormsRegistro(db="formularios_staff.sqlite3")
+        except Exception as erro:
+            print("Registro formularios nao abriu:", erro)
+            return None
+    return _forms_registro
+
+
+def _nome_no_estilo(guild, raw, kind="chat", emoji=None, forcar=False):
+    raw = str(raw or "").strip()
+    if not raw or guild is None or _detect_style is None:
+        return raw[:100]
+    chave = _chave_nome_discord(raw)
+    if not forcar and (chave in ("memoria-do-bot", "backup-do-bot")
+                       or chave.startswith(("ticket-", "formulario-",
+                                            "formularios-"))):
+        return raw[:100]
+    if kind == "cargo":
+        nomes = [r.name for r in guild.roles
+                 if not (getattr(r, "is_default", None) and r.is_default())
+                 and not getattr(r, "managed", False)]
+        kind_estilo = "cargo"
+    elif kind == "categoria":
+        nomes = [c.name for c in guild.categories]
+        kind_estilo = "cargo"  # categoria mantem espacos/caixa
+    else:
+        nomes = [c.name for c in guild.channels
+                 if _tipo_canal(c) != "category"
+                 and not _chave_nome_discord(c.name).startswith(
+                     ("ticket-", "formulario-"))]
+        kind_estilo = "chat"
+    if emoji is None:
+        m = re.match(r"^([\U0001F000-\U0001FAFF☀-➿])", raw)
+        emoji = m.group(1) if m else None
+    try:
+        return (_styled_name(raw, _detect_style(nomes), kind=kind_estilo,
+                             emoji=emoji) or raw)[:100]
+    except Exception:
+        return raw[:100]
+
+
+def _preview_estilo_massa(guild, raw_names, kind="chat"):
+    """Preview em massa ja estilizado (preview_batch). A criacao em
+    massa continua exigindo 'confirma' no fim (_trava_massa) e 'para'
+    cancela; existentes nao mudam."""
+    if _preview_batch is None or guild is None:
+        return ""
+    if kind == "cargo":
+        existentes = [r.name for r in guild.roles]
+    elif kind == "categoria":
+        existentes = [c.name for c in guild.categories]
+    else:
+        existentes = [c.name for c in guild.channels
+                      if _tipo_canal(c) != "category"]
+    try:
+        prev = _preview_batch(list(raw_names), existentes,
+                              kind="cargo" if kind in ("cargo", "categoria")
+                              else "chat")
+        exemplos = ", ".join(i["styled"] for i in prev["items"][:5])
+        return f" No estilo do servidor, ex: {exemplos}."
+    except Exception:
+        return ""
+
+
 def _achar_canal_exato(guild, nome, tipo=None, categoria=None):
     """Nome+tipo+categoria exatos; duplicado existente reaproveita o 1º
     (retornar None com 2+ fazia criar o 3º, 4º... em rerun)."""
@@ -2451,10 +2545,11 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
             for tema, nome_cat, canais in plano:
                 if len(guild.channels) >= 500:
                     break
-                cat = _achar_categoria(guild, nome_cat)
+                cat = _achar_categoria(guild, nome_cat) or _achar_categoria(
+                    guild, _nome_no_estilo(guild, nome_cat, "categoria"))
                 if cat is None:
                     try:
-                        cat = await guild.create_category(nome_cat[:100], reason=f"Estrutura inspirada pedida por {autor}")
+                        cat = await guild.create_category(_nome_no_estilo(guild, nome_cat, "categoria"), reason=f"Estrutura inspirada pedida por {autor}")
                         feitos_cat += 1
                     except Exception:
                         falhas += 1
@@ -2465,11 +2560,11 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
                         break
                     if len(getattr(cat, "channels", []) or []) >= 50:
                         break
-                    nome_c = f"{emoji}┃{base}"
+                    nome_c = _nome_no_estilo(guild, base, "chat", emoji=emoji)
                     tipo_c = "voice" if eh_voz else "text"
                     # Nunca nome exato da referencia: varia 1 vez.
                     if _chave_nome_discord(nome_c) in chaves_referencia:
-                        nome_c = f"{emoji}┃{base}-hub"
+                        nome_c = _nome_no_estilo(guild, f"{base}-hub", "chat", emoji=emoji)
                     chave_c = _chave_canal_idempotente(nome_c, tipo_c, cat.name)
                     # Nome+tipo+categoria já existe: pula (rerun idempotente).
                     if chave_c in existentes:
@@ -2501,8 +2596,9 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
                         break
                     continue
                 seq_extra += 1
-                nome_c = (f"🔊┃call-{seq_extra:03d}" if eh_voz
-                          else f"💬┃chat-{seq_extra:03d}")
+                nome_c = _nome_no_estilo(
+                    guild, f"call-{seq_extra:03d}" if eh_voz else f"chat-{seq_extra:03d}",
+                    "chat", emoji="🔊" if eh_voz else "💬")
                 tipo_c = "voice" if eh_voz else "text"
                 chave_c = _chave_canal_idempotente(nome_c, tipo_c, cat.name)
                 if chave_c in existentes or _chave_nome_discord(nome_c) in chaves_referencia:
@@ -2527,7 +2623,7 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
                         continue
                     cargos_vistos.add(chave_cargo)
                     try:
-                        await guild.create_role(name=nome_cargo[:100], colour=discord.Colour(cor),
+                        await guild.create_role(name=_nome_no_estilo(guild, nome_cargo, "cargo"), colour=discord.Colour(cor),
                                                 hoist=True, mentionable=True,
                                                 permissions=discord.Permissions.none(),
                                                 reason=f"Estrutura inspirada pedida por {autor}")
@@ -2547,7 +2643,9 @@ async def _criar_estrutura_inspirada(guild, autor, canal_atual, temas, fonte_des
             except Exception: pass
     if _registrar_acao(guild.id, _inspirar(), chave="inspirar") is None:
         return "⏳ Já tem uma estrutura inspirada sendo criada nesse servidor; não comecei outra (fala 'para' pra cancelar a atual)."
-    return (f"Criando estrutura **inspirada**{fonte_desc} — temas: {', '.join(temas)}. "
+    _prev_inspirar = _preview_estilo_massa(
+        guild, [c[1] for _t, _n, canais in plano for c in canais[:1]])
+    return (f"Criando estrutura **inspirada**{fonte_desc} — temas: {', '.join(temas)}.{_prev_inspirar} "
             f"Vou criar categorias, chats e cargos com nomes próprios, sem copiar igual e sem apagar nada... "
             f"pode demorar um pouquinho ⏳ (fala 'para' pra cancelar)")
 
@@ -3100,7 +3198,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
         if acao == "criar_categoria":
             if _achar_categoria(guild, nome):
                 return f"A categoria **{nome}** já existe 🙂"
-            categoria = await guild.create_category(nome[:100], reason=f"Pedido por {autor}")
+            categoria = await guild.create_category(_nome_no_estilo(guild, nome, "categoria"), reason=f"Pedido por {autor}")
             return f"Categoria criada: **{categoria.name}** ✅"
         if acao == "criar_canal":
             tipo = (pedido.get("tipo") or "texto").lower()
@@ -3108,8 +3206,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             if pedido.get("categoria"):
                 categoria = _achar_categoria(guild, str(pedido["categoria"]))
                 if categoria is None:
-                    categoria = await guild.create_category(str(pedido["categoria"])[:100], reason=f"Pedido por {autor}")
-            nome_canal = nome.lower().replace(" ", "-")[:100]
+                    categoria = await guild.create_category(_nome_no_estilo(guild, str(pedido["categoria"]), "categoria"), reason=f"Pedido por {autor}")
+            nome_canal = _nome_no_estilo(guild, nome, "chat")
             if tipo in ("voz", "voice"):
                 canal = await guild.create_voice_channel(nome_canal, category=categoria, reason=f"Pedido por {autor}")
             else:
@@ -3155,7 +3253,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             if acao == "mover_canal":
                 categoria = _achar_categoria(guild, str(pedido.get("categoria") or ""))
                 if categoria is None:
-                    categoria = await guild.create_category(str(pedido.get("categoria"))[:100], reason=f"Pedido por {autor}")
+                    categoria = await guild.create_category(_nome_no_estilo(guild, str(pedido.get("categoria")), "categoria"), reason=f"Pedido por {autor}")
                 await canal.edit(category=categoria, reason=f"Pedido por {autor}")
                 return f"Canal {canal.mention} movido para a categoria **{categoria.name}** ✅"
             if acao == "topico_canal":
@@ -3186,7 +3284,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     return f"O cargo **{existente.name}** já existia — mudei a cor dele pra **{pedido.get('cor')}** ✅"
                 return f"O cargo **{existente.name}** já existe 🙂"
             cor = cor_de_texto(str(pedido.get("cor") or "")) or discord.Color.default()
-            cargo = await guild.create_role(name=nome[:100], colour=cor, mentionable=True,
+            cargo = await guild.create_role(name=_nome_no_estilo(guild, nome, "cargo"), colour=cor, mentionable=True,
                                             permissions=discord.Permissions.none(), reason=f"Pedido por {autor}")
             config["ultimo_cargo_id"] = cargo.id
             salvar_json(ARQUIVO_CONFIG, config)
@@ -3202,7 +3300,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             criou = False
             if cargo is None:
                 cor = cor_de_texto(str(pedido.get("cor") or "")) or discord.Color.default()
-                cargo = await guild.create_role(name=nome[:100], colour=cor, mentionable=True,
+                cargo = await guild.create_role(name=_nome_no_estilo(guild, nome, "cargo"), colour=cor, mentionable=True,
                                                 permissions=discord.Permissions.none(), reason=f"Pedido por {autor}")
                 criou = True
             if not cargo_mexivel(cargo):
@@ -3509,9 +3607,10 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                           and c.name not in {CANAL_MEMORIA_NOME, "backup-do-bot"}]
                 cats = {}
                 for nome_cat, _nomes in secoes + [("🎙️┃CALLS", [])]:
-                    cat = _achar_categoria(guild, nome_cat)
+                    cat = _achar_categoria(guild, nome_cat) or _achar_categoria(
+                        guild, _nome_no_estilo(guild, nome_cat, "categoria"))
                     if cat is None and len(guild.channels) < 500:
-                        try: cat = await guild.create_category(nome_cat, reason=f"Organizar pedido por {autor}")
+                        try: cat = await guild.create_category(_nome_no_estilo(guild, nome_cat, "categoria"), reason=f"Organizar pedido por {autor}")
                         except Exception: cat = None
                     cats[nome_cat] = cat
                 vistos = set()
@@ -3701,11 +3800,12 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 for nome_cat, _bases in secoes:
                     if len(guild.channels) >= 500:
                         break
-                    cat = _achar_categoria(guild, nome_cat)
+                    cat = _achar_categoria(guild, nome_cat) or _achar_categoria(
+                        guild, _nome_no_estilo(guild, nome_cat, "categoria"))
                     if cat is None:
                         try:
                             cat = await _criar_canal_retry(
-                                lambda nc=nome_cat: guild.create_category(
+                                lambda nc=_nome_no_estilo(guild, nome_cat, "categoria"): guild.create_category(
                                     nc, reason=f"Chats organizados pedidos por {autor}"))
                         except discord.Forbidden:
                             falhas_seguidas = 99
@@ -3735,11 +3835,12 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                     eh_voz = nome_cat.startswith("🎙️")
                     if visita < len(bases):
                         emoji, base = bases[visita]
-                        nome_c = f"{emoji}┃{base}"
+                        nome_c = _nome_no_estilo(guild, base, "chat", emoji=emoji)
                     else:
                         seq_extra += 1
-                        nome_c = (f"🔊┃call-{seq_extra:03d}" if eh_voz
-                                  else f"💬┃chat-{seq_extra:03d}")
+                        nome_c = _nome_no_estilo(
+                            guild, f"call-{seq_extra:03d}" if eh_voz else f"chat-{seq_extra:03d}",
+                            "chat", emoji="🔊" if eh_voz else "💬")
                     tipo_c = "voice" if eh_voz else "text"
                     chave_c = _chave_canal_idempotente(nome_c, tipo_c, cat.name)
                     if chave_c in existentes:
@@ -3783,7 +3884,9 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             if _registrar_acao(guild.id, _criar_organizado(), chave="criar_organizado") is None:
                 return "⏳ Já tem uma criação organizada rodando; não comecei outra (fala 'para' pra cancelar)."
             extra = f" Você pediu {qtd}, mas o Discord só deixa 500 canais por servidor no total contando categorias (esse já tem {len(guild.channels)}), então vou encher até o teto." if qtd > criar_alvo else ""
-            return (f"Criando até {criar_alvo} chat(s) organizados e bonitos, cada parte numa categoria diferente "
+            _prev_org = _preview_estilo_massa(
+                guild, [b for _nc, bases in secoes[:2] for _e, b in bases[:2]])
+            return (f"Criando até {criar_alvo} chat(s) organizados e bonitos, cada parte numa categoria diferente.{_prev_org} "
                     f"(anúncios, comunidade, jogos, mídia, suporte...), sem apagar nem renomear os que já existem... "
                     f"pode demorar por causa do limite do Discord ⏳ (fala 'para' pra cancelar){extra}")
         if acao == "criar_canais_massa":
@@ -3802,7 +3905,7 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
                 existentes = {_chave_nome_discord(c.name) for c in guild.channels}
                 n = 1
                 while feitos < criar:
-                    nome_c = f"{base}-{n}"[:100]; n += 1
+                    nome_c = _nome_no_estilo(guild, f"{base}-{n}", "chat"); n += 1
                     if _chave_nome_discord(nome_c) in existentes:
                         continue
                     try:
@@ -3823,7 +3926,8 @@ async def executar_pedido_admin(guild, autor, pergunta, canal_atual=None, messag
             if _registrar_acao(guild.id, _massa(), chave="criar_massa") is None:
                 return "⏳ Já tem uma criação em massa rodando; não comecei outra (fala 'para' pra cancelar)."
             extra = f" Você pediu {qtd}, mas o Discord só deixa 500 canais por servidor no total (esse já tem {len(guild.channels)}), então vou criar {criar}." if qtd > criar else ""
-            return f"Criando {criar} chat(s) `{base}-1`, `{base}-2`... pode demorar por causa do limite do Discord ⏳{extra}"
+            _prev_massa = _preview_estilo_massa(guild, [f"{base}-1", f"{base}-2"])
+            return f"Criando {criar} chat(s) no estilo do servidor.{_prev_massa} Pode demorar por causa do limite do Discord ⏳{extra}"
         if acao == "acesso_canal":
             canal = canal_do_pedido()
             if canal is None:
@@ -6791,7 +6895,8 @@ async def criar_ticket(guild, membro, tipo, motivo=""):
     if not isinstance(categoria, discord.CategoryChannel):
         categoria = discord.utils.get(guild.categories, name=cfg.get("categoria", "Tickets"))
     if not categoria:
-        categoria = await guild.create_category(cfg.get("categoria", "Tickets"))
+        categoria = await guild.create_category(
+            _nome_no_estilo(guild, cfg.get("categoria", "Tickets"), "categoria"))
         cfg["categoria_id"] = categoria.id
         salvar_config_ticket(cfg)
     overwrites = {
@@ -7736,14 +7841,15 @@ class CriarCanalModal(discord.ui.Modal, title="Criar canal"):
         if not await _checar_permissao_interacao(interaction, "manage_channels"):
             return
         self.guild = interaction.guild
-        nome = str(self.nome).strip().lower().replace(" ", "-")
+        nome = _nome_no_estilo(self.guild, str(self.nome).strip(), "chat")
         tipo = str(self.tipo).strip().lower()
         cat_nome = str(self.categoria).strip()
         categoria = None
         if cat_nome:
-            categoria = discord.utils.get(self.guild.categories, name=cat_nome)
+            categoria = discord.utils.get(self.guild.categories, name=cat_nome) or _achar_categoria(self.guild, cat_nome)
             if not categoria:
-                categoria = await self.guild.create_category(cat_nome)
+                categoria = await self.guild.create_category(
+                    _nome_no_estilo(self.guild, cat_nome, "categoria"))
         try:
             if tipo in ("voz", "voice", "audio", "áudio"):
                 canal = await self.guild.create_voice_channel(nome, category=categoria)
@@ -7773,7 +7879,7 @@ class CriarCargoModal(discord.ui.Modal, title="Criar cargo"):
         if not await _checar_permissao_interacao(interaction, "manage_roles"):
             return
         self.guild = interaction.guild
-        nome = str(self.nome).strip()
+        nome = _nome_no_estilo(self.guild, str(self.nome).strip(), "cargo")
         cor = cor_de_texto(str(self.cor)) or discord.Color.default()
         try:
             cargo = await self.guild.create_role(name=nome, colour=cor, mentionable=True)
@@ -8042,6 +8148,8 @@ def _cfg_formularios():
         config["formularios_staff"] = cfg
     if not isinstance(cfg.get("registros"), dict):
         cfg["registros"] = {}
+    if not isinstance(cfg.get("canais"), dict):
+        cfg["canais"] = {}  # pendentes/aceitos/negados -> channel_id (1 chat cada)
     cfg.setdefault("contador", 0)
     return cfg
 
@@ -8088,18 +8196,97 @@ def _overwrites_staff(guild, membro=None):
     return overwrites
 
 
+_CHAVE_CANAL_FORMULARIO = {"formularios-pendentes": "pendentes",
+                           "formularios-aprovados": "aceitos",
+                           "formularios-aceitos": "aceitos",
+                           "formularios-reprovados": "negados",
+                           "formularios-negados": "negados"}
+
+
+def _registrar_canal_formulario(chave, canal_id):
+    if not chave:
+        return
+    cfg = _cfg_formularios()
+    cfg["canais"][chave] = int(canal_id)
+    _salvar_formularios()
+    registro = _registro_formularios()
+    if registro is not None:
+        try:
+            registro.channel(chave, lambda _k: int(canal_id))
+            registro.db.execute(
+                "UPDATE channels SET channel_id=? WHERE key=?",
+                (str(canal_id), chave))
+        except Exception as erro:
+            print("Registro canal formulario:", erro)
+
+
 async def _canal_formularios(guild, nome, topico):
-    for canal in guild.text_channels:
-        if _normalizar_texto(canal.name).replace(" ", "-") == nome:
+    """ensure_channel: pendentes/aceitos/negados = UM chat cada, reusado
+    sempre (id salvo -> busca por chave em qualquer estilo -> cria 1x no
+    estilo do servidor). Nunca duplica #formularios-pendentes nem
+    renomeia o existente."""
+    chave = _CHAVE_CANAL_FORMULARIO.get(nome)
+    cfg = _cfg_formularios()
+    salvo = (cfg.get("canais") or {}).get(chave) if chave else None
+    if salvo:
+        canal = guild.get_channel(int(salvo))
+        if canal is not None:
             return canal
-    categoria = discord.utils.get(guild.categories, name="Formulários Staff")
+    candidatos = [c for c in guild.text_channels
+                  if _chave_nome_discord(c.name) == _chave_nome_discord(nome)]
+    if candidatos:
+        canal = min(candidatos, key=lambda c: (getattr(c, "position", 0), c.id))
+        _registrar_canal_formulario(chave, canal.id)
+        return canal
+    categoria = None
+    for cat in guild.categories:
+        if _chave_nome_discord(cat.name) == "formularios-staff":
+            categoria = cat
+            break
     if categoria is None:
         categoria = await guild.create_category(
-            "Formulários Staff", overwrites=_overwrites_staff(guild),
+            _nome_no_estilo(guild, "Formulários Staff", "categoria"),
+            overwrites=_overwrites_staff(guild),
             reason="Categoria dos formulários de staff")
-    return await guild.create_text_channel(
-        nome, category=categoria, overwrites=_overwrites_staff(guild),
+    canal = await guild.create_text_channel(
+        _nome_no_estilo(guild, nome.replace("-", " "), "chat",
+                        emoji="📋", forcar=True),
+        category=categoria, overwrites=_overwrites_staff(guild),
         topic=topico, reason="Canal dos formulários de staff")
+    _registrar_canal_formulario(chave, canal.id)
+    return canal
+
+
+def _pode_decidir_formulario(member):
+    """Aceitar/negar so ADM/Dono (tier adm/dono, dono do servidor ou
+    Administrador). Mod/Suporte nao decidem mais."""
+    if member is None or getattr(member, "guild", None) is None:
+        return False
+    guild = member.guild
+    if member.id == guild.owner_id:
+        return True
+    if member.id == globals().get("DONO_PESSOAL_ID", 813942802341560332):
+        return True
+    try:
+        if _painel_rank_membro(guild, member) >= 5:
+            return True
+    except Exception:
+        pass
+    perms = getattr(member, "guild_permissions", None)
+    return bool(perms and perms.administrator)
+
+
+def _tier_decisao_formulario(member):
+    guild = getattr(member, "guild", None)
+    if guild is not None and (member.id == guild.owner_id or
+            member.id == globals().get("DONO_PESSOAL_ID", 813942802341560332)):
+        return "dono"
+    try:
+        if _painel_rank_membro(guild, member) >= 6:
+            return "dono"
+    except Exception:
+        pass
+    return "adm"
 
 
 def _registro_formulario_ativo(guild_id, autor_id):
@@ -8300,8 +8487,10 @@ async def _avaliar_formulario(respostas):
 def _embed_formulario(fid, reg):
     status = reg.get("status", "pendente")
     rotulos = {"pendente": ("⏳ Pendente", discord.Color.gold()),
-               "aprovado": ("✅ Aprovado", discord.Color.green()),
-               "reprovado": ("❌ Reprovado", discord.Color.red())}
+               "aprovado": ("✅ Aceito", discord.Color.green()),
+               "aceito": ("✅ Aceito", discord.Color.green()),
+               "reprovado": ("❌ Negado", discord.Color.red()),
+               "negado": ("❌ Negado", discord.Color.red())}
     rotulo, cor = rotulos.get(status, (status, discord.Color.blurple()))
     respostas = reg.get("respostas") or {}
     embed = discord.Embed(
@@ -8328,8 +8517,24 @@ def _embed_formulario(fid, reg):
         valor = str(respostas.get(chave) or "(sem resposta)").strip() or "(sem resposta)"
         embed.add_field(name=re.sub(r"\*\*", "", pergunta)[:256],
                         value=valor[:1024], inline=False)
-    if reg.get("avaliador_id"):
-        embed.set_footer(text=f"Decisão de {reg.get('avaliador_nome', reg['avaliador_id'])}")
+    if reg.get("avaliador_id") or status != "pendente":
+        quando = ""
+        if reg.get("decidido_em"):
+            try:
+                quando = datetime.fromtimestamp(
+                    float(reg["decidido_em"]),
+                    timezone(timedelta(hours=-3))).strftime("%d/%m/%Y %H:%M")
+            except Exception:
+                quando = ""
+        embed.add_field(
+            name="🧾 Decisão",
+            value=(f"**Status:** {rotulo}\n"
+                   f"**Quem decidiu:** {reg.get('avaliador_nome', reg.get('avaliador_id', '?'))}\n"
+                   f"**Data:** {quando or '?'}\n"
+                   f"**Motivo:** {reg.get('motivo_decisao') or '(sem motivo)'}"),
+            inline=False)
+        embed.set_footer(text=f"Decisão de {reg.get('avaliador_nome', reg.get('avaliador_id', '?'))}"
+                              + (f" em {quando}" if quando else ""))
     return embed
 
 
@@ -8358,9 +8563,9 @@ class DecisaoFormularioView(discord.ui.View):
     def __init__(self, fid="0"):
         super().__init__(timeout=None)
         self.fid = str(fid)
-        aprovar = discord.ui.Button(label="✅ Aprovar", style=discord.ButtonStyle.success,
+        aprovar = discord.ui.Button(label="✅ Aceitar", style=discord.ButtonStyle.success,
                                     custom_id=f"formulario_staff_aprovar:{self.fid}")
-        reprovar = discord.ui.Button(label="❌ Reprovar", style=discord.ButtonStyle.danger,
+        reprovar = discord.ui.Button(label="❌ Negar", style=discord.ButtonStyle.danger,
                                      custom_id=f"formulario_staff_reprovar:{self.fid}")
         aprovar.callback = self._decidir(True)
         reprovar.callback = self._decidir(False)
@@ -8369,55 +8574,130 @@ class DecisaoFormularioView(discord.ui.View):
 
     def _decidir(self, aprovado):
         async def callback(interaction):
-            await _decidir_formulario(interaction, self.fid, aprovado)
+            if not _pode_decidir_formulario(interaction.user):
+                await interaction.response.send_message(
+                    "Aceitar/negar formulário é só ADM/Dono 🙂", ephemeral=True)
+                return
+            reg = _cfg_formularios()["registros"].get(str(self.fid))
+            if not reg or reg.get("status") != "pendente":
+                await interaction.response.send_message(
+                    "Esse formulário já foi decidido 🙂", ephemeral=True)
+                return
+            await interaction.response.send_modal(
+                MotivoDecisaoFormularioModal(self.fid, aprovado))
         return callback
 
 
-async def _decidir_formulario(interaction, fid, aprovado):
-    if not _eh_staff_formulario(interaction.user):
-        await interaction.response.send_message("Só a staff pode decidir o formulário 🙂", ephemeral=True)
+class MotivoDecisaoFormularioModal(discord.ui.Modal,
+                                   title="Motivo da decisão (opcional)"):
+    motivo = discord.ui.TextInput(
+        label="Motivo (opcional)", required=False, max_length=500,
+        placeholder="Ex: boa nota e experiência / nota baixa")
+
+    def __init__(self, fid, aprovado):
+        super().__init__()
+        self.fid = str(fid)
+        self.aprovado = bool(aprovado)
+
+    async def on_submit(self, interaction):
+        await _decidir_formulario(interaction, self.fid, self.aprovado,
+                                  str(self.motivo or "").strip())
+
+
+async def _decidir_formulario(interaction, fid, aprovado, motivo=""):
+    if not _pode_decidir_formulario(interaction.user):
+        await interaction.response.send_message(
+            "Aceitar/negar formulário é só ADM/Dono 🙂", ephemeral=True)
         return
     cfg = _cfg_formularios()
     reg = cfg["registros"].get(str(fid))
     if not reg or reg.get("status") != "pendente":
-        await interaction.response.send_message("Esse formulário já foi decidido 🙂", ephemeral=True)
+        await interaction.response.send_message(
+            "Esse formulário já foi decidido 🙂", ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
+    guild = interaction.guild
+    destino_nome = "formularios-aprovados" if aprovado else "formularios-reprovados"
     reg["status"] = "aprovado" if aprovado else "reprovado"
     reg["avaliador_id"] = interaction.user.id
     reg["avaliador_nome"] = interaction.user.display_name
     reg["decidido_em"] = time.time()
-    _salvar_formularios()
-    guild = interaction.guild
-    destino_nome = "formularios-aprovados" if aprovado else "formularios-reprovados"
+    reg["motivo_decisao"] = (motivo or "").strip()[:500]
+    # post no registro aceitos/negados (chat unico); se falhar, volta a
+    # pendente e nada some/duplica.
     try:
         destino = await _canal_formularios(
-            guild, destino_nome, "Formulários de staff decididos — só staff.")
-        await destino.send(embed=_embed_formulario(str(fid), reg))
+            guild, destino_nome,
+            "Formulários de staff aceitos/negados — só staff.")
+        msg_destino = await destino.send(embed=_embed_formulario(str(fid), reg))
     except Exception as erro:
+        reg["status"] = "pendente"
+        _salvar_formularios()
         print(f"Formulário staff: não consegui mandar pra {destino_nome}: {erro}")
+        await interaction.followup.send(
+            f"Não consegui mover pro registro ({erro}); continua pendente.",
+            ephemeral=True)
+        return
+    reg["registro_canal_id"] = destino.id
+    reg["registro_msg_id"] = msg_destino.id
+    _salvar_formularios()
+    # delete do chat de pendentes: move, nao duplica.
     try:
-        await interaction.message.edit(embed=_embed_formulario(str(fid), reg), view=None)
-    except Exception:
-        pass
+        canal_pend = guild.get_channel(reg.get("pendente_canal_id") or 0)
+        msg_pend = None
+        if canal_pend is not None and reg.get("pendente_msg_id"):
+            msg_pend = await canal_pend.fetch_message(reg["pendente_msg_id"])
+        elif getattr(interaction, "message", None) is not None:
+            msg_pend = interaction.message
+        if msg_pend is not None:
+            await msg_pend.delete()
+    except Exception as erro:
+        print(f"Formulário staff: não apaguei do pendentes: {erro}")
+    # registro formularios.py: decide + historico (Discord ja feito acima)
+    registro = _registro_formularios()
+    if registro is not None:
+        try:
+            rid = reg.get("registro_formulario_id")
+            if not rid:
+                row = registro.submit(reg.get("autor_id"),
+                                      reg.get("respostas") or {},
+                                      score=reg.get("nota"))
+                rid = row["id"]
+                reg["registro_formulario_id"] = rid
+            atual = registro._row(rid)
+            if atual["status"] == "pendente":
+                registro.decide(interaction.user.id,
+                                _tier_decisao_formulario(interaction.user),
+                                rid, aprovado, reason=reg["motivo_decisao"])
+            chave = "aceitos" if aprovado else "negados"
+            registro.db.execute(
+                "UPDATE forms SET channel_key=?, message_id=? WHERE id=?",
+                (chave, str(msg_destino.id), rid))
+            _salvar_formularios()
+        except Exception as erro:
+            print("Registro formularios decide:", erro)
+    # notify: PV do candidato com resultado + motivo
     membro = guild.get_member(reg.get("autor_id")) if guild else None
     if membro is not None:
         try:
             if aprovado:
-                await membro.send(
-                    f"🎉 **Você foi aprovado(a) no formulário de staff do Brasil Origins!** "
+                texto_pv = (
+                    f"🎉 **Você foi aceito(a) no formulário de staff do Brasil Origins!** "
                     f"Sua nota foi **{reg.get('nota')}/10** e o cargo recomendado pela nota é "
                     f"**{_cargo_recomendado_formulario(reg.get('nota'))}**. "
-                    "Os donos aprovaram — a staff vai falar com você sobre os próximos passos 🙂")
+                    "Os donos aceitaram — a staff vai falar com você sobre os próximos passos 🙂")
             else:
-                await membro.send(
+                texto_pv = (
                     f"📋 Seu formulário de staff do Brasil Origins foi avaliado (nota **{reg.get('nota')}/10**, "
                     f"recomendação: {_cargo_recomendado_formulario(reg.get('nota'))}) "
-                    "e dessa vez não foi aprovado. Obrigado por se candidatar — pode tentar de novo depois 🙂")
+                    "e dessa vez foi negado. Obrigado por se candidatar — pode tentar de novo depois 🙂")
+            if reg["motivo_decisao"]:
+                texto_pv += f"\n**Motivo:** {reg['motivo_decisao']}"
+            await membro.send(texto_pv)
         except Exception:
             pass
     await interaction.followup.send(
-        f"Formulário #{fid} {'aprovado ✅' if aprovado else 'reprovado ❌'} e movido pra #{destino_nome}.",
+        f"Formulário #{fid} {'aceito ✅' if aprovado else 'negado ❌'} e movido pra {destino.mention} (saiu dos pendentes).",
         ephemeral=True)
 
 
@@ -8426,6 +8706,11 @@ async def _abrir_formulario_staff(guild, membro):
         raise ValueError("Usa isso dentro do servidor 🙂")
     if not guild.me.guild_permissions.manage_channels:
         raise ValueError("Não tenho permissão de criar canais. Me dá 'Gerenciar Canais' 🙂")
+    for _reg_antigo in _cfg_formularios()["registros"].values():
+        if (_reg_antigo.get("guild_id") == guild.id
+                and _reg_antigo.get("autor_id") == membro.id
+                and _reg_antigo.get("status") in ("aprovado", "aceito")):
+            raise ValueError("Você já foi aceito no formulário de staff 🙂")
     fid_ativo, reg_ativo = _registro_formulario_ativo(guild.id, membro.id)
     if reg_ativo is not None:
         if reg_ativo.get("status") == "pendente":
@@ -8442,10 +8727,15 @@ async def _abrir_formulario_staff(guild, membro):
     nome = f"formulario-{nome_base}"[:90]
     if discord.utils.get(guild.text_channels, name=nome):
         nome = f"{nome}-{fid}"[:90]
-    categoria = discord.utils.get(guild.categories, name="Formulários Staff")
+    categoria = None
+    for cat in guild.categories:
+        if _chave_nome_discord(cat.name) == "formularios-staff":
+            categoria = cat
+            break
     if categoria is None:
         categoria = await guild.create_category(
-            "Formulários Staff", overwrites=_overwrites_staff(guild),
+            _nome_no_estilo(guild, "Formulários Staff", "categoria"),
+            overwrites=_overwrites_staff(guild),
             reason="Categoria dos formulários de staff")
     canal = await guild.create_text_channel(
         nome, category=categoria, overwrites=_overwrites_staff(guild, membro),
@@ -8504,6 +8794,18 @@ async def _finalizar_formulario(guild, canal, fid, reg):
                                    view=DecisaoFormularioView(fid), file=transcript)
         reg["pendente_canal_id"] = pendentes.id
         reg["pendente_msg_id"] = msg.id
+        registro = _registro_formularios()
+        if registro is not None:
+            try:
+                row = registro.submit(reg.get("autor_id"),
+                                      reg.get("respostas") or {},
+                                      score=reg.get("nota"))
+                reg["registro_formulario_id"] = row["id"]
+                registro.db.execute(
+                    "UPDATE forms SET channel_key='pendentes', message_id=? WHERE id=?",
+                    (str(msg.id), row["id"]))
+            except Exception as erro:
+                print("Registro formularios submit:", erro)
         _salvar_formularios()
     except Exception as erro:
         reg["status"] = "em_andamento"
@@ -12345,6 +12647,16 @@ try:
 except Exception as _erro_pacote_staff:
     print("Pacote staff efeitos/strike/warn-ban nao carregou:", _erro_pacote_staff)
     _efeitos_staff = _strikes_staff = _moderacao_staff = None
+try:
+    from pv_mute import Mutes as _MutesStaff, pv_text as _pv_text_punicao, DUR as _DUR_MUTE
+    from provas import Evidence as _EvidenceStaff
+    _mutes_staff = _MutesStaff(db="mutes_staff.sqlite3")
+    _provas_staff = _EvidenceStaff(db="provas_staff.sqlite3")
+except Exception as _erro_pv_mute:
+    print("PV/mute/provas nao carregou:", _erro_pv_mute)
+    _mutes_staff = _provas_staff = None
+    _pv_text_punicao = None
+    _DUR_MUTE = {}
 _pendentes_staff = {}  # author_id -> dict(kind, token, guild_id, target_id)
 _EFEITOS_INSTALADOS = {}  # nome -> path (registrado na lista de efeitos)
 _TIER_NOMES = {0: "membro", 1: "suporte", 2: "mod", 3: "supervisor",
@@ -12383,6 +12695,100 @@ async def _pv_staff(guild, user_id, texto):
         return True
     except Exception:
         return False
+
+
+async def _pv_punicao(guild, target_id, kind, reason, actor_nome,
+                      duration=None, extra=""):
+    """PV padrao warn/mute/ban/strike (pv_mute.pv_text): motivo, duracao,
+    quem aplicou, servidor e como recorrer. PV fechado nao trava."""
+    if _pv_text_punicao is not None:
+        texto = _pv_text_punicao(kind, reason, actor_nome,
+                                 duration=duration, extra=extra)
+    else:
+        texto = f"Você levou {kind}. Motivo: {reason}. Aplicado por: {actor_nome}."
+    ok = await _pv_staff(guild, target_id, texto)
+    if _mutes_staff is not None:
+        try:
+            _mutes_staff._audit(actor_nome, "pv_sent" if ok else "pv_failed",
+                                target_id, kind)
+        except Exception:
+            pass
+    return ok
+
+
+def _ocr_print_staff(filename, data):
+    """Le texto da print com a visao Gemini ja usada no bot. '' se nao ler
+    (provas.py nao inventa palavrão sem texto)."""
+    ext = os.path.splitext((filename or "").lower())[1]
+    mime = {".png": "image/png", ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(ext)
+    if not mime:
+        return ""
+    prompt = ("Transcreva EXATAMENTE todo o texto visível nesta print de "
+              "chat, sem comentar, sem corrigir e sem inventar. Se não "
+              "houver texto legível, responda vazio.")
+    try:
+        return (_gerar_com_fallback(
+            lambda modelo: modelo.generate_content(
+                [prompt, {"mime_type": mime, "data": data}]).text) or "").strip()
+    except Exception:
+        return ""
+
+
+async def _processar_provas_staff(message, autor, kind):
+    """Prints anexadas (ate 5) viram prova: OCR/visao + palavrão detectado
+    + arquivo guardado em provas_staff/. None se nao veio print."""
+    anexos = [a for a in message.attachments
+              if os.path.splitext((a.filename or "").lower())[1]
+              in (".png", ".jpg", ".jpeg", ".webp")]
+    if not anexos or _provas_staff is None:
+        return None
+    if len(anexos) > 5:
+        raise ValueError("máximo 5 prints de prova")
+    prints = [{"filename": a.filename, "data": await a.read()}
+              for a in anexos]
+    def _salvar(nome, data):
+        import hashlib as _hl
+        os.makedirs("provas_staff", exist_ok=True)
+        caminho = os.path.join(
+            "provas_staff",
+            _hl.sha256(data).hexdigest()[:16] + "-" +
+            re.sub(r"[^A-Za-z0-9._-]", "_", nome))
+        with open(caminho, "wb") as _f:
+            _f.write(data)
+        return caminho
+    # OCR por print precisa do nome p/ mime: processa um a um
+    processados = []
+    for _pr in prints:
+        _um = await asyncio.to_thread(
+            _provas_staff.process, autor.id, kind, [_pr],
+            lambda data, _n=_pr["filename"]: _ocr_print_staff(_n, data),
+            _salvar)
+        processados.extend(_um["prints"])
+    return {"kind": kind, "prints": processados,
+            "summary": _provas_staff.summary(processados)}
+
+
+def _motivo_com_provas(pend):
+    if pend.get("provas") and _provas_staff is not None:
+        return _provas_staff.reason_with_evidence(pend["reason"],
+                                                  pend["provas"])
+    return pend["reason"]
+
+
+def _anexar_provas_staff(autor, kind, pend):
+    if pend.get("provas") and _provas_staff is not None:
+        try:
+            _provas_staff.attach(autor.id, kind, pend["token"],
+                                 pend["provas"])
+        except Exception as _erro:
+            print("Erro anexar provas:", _erro)
+
+
+def _preview_provas_staff(pend_reason, provas):
+    if provas and _provas_staff is not None:
+        return "\n" + _provas_staff.preview_text(pend_reason, provas)[:1400]
+    return ""
 
 
 def _duracao_audio_staff(filename, data):
@@ -12448,17 +12854,98 @@ async def _loop_unbans_staff():
                         pass
         except Exception as _erro:
             print("Erro loop unbans:", _erro)
+        if _mutes_staff is not None:
+            try:
+                # timeout do Discord expira sozinho; aqui fecha no registro
+                _mutes_staff.due_unmutes()
+            except Exception as _erro:
+                print("Erro loop unmutes:", _erro)
 
 
 async def _tratar_pacote_staff(message):
     """True se a mensagem era comando do pacote staff (efeitos/strike/
     warn/ban/confirma/para pendente nosso)."""
-    if _efeitos_staff is None or message.guild is None:
+    if message.guild is None:
         return False
     guild = message.guild
     autor = message.author
     texto = (message.content or "").strip()
     norm = _normalizar_texto(texto).strip("!. ")
+    # --- formularios: pendentes/aceitos/negados/historico ---
+    _corpo_f = re.sub(r"^(?:!|ultron[ ,]+|@\S+[ ,]+)", "", texto, flags=re.I).strip()
+    _norm_f = _normalizar_texto(_corpo_f)
+    _m_forms = re.match(
+        r"formularios?\s+(pendentes|aceitos|aprovados|negados|reprovados)\b",
+        _norm_f)
+    _m_hist = re.match(r"formulario\s+historico\b", _norm_f)
+    if _m_forms or _m_hist:
+        if not _eh_staff_formulario(autor):
+            await message.channel.send("Só a staff vê os formulários 🙂")
+            return True
+        registros = _cfg_formularios()["registros"]
+        if _m_hist:
+            mencionados = [m for m in message.mentions if not m.bot]
+            if not mencionados:
+                await message.channel.send(
+                    "Uso: `formulario historico @pessoa`")
+                return True
+            alvo_f = mencionados[0]
+            linhas = []
+            for fid_f, reg_f in sorted(registros.items(),
+                                       key=lambda kv: str(kv[0])):
+                if reg_f.get("autor_id") != alvo_f.id:
+                    continue
+                linhas.append(
+                    f"#{fid_f} {reg_f.get('status')} nota {reg_f.get('nota', '?')}/10"
+                    + (f" — {reg_f.get('avaliador_nome')} decidiu"
+                       if reg_f.get("avaliador_nome") else "")
+                    + (f": {reg_f['motivo_decisao']}"
+                       if reg_f.get("motivo_decisao") else ""))
+                registro = _registro_formularios()
+                rid = reg_f.get("registro_formulario_id")
+                if registro is not None and rid:
+                    try:
+                        for h in registro.history(rid):
+                            quando_h = datetime.fromtimestamp(
+                                float(h["ts"]),
+                                timezone(timedelta(hours=-3))).strftime("%d/%m %H:%M")
+                            linhas.append(
+                                f"  • {quando_h} {h['action']} por {h['actor']}"
+                                + (f": {h['detail']}" if h.get("detail") else ""))
+                    except Exception:
+                        pass
+            await message.channel.send(
+                f"📋 Histórico de formulário de {alvo_f.display_name}:\n"
+                + ("\n".join(linhas[:30]) or "nenhum formulário."),
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        status_alvo = {"pendentes": ("pendente",),
+                       "aceitos": ("aprovado", "aceito"),
+                       "aprovados": ("aprovado", "aceito"),
+                       "negados": ("reprovado", "negado"),
+                       "reprovados": ("reprovado", "negado")}[_m_forms.group(1)]
+        linhas = []
+        for fid_f, reg_f in sorted(registros.items(), key=lambda kv: str(kv[0])):
+            if reg_f.get("guild_id") != guild.id or reg_f.get("status") not in status_alvo:
+                continue
+            linha = (f"#{fid_f} <@{reg_f.get('autor_id')}> nota "
+                     f"{reg_f.get('nota', '?')}/10")
+            if reg_f.get("avaliador_nome"):
+                linha += f" — decidiu {reg_f['avaliador_nome']}"
+            if reg_f.get("decidido_em"):
+                linha += " em " + datetime.fromtimestamp(
+                    float(reg_f["decidido_em"]),
+                    timezone(timedelta(hours=-3))).strftime("%d/%m/%Y %H:%M")
+            if reg_f.get("motivo_decisao"):
+                linha += f": {reg_f['motivo_decisao']}"
+            linhas.append(linha)
+        await message.channel.send(
+            f"📋 Formulários {_m_forms.group(1)} ({len(linhas)}):\n"
+            + ("\n".join(linhas[:30]) or "nenhum."),
+            allowed_mentions=discord.AllowedMentions(users=False))
+        return True
+    if _efeitos_staff is None and _mutes_staff is None:
+        return False
     # confirma/para so intercepta se ha pendente NOSSO deste autor
     if norm in ("confirma", "confirmar", "para", "cancelar"):
         pend = _pendentes_staff.get(autor.id)
@@ -12468,7 +12955,8 @@ async def _tratar_pacote_staff(message):
         if norm in ("para", "cancelar"):
             try:
                 {"efeito": _efeitos_staff, "strike": _strikes_staff,
-                 "warn": _moderacao_staff, "ban": _moderacao_staff}[pend["kind"]].cancel(autor.id, pend["token"])
+                 "warn": _moderacao_staff, "ban": _moderacao_staff,
+                 "mute": _mutes_staff}[pend["kind"]].cancel(autor.id, pend["token"])
             except Exception:
                 pass
             await message.channel.send("Cancelado ✅")
@@ -12488,32 +12976,63 @@ async def _tratar_pacote_staff(message):
                 if res.get("demoted_to") is not None or res["strikes"] >= 3:
                     await _rebaixar_staff(guild, res["target"], pend["from_tier"],
                                           res.get("demoted_to"))
-                await _pv_staff(guild, res["target"],
-                                f"Você levou um strike ({min(res['strikes'],3)}/3). "
-                                f"Motivo: {pend['reason']}. Expira em 1 mês e sai da lista ativa." +
-                                (f" Com 3 strikes, você foi rebaixado para {res.get('demoted_to') or 'sem cargo staff'}."
-                                 if res["strikes"] >= 3 else ""))
+                _anexar_provas_staff(autor, "strike", pend)
+                await _pv_punicao(
+                    guild, res["target"], "strike", _motivo_com_provas(pend),
+                    pend.get("autor_nome", autor.display_name),
+                    duration="expira em 1 mês e sai da lista ativa",
+                    extra=f"{min(res['strikes'],3)}/3 strikes" +
+                    (f" — rebaixado para {res.get('demoted_to') or 'sem cargo staff'}"
+                     if res["strikes"] >= 3 else ""))
                 await message.channel.send(
                     f"⚠️ Strike aplicado: {res['strikes']}/3" +
                     (" — rebaixado um tier." if res["strikes"] >= 3 else "."))
             elif pend["kind"] == "warn":
                 res = _moderacao_staff.confirm_warn(autor.id, tier, pend["token"])
-                await _pv_staff(guild, res["target"],
-                                f"Você levou um warn ({res['warns']} ativo(s)). "
-                                f"Motivo: {pend['reason']}. Expira em 30 dias.")
+                _anexar_provas_staff(autor, "warn", pend)
+                await _pv_punicao(
+                    guild, res["target"], "warn", _motivo_com_provas(pend),
+                    pend.get("autor_nome", autor.display_name),
+                    duration="expira em 30 dias",
+                    extra=f"{res['warns']} warn(s) ativo(s)")
                 await message.channel.send(
                     f"⚠️ Warn aplicado: {res['warns']} ativo(s)." +
                     (" 3+ warns: staff acima, avaliar strike." if res["alert_staff"] else ""))
+            elif pend["kind"] == "mute":
+                alvo = guild.get_member(int(pend["target_id"]))
+                if alvo is None:
+                    raise ValueError("alvo não está no servidor")
+                await alvo.timeout(
+                    timedelta(seconds=_DUR_MUTE[pend["duration"]]),
+                    reason=pend["reason"])
+                res = _mutes_staff.confirm(autor.id, tier, pend["token"])
+                _anexar_provas_staff(autor, "mute", pend)
+                _pv_ok = await _pv_punicao(
+                    guild, res["target"], "mute", _motivo_com_provas(pend),
+                    pend.get("autor_nome", autor.display_name),
+                    duration=res["duration"])
+                try:
+                    _mutes_staff.db.execute(
+                        "UPDATE mutes SET pv_ok=? WHERE target=? AND active=1",
+                        (1 if _pv_ok else 0, str(res["target"])))
+                except Exception:
+                    pass
+                await message.channel.send(
+                    f"🔇 Mute {res['duration']} aplicado" +
+                    (" e PV enviado." if _pv_ok else " (PV fechado)."))
             elif pend["kind"] == "ban":
                 alvo = guild.get_member(int(pend["target_id"]))
-                await _pv_staff(guild, pend["target_id"],
-                                f"Você foi banido ({pend['duration']}). Motivo: {pend['reason']}.")
+                await _pv_punicao(
+                    guild, pend["target_id"], "ban", _motivo_com_provas(pend),
+                    pend.get("autor_nome", autor.display_name),
+                    duration=pend["duration"])
                 res = _moderacao_staff.confirm_ban(autor.id, tier, pend["token"])
                 if alvo is not None:
                     await guild.ban(alvo, reason=pend["reason"], delete_message_days=0)
                 else:
                     await guild.ban(discord.Object(id=int(pend["target_id"])),
                                     reason=pend["reason"], delete_message_days=0)
+                _anexar_provas_staff(autor, "ban", pend)
                 await message.channel.send(f"🔨 Ban {res['duration']} aplicado.")
         except Exception as erro:
             await message.channel.send(f"Não consegui: {erro}")
@@ -12527,15 +13046,15 @@ async def _tratar_pacote_staff(message):
 
     def _motivo_apos_alvo():
         t = re.sub(r"<@!?\d+>", "", corpo).strip()
-        t = re.sub(r"^(strike|warn|ban)\s+", "", t, flags=re.I)
-        t = re.sub(r"^(1h|6h|1d|3d|7d|30d|permanente)\s+", "", t, flags=re.I)
+        t = re.sub(r"^(strike|warn|ban|mute)\s+", "", t, flags=re.I)
+        t = re.sub(r"^(10m|1h|6h|1d|3d|7d|30d|permanente)\s+", "", t, flags=re.I)
         return t.strip()
 
     try:
         # --- efeitos ---
         m = re.match(r"efeito\s+(instalar|listar|testar|renomear|remover|ligar|desligar|aprovar)\b\s*(.*)",
                      norm_c)
-        if m:
+        if m and _efeitos_staff is not None:
             acao, resto = m.group(1), m.group(2).strip()
             if acao == "instalar":
                 nome = resto.split()[0] if resto.split() else ""
@@ -12627,13 +13146,17 @@ async def _tratar_pacote_staff(message):
             motivo = _motivo_apos_alvo()
             tier_alvo = _tier_membro_staff(guild, alvo)
             prev = _strikes_staff.preview(autor.id, tier, alvo.id, tier_alvo, motivo)
+            provas = await _processar_provas_staff(message, autor, "strike")
             _pendentes_staff[autor.id] = {"kind": "strike", "token": prev["token"],
                                           "guild_id": guild.id, "target_id": alvo.id,
-                                          "from_tier": tier_alvo, "reason": motivo}
+                                          "from_tier": tier_alvo, "reason": motivo,
+                                          "provas": provas,
+                                          "autor_nome": autor.display_name}
             await message.channel.send(
                 f"⚠️ Strike em {alvo.mention} ({tier_alvo}): {motivo}. "
                 f"Será {prev['strikes_after']}/3" +
                 (" — REBAIXA um tier." if prev["will_demote"] else ".") +
+                _preview_provas_staff(motivo, provas) +
                 " Responde `confirma` em 2 min ou `para`.",
                 allowed_mentions=discord.AllowedMentions(users=False))
             return True
@@ -12653,12 +13176,52 @@ async def _tratar_pacote_staff(message):
             motivo = _motivo_apos_alvo()
             prev = _moderacao_staff.preview_warn(
                 autor.id, tier, alvo.id, _tier_membro_staff(guild, alvo), motivo)
+            provas = await _processar_provas_staff(message, autor, "warn")
             _pendentes_staff[autor.id] = {"kind": "warn", "token": prev["token"],
                                           "guild_id": guild.id, "target_id": alvo.id,
-                                          "reason": motivo}
+                                          "reason": motivo, "provas": provas,
+                                          "autor_nome": autor.display_name}
             await message.channel.send(
                 f"⚠️ Warn em {alvo.mention}: {motivo}. Será {prev['warns_after']} ativo(s)" +
                 (" — 3+ warns, staff acima deve avaliar strike." if prev["alert_staff"] else ".") +
+                _preview_provas_staff(motivo, provas) +
+                " Responde `confirma` em 2 min ou `para`.",
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        # --- mute ---
+        if norm_c.startswith("mutes"):
+            lista = _mutes_staff.list_mutes(tier)
+            linhas = [f"<@{x['target']}> — {x['reason']}" for x in lista] or ["Nenhum mute ativo."]
+            await message.channel.send("🔇 Mutes ativos:\n" + "\n".join(linhas[:30]),
+                                       allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        if re.match(r"unmute\b", norm_c) and alvo:
+            _mutes_staff.unmute(autor.id, tier, alvo.id)
+            try:
+                await alvo.timeout(None, reason="unmute staff")
+            except Exception:
+                pass
+            await _pv_staff(guild, alvo.id,
+                            f"Seu mute no Brasil Origins foi removido por {autor.display_name}.")
+            await message.channel.send(f"✅ {alvo.mention} desmutado.",
+                                       allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        if re.match(r"mute\b", norm_c) and alvo:
+            dur = re.search(r"\b(10m|1h|6h|1d|3d|7d)\b", norm_c)
+            duracao = dur.group(1) if dur else "1h"
+            motivo = _motivo_apos_alvo()
+            prev = _mutes_staff.preview(
+                autor.id, tier, alvo.id, _tier_membro_staff(guild, alvo),
+                motivo, duracao)
+            provas = await _processar_provas_staff(message, autor, "mute")
+            _pendentes_staff[autor.id] = {"kind": "mute", "token": prev["token"],
+                                          "guild_id": guild.id, "target_id": alvo.id,
+                                          "reason": motivo, "duration": duracao,
+                                          "provas": provas,
+                                          "autor_nome": autor.display_name}
+            await message.channel.send(
+                f"🔇 Mute {duracao} em {alvo.mention}: {motivo}." +
+                _preview_provas_staff(motivo, provas) +
                 " Responde `confirma` em 2 min ou `para`.",
                 allowed_mentions=discord.AllowedMentions(users=False))
             return True
@@ -12681,12 +13244,16 @@ async def _tratar_pacote_staff(message):
             motivo = _motivo_apos_alvo()
             prev = _moderacao_staff.preview_ban(
                 autor.id, tier, alvo.id, _tier_membro_staff(guild, alvo), motivo, duracao)
+            provas = await _processar_provas_staff(message, autor, "ban")
             _pendentes_staff[autor.id] = {"kind": "ban", "token": prev["token"],
                                           "guild_id": guild.id, "target_id": alvo.id,
-                                          "reason": motivo, "duration": duracao}
+                                          "reason": motivo, "duration": duracao,
+                                          "provas": provas,
+                                          "autor_nome": autor.display_name}
             await message.channel.send(
-                f"🔨 Ban {duracao} em {alvo.mention}: {motivo}. "
-                "Responde `confirma` em 2 min ou `para`.",
+                f"🔨 Ban {duracao} em {alvo.mention}: {motivo}." +
+                _preview_provas_staff(motivo, provas) +
+                " Responde `confirma` em 2 min ou `para`.",
                 allowed_mentions=discord.AllowedMentions(users=False))
             return True
     except (PermissionError, ValueError, IndexError) as erro:
