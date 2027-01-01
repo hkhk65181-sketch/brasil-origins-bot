@@ -12660,6 +12660,11 @@ except Exception as _erro_pv_mute:
     _mutes_staff = _provas_staff = None
     _pv_text_punicao = None
     _DUR_MUTE = {}
+try:
+    from staff_cargo import StaffCargo as _StaffCargo
+except Exception as _erro_staff_cargo:
+    print("Staff cargo nao carregou:", _erro_staff_cargo)
+    _StaffCargo = None
 _pendentes_staff = {}  # author_id -> dict(kind, token, guild_id, target_id)
 _EFEITOS_INSTALADOS = {}  # nome -> path (registrado na lista de efeitos)
 _TIER_NOMES = {0: "membro", 1: "suporte", 2: "mod", 3: "supervisor",
@@ -12684,6 +12689,40 @@ def _pode_usar_strike(autor):
         if "donobosmp" in compacto:
             return True
     return False
+
+
+def _roles_by_tier_staff(guild):
+    """Cargos reais do servidor por tier staff (suporte..adm), lidos na
+    hora do comando = sincronizacao real com o Discord (cargo criado/
+    renomeado/apagado reflete na hora). So cargos que o bot consegue
+    dar/tirar: nao gerenciado, abaixo do cargo do bot, sem Assistente/
+    Dono (rank 1-5 pelo nome, mesma escada do painel)."""
+    por_tier = {t: [] for t in
+                ("suporte", "mod", "supervisor", "gerente", "adm")}
+    meu_topo = getattr(getattr(guild, "me", None), "top_role", None)
+    for cargo in sorted(getattr(guild, "roles", []) or [],
+                        key=lambda c: -getattr(c, "position", 0)):
+        if getattr(cargo, "managed", False) or cargo.id == guild.id:
+            continue
+        if meu_topo is not None and not cargo < meu_topo:
+            continue
+        rank = _painel_rank_cargo(cargo.name)
+        if 1 <= rank <= 5:
+            por_tier[_TIER_NOMES[rank]].append(cargo.name)
+    return por_tier
+
+
+def _staff_cargo_instancia(guild):
+    if _StaffCargo is None:
+        return None
+    return _StaffCargo(_roles_by_tier_staff(guild),
+                       db="staff_cargo.sqlite3")
+
+
+def _cargo_staff_por_nome(guild, nome):
+    candidatos = [c for c in getattr(guild, "roles", []) or []
+                  if c.name == nome and not getattr(c, "managed", False)]
+    return max(candidatos, key=lambda c: c.position) if candidatos else None
 
 
 def _registrar_efeito_staff(nome, path, volume=0.8):
@@ -12965,7 +13004,8 @@ async def _tratar_pacote_staff(message):
             + ("\n".join(linhas[:30]) or "nenhum."),
             allowed_mentions=discord.AllowedMentions(users=False))
         return True
-    if _efeitos_staff is None and _mutes_staff is None:
+    if _efeitos_staff is None and _mutes_staff is None \
+            and _StaffCargo is None:
         return False
     # confirma/para so intercepta se ha pendente NOSSO deste autor
     if norm in ("confirma", "confirmar", "para", "cancelar"):
@@ -12977,14 +13017,75 @@ async def _tratar_pacote_staff(message):
             try:
                 {"efeito": _efeitos_staff, "strike": _strikes_staff,
                  "warn": _moderacao_staff, "ban": _moderacao_staff,
-                 "mute": _mutes_staff}[pend["kind"]].cancel(autor.id, pend["token"])
+                 "mute": _mutes_staff,
+                 "staff_cargo": _staff_cargo_instancia(guild)
+                 }[pend["kind"]].cancel(autor.id, pend["token"])
             except Exception:
                 pass
             await message.channel.send("Cancelado ✅")
             return True
         tier = _tier_membro_staff(guild, autor)
         try:
-            if pend["kind"] == "efeito":
+            if pend["kind"] == "staff_cargo":
+                # Revalida tudo antes de mexer: prazo, alvo ainda staff
+                # no mesmo tier, ator ainda acima/Dono Bosmp/Administrator.
+                if time.time() - pend.get("criado_em", 0) > 120:
+                    raise ValueError("confirmação expirou, pede de novo")
+                alvo_sc = guild.get_member(int(pend["target_id"]))
+                if alvo_sc is None:
+                    raise ValueError("alvo não está no servidor")
+                tier_atual_sc = _tier_membro_staff(guild, alvo_sc)
+                if tier_atual_sc != pend["from_tier"]:
+                    raise ValueError(
+                        f"o tier do alvo mudou ({pend['from_tier']} -> "
+                        f"{tier_atual_sc}); pede o comando de novo")
+                _rank = {v: k for k, v in _TIER_NOMES.items()}
+                if not _pode_usar_strike(autor) and tier != "dono" and (
+                        _rank.get(tier, 0) <= _rank[pend["new_tier"]]
+                        or _rank.get(tier, 0) <= _rank[pend["from_tier"]]):
+                    raise PermissionError(
+                        "só acima do tier novo e do atual, Dono Bosmp "
+                        "ou Administrator")
+                cargo_novo = _cargo_staff_por_nome(guild, pend["role"])
+                if cargo_novo is None:
+                    raise ValueError(
+                        f"cargo '{pend['role']}' não existe mais")
+                remover_sc = []
+                if pend["from_tier"] != pend["new_tier"]:
+                    nomes_antigos = set(_roles_by_tier_staff(guild).get(
+                        pend["from_tier"], []))
+                    remover_sc = [c for c in alvo_sc.roles
+                                   if c.name in nomes_antigos
+                                   and not c.managed
+                                   and c < guild.me.top_role]
+                if remover_sc:
+                    await alvo_sc.remove_roles(
+                        *remover_sc,
+                        reason=f"staff cargo por {autor.display_name}")
+                await alvo_sc.add_roles(
+                    cargo_novo,
+                    reason=f"staff cargo por {autor.display_name}")
+                _sc = _staff_cargo_instancia(guild)
+                try:
+                    res = _sc.confirm(autor.id, pend["token"])
+                finally:
+                    _sc.db.close()
+                await _pv_staff(
+                    guild, alvo_sc.id,
+                    f"🎖️ Seu cargo staff mudou no Brasil Origins: agora "
+                    f"você é **{res['tier']}** com o cargo "
+                    f"**{res['role']}** (por {autor.display_name}).")
+                try:
+                    _painel_sync_agendar("membro_cargos")
+                except Exception:
+                    pass
+                await message.channel.send(
+                    f"🎖️ {alvo_sc.mention} agora é **{res['tier']}** "
+                    f"com o cargo **{res['role']}** ✅" +
+                    (f" (removido tier antigo {pend['from_tier']})"
+                     if remover_sc else ""),
+                    allowed_mentions=discord.AllowedMentions(users=False))
+            elif pend["kind"] == "efeito":
                 res = _efeitos_staff.confirm_install(
                     autor.id, tier, pend["token"],
                     register_effect=_registrar_efeito_staff)
@@ -13077,6 +13178,86 @@ async def _tratar_pacote_staff(message):
         return t.strip()
 
     try:
+        # --- staff cargo: dar cargo especifico de tier so pra staff ---
+        if re.match(r"staff\s+cargos?\b", norm_c) and _StaffCargo is not None:
+            if tier == "membro" and not _pode_usar_strike(autor):
+                await message.channel.send(
+                    "⛔ `staff cargo` é só pra equipe staff.")
+                return True
+            por_tier = _roles_by_tier_staff(guild)
+            if re.match(r"staff\s+cargos?\s+(listar|lista)?\s*$", norm_c):
+                linhas = []
+                for _t in ("suporte", "mod", "supervisor", "gerente",
+                           "adm"):
+                    linhas.append(
+                        f"**{_t}**: " +
+                        (", ".join(por_tier[_t]) or "nenhum cargo"))
+                await message.channel.send(
+                    "🎖️ Cargos staff por tier (do servidor agora):\n"
+                    + "\n".join(linhas) +
+                    "\nUso: `staff cargo @pessoa <suporte|mod|supervisor|"
+                    "gerente|adm> [cargo específico]`")
+                return True
+            m_sc = re.match(
+                r"staff\s+cargo\s+(?:<@!?\d+>\s+)?"
+                r"(suporte|mod|moderador|supervisor|gerente|adm|admin)\b"
+                r"\s*(.*)", norm_c)
+            if not alvo or not m_sc:
+                await message.channel.send(
+                    "Uso: `staff cargo @pessoa <suporte|mod|supervisor|"
+                    "gerente|adm> [cargo específico]` · "
+                    "`staff cargos listar`")
+                return True
+            novo_tier = {"moderador": "mod", "admin": "adm"}.get(
+                m_sc.group(1), m_sc.group(1))
+            # cargo especifico: texto original depois do tier
+            resto_sc = re.sub(r"<@!?\d+>", "", corpo).strip()
+            resto_sc = re.sub(
+                r"^staff\s+cargo\s+(suporte|mod|moderador|supervisor|"
+                r"gerente|adm|admin)\b\s*", "", resto_sc, flags=re.I)
+            cargo_pedido = resto_sc.strip(" :,-") or None
+            cargo_resolvido = None
+            if cargo_pedido:
+                opcoes = por_tier.get(novo_tier, [])
+                norm_pedido = _normalizar_texto(cargo_pedido)
+                exatos = [o for o in opcoes
+                          if _normalizar_texto(o) == norm_pedido]
+                parciais = [o for o in opcoes
+                            if norm_pedido in _normalizar_texto(o)]
+                achados = exatos or parciais
+                if len(achados) != 1:
+                    raise ValueError(
+                        f"cargo '{cargo_pedido}' não é único do tier "
+                        f"{novo_tier}. Opções: "
+                        f"{', '.join(opcoes) or 'nenhum'}")
+                cargo_resolvido = achados[0]
+            tier_alvo_sc = _tier_membro_staff(guild, alvo)
+            _sc = _staff_cargo_instancia(guild)
+            try:
+                prev = _sc.preview(
+                    autor.id, tier, alvo.id, tier_alvo_sc, novo_tier,
+                    role=cargo_resolvido,
+                    actor_roles=[c.name for c in autor.roles],
+                    is_administrator=bool(getattr(
+                        getattr(autor, "guild_permissions", None),
+                        "administrator", False)))
+            finally:
+                _sc.db.close()
+            cargo_final = cargo_resolvido or por_tier[novo_tier][0]
+            _pendentes_staff[autor.id] = {
+                "kind": "staff_cargo", "token": prev["token"],
+                "guild_id": guild.id, "target_id": alvo.id,
+                "from_tier": tier_alvo_sc, "new_tier": novo_tier,
+                "role": cargo_final, "criado_em": time.time()}
+            await message.channel.send(
+                f"🎖️ Dar cargo **{cargo_final}** ({novo_tier}) pra "
+                f"{alvo.mention} (hoje {tier_alvo_sc})" +
+                (f" — remove os cargos do tier antigo "
+                 f"{tier_alvo_sc}." if tier_alvo_sc != novo_tier
+                 else ".") +
+                " Responde `confirma` em 2 min ou `para`.",
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
         # --- efeitos ---
         m = re.match(r"efeito\s+(instalar|listar|testar|renomear|remover|ligar|desligar|aprovar)\b\s*(.*)",
                      norm_c)
