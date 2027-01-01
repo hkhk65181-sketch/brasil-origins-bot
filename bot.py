@@ -5743,6 +5743,10 @@ async def _mandar_efeito(enviar, termo, so_youtube=False):
     if not termo or _termo_adulto(termo):
         return False
     if not so_youtube:
+        _path_inst = globals().get("_EFEITOS_INSTALADOS", {}).get(termo.lower())
+        if _path_inst and os.path.exists(_path_inst):
+            await enviar(file=discord.File(_path_inst))
+            return True
         buf = await asyncio.to_thread(_efeito_bytes, termo.lower())
         if buf:
             await enviar(file=discord.File(buf, filename="efeito.wav"))
@@ -12326,6 +12330,371 @@ async def _loop_otimizar_ram():
         except Exception: pass
 
 
+
+# --- Pacote staff: efeitos instalaveis + strike + warn/ban (2027-01-01) ---
+# Frases naturais/prefixo (sem slash novo, teto 100): efeito instalar/
+# listar/testar/renomear/remover/ligar/desligar/aprovar, strike(s),
+# warn(s), ban/bans/unban. Preview + "confirma"/"para" so de quem pediu.
+try:
+    from efeitos import Effects as _EffectsStaff
+    from strikes import Strikes as _StrikesStaff
+    from warn_ban import Moderation as _ModerationStaff
+    _efeitos_staff = _EffectsStaff(db="efeitos_staff.sqlite3", folder="efeitos_staff")
+    _strikes_staff = _StrikesStaff(db="strikes_staff.sqlite3")
+    _moderacao_staff = _ModerationStaff(db="moderacao_staff.sqlite3")
+except Exception as _erro_pacote_staff:
+    print("Pacote staff efeitos/strike/warn-ban nao carregou:", _erro_pacote_staff)
+    _efeitos_staff = _strikes_staff = _moderacao_staff = None
+_pendentes_staff = {}  # author_id -> dict(kind, token, guild_id, target_id)
+_EFEITOS_INSTALADOS = {}  # nome -> path (registrado na lista de efeitos)
+_TIER_NOMES = {0: "membro", 1: "suporte", 2: "mod", 3: "supervisor",
+               4: "gerente", 5: "adm", 6: "dono"}
+
+
+def _tier_membro_staff(guild, membro):
+    return _TIER_NOMES.get(_painel_rank_membro(guild, membro), "membro")
+
+
+def _registrar_efeito_staff(nome, path, volume=0.8):
+    _EFEITOS_INSTALADOS[(nome or "").strip().lower()] = path
+
+
+def _carregar_efeitos_instalados():
+    if _efeitos_staff is None:
+        return
+    try:
+        for _e in _efeitos_staff.list_effects("dono"):
+            if _e.get("enabled") and not _e.get("pending"):
+                _row = _efeitos_staff._get(_e["name"])
+                if _row:
+                    _registrar_efeito_staff(_e["name"], _row["path"])
+    except Exception as _erro:
+        print("Erro carregar efeitos instalados:", _erro)
+
+
+_carregar_efeitos_instalados()
+
+
+async def _pv_staff(guild, user_id, texto):
+    try:
+        membro = guild.get_member(int(user_id)) if guild else None
+        alvo = membro or await bot.fetch_user(int(user_id))
+        await alvo.send(texto)
+        return True
+    except Exception:
+        return False
+
+
+def _duracao_audio_staff(filename, data):
+    ext = os.path.splitext((filename or "").lower())[1]
+    if ext == ".wav":
+        import wave as _wave
+        with _wave.open(io.BytesIO(data)) as _w:
+            return _w.getnframes() / float(_w.getframerate() or 1)
+    try:
+        from mutagen import File as _MutagenFile
+        _audio = _MutagenFile(io.BytesIO(data))
+        if _audio is not None and getattr(_audio, "info", None) is not None:
+            return float(_audio.info.length)
+    except Exception:
+        pass
+    raise ValueError("nao consegui ler a duracao do audio; manda mp3/ogg/wav valido")
+
+
+def _baixar_link_efeito_staff(url):
+    import urllib.request as _urlreq
+    if not re.search(r"\.(mp3|ogg|wav)(\?|$)", url, re.I):
+        raise ValueError("link precisa ser direto pra mp3/ogg/wav")
+    req = _urlreq.Request(url, headers={"User-Agent": "UltronBot/1.0"})
+    with _urlreq.urlopen(req, timeout=20) as resp:
+        data = resp.read(5 * 1024 * 1024 + 1)
+    nome = url.split("?")[0].rstrip("/").split("/")[-1] or "efeito.mp3"
+    return nome, data
+
+
+async def _rebaixar_staff(guild, target_id, from_tier, to_tier):
+    membro = guild.get_member(int(target_id))
+    if membro is None:
+        return False
+    rank_from = {v: k for k, v in _TIER_NOMES.items()}.get(from_tier, 0)
+    rank_to = {v: k for k, v in _TIER_NOMES.items()}.get(to_tier, 0) if to_tier else 0
+    remover = [c for c in membro.roles
+               if _painel_rank_cargo(c.name) == rank_from
+               and not c.managed and c < guild.me.top_role]
+    if remover:
+        await membro.remove_roles(*remover, reason="3 strikes: rebaixado um tier")
+    if to_tier:
+        candidatos = [c for c in guild.roles
+                      if _painel_rank_cargo(c.name) == rank_to
+                      and not c.managed and c < guild.me.top_role]
+        if candidatos:
+            await membro.add_roles(max(candidatos, key=lambda c: c.position),
+                                   reason="3 strikes: rebaixado um tier")
+    return True
+
+
+async def _loop_unbans_staff():
+    while True:
+        await asyncio.sleep(60)
+        if _moderacao_staff is None:
+            continue
+        try:
+            for _ban in _moderacao_staff.due_unbans():
+                for _guild in list(bot.guilds):
+                    try:
+                        await _guild.unban(discord.Object(id=int(_ban["target"])),
+                                           reason="ban temporario venceu")
+                    except Exception:
+                        pass
+        except Exception as _erro:
+            print("Erro loop unbans:", _erro)
+
+
+async def _tratar_pacote_staff(message):
+    """True se a mensagem era comando do pacote staff (efeitos/strike/
+    warn/ban/confirma/para pendente nosso)."""
+    if _efeitos_staff is None or message.guild is None:
+        return False
+    guild = message.guild
+    autor = message.author
+    texto = (message.content or "").strip()
+    norm = _normalizar_texto(texto).strip("!. ")
+    # confirma/para so intercepta se ha pendente NOSSO deste autor
+    if norm in ("confirma", "confirmar", "para", "cancelar"):
+        pend = _pendentes_staff.get(autor.id)
+        if not pend or pend.get("guild_id") != guild.id:
+            return False
+        _pendentes_staff.pop(autor.id, None)
+        if norm in ("para", "cancelar"):
+            try:
+                {"efeito": _efeitos_staff, "strike": _strikes_staff,
+                 "warn": _moderacao_staff, "ban": _moderacao_staff}[pend["kind"]].cancel(autor.id, pend["token"])
+            except Exception:
+                pass
+            await message.channel.send("Cancelado ✅")
+            return True
+        tier = _tier_membro_staff(guild, autor)
+        try:
+            if pend["kind"] == "efeito":
+                res = _efeitos_staff.confirm_install(
+                    autor.id, tier, pend["token"],
+                    register_effect=_registrar_efeito_staff)
+                await message.channel.send(
+                    f"🔊 Efeito **{res['name']}** " +
+                    ("proposto, aguardando aprovacao de Gerente+ ⏳" if res["pending"]
+                     else "instalado ✅ Ja da pra usar pelo nome."))
+            elif pend["kind"] == "strike":
+                res = _strikes_staff.confirm(autor.id, tier, pend["token"])
+                if res.get("demoted_to") is not None or res["strikes"] >= 3:
+                    await _rebaixar_staff(guild, res["target"], pend["from_tier"],
+                                          res.get("demoted_to"))
+                await _pv_staff(guild, res["target"],
+                                f"Você levou um strike ({min(res['strikes'],3)}/3). "
+                                f"Motivo: {pend['reason']}. Expira em 1 mês e sai da lista ativa." +
+                                (f" Com 3 strikes, você foi rebaixado para {res.get('demoted_to') or 'sem cargo staff'}."
+                                 if res["strikes"] >= 3 else ""))
+                await message.channel.send(
+                    f"⚠️ Strike aplicado: {res['strikes']}/3" +
+                    (" — rebaixado um tier." if res["strikes"] >= 3 else "."))
+            elif pend["kind"] == "warn":
+                res = _moderacao_staff.confirm_warn(autor.id, tier, pend["token"])
+                await _pv_staff(guild, res["target"],
+                                f"Você levou um warn ({res['warns']} ativo(s)). "
+                                f"Motivo: {pend['reason']}. Expira em 30 dias.")
+                await message.channel.send(
+                    f"⚠️ Warn aplicado: {res['warns']} ativo(s)." +
+                    (" 3+ warns: staff acima, avaliar strike." if res["alert_staff"] else ""))
+            elif pend["kind"] == "ban":
+                alvo = guild.get_member(int(pend["target_id"]))
+                await _pv_staff(guild, pend["target_id"],
+                                f"Você foi banido ({pend['duration']}). Motivo: {pend['reason']}.")
+                res = _moderacao_staff.confirm_ban(autor.id, tier, pend["token"])
+                if alvo is not None:
+                    await guild.ban(alvo, reason=pend["reason"], delete_message_days=0)
+                else:
+                    await guild.ban(discord.Object(id=int(pend["target_id"])),
+                                    reason=pend["reason"], delete_message_days=0)
+                await message.channel.send(f"🔨 Ban {res['duration']} aplicado.")
+        except Exception as erro:
+            await message.channel.send(f"Não consegui: {erro}")
+        return True
+
+    corpo = re.sub(r"^(?:!|ultron[ ,]+|@\S+[ ,]+)", "", texto, flags=re.I).strip()
+    norm_c = _normalizar_texto(corpo)
+    tier = _tier_membro_staff(guild, autor)
+    mencionados = [m for m in message.mentions if not m.bot]
+    alvo = mencionados[0] if mencionados else None
+
+    def _motivo_apos_alvo():
+        t = re.sub(r"<@!?\d+>", "", corpo).strip()
+        t = re.sub(r"^(strike|warn|ban)\s+", "", t, flags=re.I)
+        t = re.sub(r"^(1h|6h|1d|3d|7d|30d|permanente)\s+", "", t, flags=re.I)
+        return t.strip()
+
+    try:
+        # --- efeitos ---
+        m = re.match(r"efeito\s+(instalar|listar|testar|renomear|remover|ligar|desligar|aprovar)\b\s*(.*)",
+                     norm_c)
+        if m:
+            acao, resto = m.group(1), m.group(2).strip()
+            if acao == "instalar":
+                nome = resto.split()[0] if resto.split() else ""
+                if not nome:
+                    await message.channel.send("Uso: `efeito instalar <nome>` + anexo mp3/ogg/wav ou link direto")
+                    return True
+                if message.attachments:
+                    anexo = message.attachments[0]
+                    data = await anexo.read()
+                    filename = anexo.filename
+                else:
+                    link = re.search(r"https?://\S+", texto)
+                    if not link:
+                        await message.channel.send("Manda o anexo mp3/ogg/wav junto ou um link direto")
+                        return True
+                    filename, data = await asyncio.to_thread(
+                        _baixar_link_efeito_staff, link.group(0))
+                duracao = _duracao_audio_staff(filename, data)
+                prev = _efeitos_staff.preview_install(
+                    autor.id, tier, nome, filename, data, duracao,
+                    source="anexo" if message.attachments else "link")
+                _pendentes_staff[autor.id] = {"kind": "efeito", "token": prev["token"],
+                                              "guild_id": guild.id}
+                try:
+                    await autor.send(f"Preview do efeito **{prev['name']}** ({duracao:.1f}s):",
+                                     file=discord.File(io.BytesIO(data), filename=filename))
+                except Exception:
+                    pass
+                await message.channel.send(
+                    f"🔊 Preview de **{prev['name']}** ({duracao:.1f}s) mandado no teu PV. "
+                    "Responde `confirma` em 2 min ou `para`.")
+                return True
+            if acao == "listar":
+                lista = _efeitos_staff.list_effects(tier)
+                linhas = [f"• **{e['name']}** — {'pendente' if e['pending'] else 'ligado' if e['enabled'] else 'desligado'}"
+                          for e in lista] or ["Nenhum efeito instalado ainda."]
+                await autor.send("🔊 Efeitos instalados:\n" + "\n".join(linhas[:50]))
+                await message.channel.send("Mandei a lista de efeitos no teu PV 🔊")
+                return True
+            if acao == "testar":
+                res = _efeitos_staff.test(tier, resto.split()[0])
+                await autor.send(f"🔊 Teste **{res['name']}**:",
+                                 file=discord.File(res["path"]))
+                await message.channel.send("Teste mandado no teu PV 🔊")
+                return True
+            if acao == "renomear":
+                partes = resto.split()
+                novo = _efeitos_staff.rename(autor.id, tier, partes[0], partes[1])
+                _EFEITOS_INSTALADOS.pop(partes[0].lower(), None)
+                _carregar_efeitos_instalados()
+                await message.channel.send(f"🔊 Renomeado pra **{novo}** ✅")
+                return True
+            if acao == "remover":
+                nome = _efeitos_staff.remove(autor.id, tier, resto.split()[0])
+                _EFEITOS_INSTALADOS.pop(nome.lower(), None)
+                await message.channel.send(f"🔊 Efeito **{nome}** removido ✅")
+                return True
+            if acao in ("ligar", "desligar"):
+                _efeitos_staff.set_enabled(autor.id, tier, resto.split()[0], acao == "ligar")
+                _carregar_efeitos_instalados()
+                await message.channel.send(f"🔊 Efeito **{resto.split()[0]}** {acao}do ✅".replace("ligardo", "ligado").replace("desligardo", "desligado"))
+                return True
+            if acao == "aprovar":
+                nome = _efeitos_staff.approve(autor.id, tier, resto.split()[0],
+                                              register_effect=_registrar_efeito_staff)
+                await message.channel.send(f"🔊 Efeito **{nome}** aprovado e instalado ✅")
+                return True
+        # --- strike ---
+        if re.match(r"strike\s+remover\s+(\d+)", norm_c):
+            sid = int(re.match(r"strike\s+remover\s+(\d+)", norm_c).group(1))
+            _strikes_staff.remove_strike(autor.id, tier, sid)
+            await message.channel.send(f"Strike #{sid} removido ✅")
+            return True
+        if re.match(r"strike\s+historico\b", norm_c) and alvo:
+            hist = _strikes_staff.history(tier, alvo.id)
+            await autor.send(f"Histórico de strikes de {alvo.display_name}: " +
+                             (", ".join(f"#{h['id']} {h['reason']}" for h in hist) or "nenhum"))
+            await message.channel.send("Histórico mandado no teu PV.")
+            return True
+        if re.match(r"strikes?\b", norm_c) and not re.match(r"strike\s+\S", norm_c.replace("strikes", "strike", 1)) or \
+                norm_c.startswith("strikes"):
+            if norm_c.startswith("strikes") or norm_c == "strike listar":
+                lista = _strikes_staff.list_strikes(tier, alvo.id if alvo else None)
+                linhas = [f"#{s['id']} <@{s['target']}> — {s['reason']}" for s in lista] or ["Nenhum strike ativo."]
+                await message.channel.send("⚠️ Strikes ativos (expiram em 1 mês):\n" + "\n".join(linhas[:30]),
+                                           allowed_mentions=discord.AllowedMentions(users=False))
+                return True
+        if re.match(r"strike\b", norm_c) and alvo:
+            motivo = _motivo_apos_alvo()
+            tier_alvo = _tier_membro_staff(guild, alvo)
+            prev = _strikes_staff.preview(autor.id, tier, alvo.id, tier_alvo, motivo)
+            _pendentes_staff[autor.id] = {"kind": "strike", "token": prev["token"],
+                                          "guild_id": guild.id, "target_id": alvo.id,
+                                          "from_tier": tier_alvo, "reason": motivo}
+            await message.channel.send(
+                f"⚠️ Strike em {alvo.mention} ({tier_alvo}): {motivo}. "
+                f"Será {prev['strikes_after']}/3" +
+                (" — REBAIXA um tier." if prev["will_demote"] else ".") +
+                " Responde `confirma` em 2 min ou `para`.",
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        # --- warn ---
+        if re.match(r"warn\s+remover\s+(\d+)", norm_c):
+            wid = int(re.match(r"warn\s+remover\s+(\d+)", norm_c).group(1))
+            _moderacao_staff.remove_warn(autor.id, tier, wid)
+            await message.channel.send(f"Warn #{wid} removido ✅")
+            return True
+        if norm_c.startswith("warns"):
+            lista = _moderacao_staff.list_warns(tier, alvo.id if alvo else None)
+            linhas = [f"#{w['id']} <@{w['target']}> — {w['reason']}" for w in lista] or ["Nenhum warn ativo."]
+            await message.channel.send("⚠️ Warns ativos (expiram em 30 dias):\n" + "\n".join(linhas[:30]),
+                                       allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        if re.match(r"warn\b", norm_c) and alvo:
+            motivo = _motivo_apos_alvo()
+            prev = _moderacao_staff.preview_warn(
+                autor.id, tier, alvo.id, _tier_membro_staff(guild, alvo), motivo)
+            _pendentes_staff[autor.id] = {"kind": "warn", "token": prev["token"],
+                                          "guild_id": guild.id, "target_id": alvo.id,
+                                          "reason": motivo}
+            await message.channel.send(
+                f"⚠️ Warn em {alvo.mention}: {motivo}. Será {prev['warns_after']} ativo(s)" +
+                (" — 3+ warns, staff acima deve avaliar strike." if prev["alert_staff"] else ".") +
+                " Responde `confirma` em 2 min ou `para`.",
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        # --- ban ---
+        if norm_c.startswith("bans"):
+            lista = _moderacao_staff.list_bans(tier)
+            linhas = [f"<@{b['target']}> — {b['reason']}" for b in lista] or ["Nenhum ban ativo."]
+            await message.channel.send("🔨 Bans ativos:\n" + "\n".join(linhas[:30]),
+                                       allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        if re.match(r"unban\b", norm_c) and alvo:
+            _moderacao_staff.unban(autor.id, tier, alvo.id)
+            await guild.unban(discord.Object(id=alvo.id), reason="unban staff")
+            await message.channel.send(f"✅ {alvo.mention} desbanido.",
+                                       allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+        if re.match(r"ban\b", norm_c) and alvo:
+            dur = re.search(r"\b(1h|6h|1d|3d|7d|30d|permanente)\b", norm_c)
+            duracao = dur.group(1) if dur else "7d"
+            motivo = _motivo_apos_alvo()
+            prev = _moderacao_staff.preview_ban(
+                autor.id, tier, alvo.id, _tier_membro_staff(guild, alvo), motivo, duracao)
+            _pendentes_staff[autor.id] = {"kind": "ban", "token": prev["token"],
+                                          "guild_id": guild.id, "target_id": alvo.id,
+                                          "reason": motivo, "duration": duracao}
+            await message.channel.send(
+                f"🔨 Ban {duracao} em {alvo.mention}: {motivo}. "
+                "Responde `confirma` em 2 min ou `para`.",
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
+    except (PermissionError, ValueError, IndexError) as erro:
+        await message.channel.send(f"Não pode: {erro}")
+        return True
+    return False
+
+
 @bot.event
 async def on_ready():
     print(f"Bot online como {bot.user} (id {bot.user.id})")
@@ -12352,6 +12721,9 @@ async def on_ready():
         bot._loop_efeito_celular_iniciado = True
         asyncio.create_task(_loop_efeito_celular())
     asyncio.create_task(_auto_ouvir_dono())
+    if not getattr(bot, "_loop_unbans_staff_iniciado", False):
+        bot._loop_unbans_staff_iniciado = True
+        asyncio.create_task(_loop_unbans_staff())
     if not getattr(bot, "_loop_ram_iniciado", False):
         bot._loop_ram_iniciado = True
         asyncio.create_task(_loop_otimizar_ram())
@@ -20758,6 +21130,9 @@ async def on_message(message):
     if message.guild.id != 1532107539280564335 and message.guild.owner_id != 813942802341560332:
         if message.content.strip().startswith("!") or (bot.user and bot.user in message.mentions):
             await message.channel.send("Me usa dentro do servidor Brasil Origins 🙂")
+        return
+
+    if await _tratar_pacote_staff(message):
         return
 
     # Ultron sigiloso: pedido de aprimorar (SO dono) e guarda de update,
