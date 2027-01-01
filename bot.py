@@ -22472,7 +22472,17 @@ class _ContextoSlash:
         return _DigitandoSlash()
 
 
+_slash_processadas = {}
 async def _executar_comando_slash(interaction, nome, *args, **kwargs):
+    # Claim unico por interaction.id: retry/segunda chamada no mesmo
+    # processo nao executa nem responde de novo.
+    _agora_slash = time.time()
+    for _k in [k for k,v in _slash_processadas.items() if _agora_slash-v > 86400]:
+        _slash_processadas.pop(_k, None)
+    if interaction.id in _slash_processadas:
+        print(f"Slash {nome} interaction {interaction.id} duplicada, ignorando.")
+        return
+    _slash_processadas[interaction.id] = _agora_slash
     if interaction.guild is None:
         await interaction.response.send_message(
             "Me usa dentro do servidor Brasil Origins 🙂", ephemeral=True
@@ -22504,7 +22514,12 @@ async def _executar_comando_slash(interaction, nome, *args, **kwargs):
             "Você não pode usar esse comando aqui 🙂", ephemeral=True
         )
         return
-    await interaction.response.defer()
+    try:
+        await interaction.response.defer()
+    except discord.NotFound:
+        # Outra instancia ja respondeu esta interacao; nao executar de novo.
+        print(f"Slash {nome} interaction {interaction.id} ja respondida, ignorando duplicada.")
+        return
     try:
         await comando.callback(ctx, *args, **kwargs)
     except discord.Forbidden:
