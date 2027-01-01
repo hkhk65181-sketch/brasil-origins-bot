@@ -12662,9 +12662,11 @@ except Exception as _erro_pv_mute:
     _DUR_MUTE = {}
 try:
     from staff_cargo import StaffCargo as _StaffCargo
+    from staff_dar import StaffDar as _StaffDar
 except Exception as _erro_staff_cargo:
     print("Staff cargo nao carregou:", _erro_staff_cargo)
     _StaffCargo = None
+    _StaffDar = None
 _pendentes_staff = {}  # author_id -> dict(kind, token, guild_id, target_id)
 _EFEITOS_INSTALADOS = {}  # nome -> path (registrado na lista de efeitos)
 _TIER_NOMES = {0: "membro", 1: "suporte", 2: "mod", 3: "supervisor",
@@ -12717,6 +12719,38 @@ def _staff_cargo_instancia(guild):
         return None
     return _StaffCargo(_roles_by_tier_staff(guild),
                        db="staff_cargo.sqlite3")
+
+
+def _all_roles_staff_dar(guild):
+    """Cargos reais do servidor pro staff dar/tirar, lidos na hora:
+    nao gerenciado, nao @everyone, abaixo do cargo do bot, sem cargo
+    de dono (rank 6). Sensivel = staff/permissao forte (so Dono
+    Bosmp/Administrator da). Nome duplicado: fica o mais alto."""
+    por_nome = {}
+    meu_topo = getattr(getattr(guild, "me", None), "top_role", None)
+    for cargo in sorted(getattr(guild, "roles", []) or [],
+                        key=lambda c: getattr(c, "position", 0)):
+        if getattr(cargo, "managed", False) or cargo.id == guild.id:
+            continue
+        if meu_topo is not None and not cargo < meu_topo:
+            continue
+        if _painel_rank_cargo(cargo.name) == 6:
+            continue
+        perms = getattr(cargo, "permissions", None)
+        sensivel = bool(_cargo_sensivel(cargo) or (perms and (
+            getattr(perms, "administrator", False)
+            or getattr(perms, "manage_roles", False)
+            or getattr(perms, "manage_guild", False))))
+        por_nome[cargo.name] = {"name": cargo.name,
+                                "position": cargo.position,
+                                "sensitive": sensivel}
+    return list(por_nome.values())
+
+
+def _staff_dar_instancia(guild):
+    if _StaffDar is None:
+        return None
+    return _StaffDar(_all_roles_staff_dar(guild), db="staff_dar.sqlite3")
 
 
 def _cargo_staff_por_nome(guild, nome):
@@ -13005,7 +13039,7 @@ async def _tratar_pacote_staff(message):
             allowed_mentions=discord.AllowedMentions(users=False))
         return True
     if _efeitos_staff is None and _mutes_staff is None \
-            and _StaffCargo is None:
+            and _StaffCargo is None and _StaffDar is None:
         return False
     # confirma/para so intercepta se ha pendente NOSSO deste autor
     if norm in ("confirma", "confirmar", "para", "cancelar"):
@@ -13018,7 +13052,8 @@ async def _tratar_pacote_staff(message):
                 {"efeito": _efeitos_staff, "strike": _strikes_staff,
                  "warn": _moderacao_staff, "ban": _moderacao_staff,
                  "mute": _mutes_staff,
-                 "staff_cargo": _staff_cargo_instancia(guild)
+                 "staff_cargo": _staff_cargo_instancia(guild),
+                 "staff_dar": _staff_dar_instancia(guild)
                  }[pend["kind"]].cancel(autor.id, pend["token"])
             except Exception:
                 pass
@@ -13026,7 +13061,75 @@ async def _tratar_pacote_staff(message):
             return True
         tier = _tier_membro_staff(guild, autor)
         try:
-            if pend["kind"] == "staff_cargo":
+            if pend["kind"] == "staff_dar":
+                # Revalida: prazo, alvo ainda staff (nunca dono),
+                # permissao do ator e cargos ainda existem/abaixo bot.
+                if time.time() - pend.get("criado_em", 0) > 120:
+                    raise ValueError("confirmação expirou, pede de novo")
+                alvo_sd = guild.get_member(int(pend["target_id"]))
+                if alvo_sd is None:
+                    raise ValueError("alvo não está no servidor")
+                tier_alvo_sd = _tier_membro_staff(guild, alvo_sd)
+                if tier_alvo_sd in ("membro", "dono"):
+                    raise PermissionError(
+                        "só pra quem já é staff (e nunca dono)")
+                _rank_sd = {v: k for k, v in _TIER_NOMES.items()}
+                _priv_sd = _pode_usar_strike(autor) or tier == "dono"
+                if not _priv_sd and _rank_sd.get(tier, 0) <= \
+                        _rank_sd[tier_alvo_sd]:
+                    raise PermissionError(
+                        "só acima, Dono Bosmp ou Administrator")
+                cargos_sd = []
+                _info_sd = {r["name"]: r
+                            for r in _all_roles_staff_dar(guild)}
+                for _nome_sd in pend["roles"]:
+                    _cargo_sd = _cargo_staff_por_nome(guild, _nome_sd)
+                    if _cargo_sd is None or _nome_sd not in _info_sd:
+                        raise ValueError(
+                            f"cargo '{_nome_sd}' não existe mais ou "
+                            "está acima do bot")
+                    if _info_sd[_nome_sd].get("sensitive") \
+                            and not _priv_sd:
+                        raise PermissionError(
+                            f"cargo sensível '{_nome_sd}' só Dono "
+                            "Bosmp/Administrator")
+                    if not _priv_sd and _cargo_sd.position >= \
+                            autor.top_role.position:
+                        raise PermissionError(
+                            f"cargo '{_nome_sd}' igual/maior que o seu")
+                    cargos_sd.append(_cargo_sd)
+                # Sem remover outros cargos: so adiciona/remove os
+                # pedidos (dar mais de um de uma vez).
+                if pend["action"] == "dar":
+                    await alvo_sd.add_roles(
+                        *cargos_sd,
+                        reason=f"staff dar por {autor.display_name}")
+                else:
+                    await alvo_sd.remove_roles(
+                        *cargos_sd,
+                        reason=f"staff tirar por {autor.display_name}")
+                _sd = _staff_dar_instancia(guild)
+                try:
+                    res = _sd.confirm(autor.id, pend["token"])
+                finally:
+                    _sd.db.close()
+                await _pv_staff(
+                    guild, alvo_sd.id,
+                    f"🎖️ Você {'recebeu' if res['action'] == 'dar' else 'perdeu'} "
+                    f"o(s) cargo(s) **{', '.join(res['roles'])}** no "
+                    f"Brasil Origins (por {autor.display_name}). "
+                    "Seus outros cargos continuam.")
+                try:
+                    _painel_sync_agendar("membro_cargos")
+                except Exception:
+                    pass
+                await message.channel.send(
+                    f"🎖️ {'Dei' if res['action'] == 'dar' else 'Tirei'} "
+                    f"**{', '.join(res['roles'])}** "
+                    f"{'pra' if res['action'] == 'dar' else 'de'} "
+                    f"{alvo_sd.mention} ✅ (outros cargos ficam)",
+                    allowed_mentions=discord.AllowedMentions(users=False))
+            elif pend["kind"] == "staff_cargo":
                 # Revalida tudo antes de mexer: prazo, alvo ainda staff
                 # no mesmo tier, ator ainda acima/Dono Bosmp/Administrator.
                 if time.time() - pend.get("criado_em", 0) > 120:
@@ -13178,6 +13281,81 @@ async def _tratar_pacote_staff(message):
         return t.strip()
 
     try:
+        # --- staff dar/tirar: cargos (mais de um) so pra quem ja e
+        # staff, sem remover os outros (nao e cargo de tier) ---
+        m_sd = re.match(r"staff\s+(dar|tirar)\b", norm_c)
+        if m_sd and _StaffDar is not None:
+            if tier == "membro" and not _pode_usar_strike(autor):
+                await message.channel.send(
+                    "⛔ `staff dar/tirar` é só pra equipe staff.")
+                return True
+            acao_sd = m_sd.group(1)
+            if not alvo:
+                await message.channel.send(
+                    f"Uso: `staff {acao_sd} @pessoa Cargo` ou mais de "
+                    f"um: `staff {acao_sd} @pessoa Cargo1, Cargo2`")
+                return True
+            resto_sd = re.sub(r"<@!?\d+>", "", corpo).strip()
+            resto_sd = re.sub(r"^staff\s+(dar|tirar)\b\s*", "",
+                              resto_sd, flags=re.I).strip(" :,-")
+            # mencoes de cargo <@&id> tambem valem, uma ou varias
+            nomes_sd = []
+            for _rid in re.findall(r"<@&(\d+)>", texto):
+                _rc = guild.get_role(int(_rid))
+                if _rc is not None:
+                    nomes_sd.append(_rc.name)
+            resto_sd = re.sub(r"<@&\d+>", "", resto_sd).strip(" ,")
+            if resto_sd:
+                nomes_sd += [p.strip() for p in resto_sd.split(",")
+                             if p.strip()]
+            if not nomes_sd:
+                await message.channel.send(
+                    f"Uso: `staff {acao_sd} @pessoa Cargo1, Cargo2`")
+                return True
+            _info_sd = {r["name"]: r for r in _all_roles_staff_dar(guild)}
+            resolvidos_sd = []
+            for _pedido_sd in nomes_sd:
+                _np = _normalizar_texto(_pedido_sd)
+                _exatos = [n for n in _info_sd
+                           if _normalizar_texto(n) == _np]
+                _parciais = [n for n in _info_sd
+                             if _np in _normalizar_texto(n)]
+                _achados = _exatos or _parciais
+                if len(_achados) != 1:
+                    raise ValueError(
+                        f"cargo '{_pedido_sd}' " +
+                        ("não achei no servidor" if not _achados else
+                         "é ambíguo: " + ", ".join(_achados[:8])))
+                if _achados[0] not in resolvidos_sd:
+                    resolvidos_sd.append(_achados[0])
+            tier_alvo_sd = _tier_membro_staff(guild, alvo)
+            _sd = _staff_dar_instancia(guild)
+            try:
+                _fn_sd = (_sd.preview_dar if acao_sd == "dar"
+                          else _sd.preview_tirar)
+                prev = _fn_sd(
+                    autor.id, tier, autor.top_role.position,
+                    alvo.id, tier_alvo_sd,
+                    [c.name for c in alvo.roles], resolvidos_sd,
+                    actor_roles=[c.name for c in autor.roles],
+                    is_administrator=bool(getattr(
+                        getattr(autor, "guild_permissions", None),
+                        "administrator", False)))
+            finally:
+                _sd.db.close()
+            _pendentes_staff[autor.id] = {
+                "kind": "staff_dar", "token": prev["token"],
+                "guild_id": guild.id, "target_id": alvo.id,
+                "action": acao_sd, "roles": resolvidos_sd,
+                "criado_em": time.time()}
+            await message.channel.send(
+                f"🎖️ {'Dar' if acao_sd == 'dar' else 'Tirar'} "
+                f"**{', '.join(resolvidos_sd)}** "
+                f"{'pra' if acao_sd == 'dar' else 'de'} "
+                f"{alvo.mention} ({tier_alvo_sd}) — outros cargos "
+                "ficam. Responde `confirma` em 2 min ou `para`.",
+                allowed_mentions=discord.AllowedMentions(users=False))
+            return True
         # --- staff cargo: dar cargo especifico de tier so pra staff ---
         if re.match(r"staff\s+cargos?\b", norm_c) and _StaffCargo is not None:
             if tier == "membro" and not _pode_usar_strike(autor):
